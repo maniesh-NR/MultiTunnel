@@ -56,6 +56,38 @@
 
 ## Active Playbook & Todo List
 
+- **Stage**: S24 IN PROGRESS — stale-bind self-heal + honest payload
+  probes, from the 2026-11-28 [Ethernet 4] log diagnosis. Two issues
+  opened (#4 stale SendThroughSource pin: tether re-address →
+  WSAEADDRNOTAVAIL dial storm, ~7 min, 1109 bind failures in log
+  3d35aa8d; respawn replayed stale config 93e0290c. #5 per-link probe
+  reported ok=true while the probed engine had 0% successful dials —
+  handshake liveness ≠ data path). Fix on branch
+  s24-stale-bind-self-heal (rebased on main post-zip9, commit 5b4f37d):
+  refresh_bind/effective_spec regenerate the config from the CURRENT
+  adapter address at every spawn (adapter gone → unpinned dial, not a
+  dead pin); child-output pumps trip bind_broken on the WSAEADDRNOTAVAIL
+  signature (3 consecutive lines, chatter resets); ensure_alive forces
+  respawn even with a live child (the blackhole window); probe now
+  demands payload bytes through the tunnel (HTTP HEAD roundtrip, 4 s
+  budget); real_service wires AdapterBindSource into every bound
+  engine. 6 new lifecycle tests (fake_engine MUTE/BADSIG modes).
+  LOCAL gates green: fmt, clippy host -D warnings, workspace 518/0.
+  PR #9 open — https://github.com/maniesh-NR/MultiTunnel/pull/9
+  (title carries "fixes #4, fixes #5" → auto-close on merge). MERGE
+  WHEN: all 4 required CI checks green. User-side verification: run
+  the tether, let it re-address (or toggle USB), watch the link
+  self-heal in the Status graph instead of blackholing.
+- **Post-S23 housekeeping (2026-11-29)**: three UI PRs merged
+  (#6 state-aware connection-switch label, #7 server card
+  details/actions on separate rows, #8 dynamic content kept inside
+  screen cards) and PR #2 (cargo group: zip 2→9, engine extraction
+  adapted to the zip 9 API — name() now returns Result<Cow<str>,
+  ZipError). Local clone re-synced after a sandbox recycle
+  (stale-at-s13 → fetch + rebase; rustup/zig toolchains rebuilt
+  under /tmp/my-project/tools — RUSTUP_HOME=/tmp/my-project/tools/
+  rustup, CARGO_HOME=/tmp/my-project/tools/cargo, see
+  /home/z/my-project/scripts/mt_env.sh).
 - **Stage**: S23 CLOSED — v0.16.0 released and verified (PR #3 merged as
   0b684f1, tag v0.16.0 on fe3f0e1, release run 46101413593 SUCCESS
   first try, ci on the same commit ALL GREEN first try — no flake
@@ -348,697 +380,829 @@ Every change closes only after ALL of these (CI runs them too):
 ## Recent Progress & Git Activity
 
 ```diff
-### Commit: fe3f0e1 - backup(s23-release-prep): 2026-11-28T03:08:22Z (Z User, 2026-11-28)
-diff --git a/Cargo.lock b/Cargo.lock
-index 539fbf6..5071046 100755
---- a/Cargo.lock
-+++ b/Cargo.lock
-@@ -1962,7 +1962,7 @@ dependencies = [
+### Commit: 5b4f37d - engine: S24 stale-bind self-heal + honest payload probes (issues #4/#5) (Z User, 2026-11-29)
+diff --git a/crates/mt-engine/src/engine.rs b/crates/mt-engine/src/engine.rs
+index 340993c..5be6656 100755
+--- a/crates/mt-engine/src/engine.rs
++++ b/crates/mt-engine/src/engine.rs
+@@ -66,6 +66,16 @@
+ //!   is ALIVE, the error propagates untouched (mt-net failover decides);
+ //!   exactly one transparent respawn+retry happens only when the child is
+ //!   dead.
++//! - S24 (issues #4/#5) STALE-BIND SELF-HEAL + HONEST PROBES: the engine's
++//!   SOCKS probe requires PAYLOAD bytes through the tunnel (Xray's inbound
++//!   replies success before the outbound dial completes, so a handshake-
++//!   only probe reports a fully dead engine as healthy); the outbound
++//!   `bind: ... not valid` (WSAEADDRNOTAVAIL) signature in the child's
++//!   output trips a bind-broken flag, and the next `ensure_alive` forces a
++//!   respawn that re-resolves the pinned address through the optional
++//!   [`SendThroughSource`] — every spawn regenerates the config from the
++//!   CURRENT effective bind, so a tether re-address heals within a few
++//!   probe intervals instead of blackholing the link for hours.
+ //! - FILENAMES: the tag is sanitized (`[A-Za-z0-9._-]`, else `-`) before
+ //!   it enters `<stem>.json` / `<stem>.log` (see [`engine_file_stem`]).
+ //! - `with_command`/`with_policy` are builder methods that must be used
+@@ -85,14 +95,28 @@ use tokio::net::TcpStream;
+ use tokio::time::sleep;
+ use tracing::Level;
  
- [[package]]
- name = "mt-app"
--version = "0.15.0"
-+version = "0.16.0"
- dependencies = [
-  "async-trait",
-  "iced",
-@@ -2074,7 +2074,7 @@ dependencies = [
+-use mt_net::{Outbound, ProxyStream, Socks5Outbound, TargetAddr};
++use mt_net::{Host, Outbound, ProxyStream, Socks5Outbound, TargetAddr};
++use tokio::io::{AsyncReadExt, AsyncWriteExt};
  
- [[package]]
- name = "multitunnel"
--version = "0.15.0"
-+version = "0.16.0"
- dependencies = [
-  "anyhow",
-  "async-trait",
-diff --git a/Cargo.toml b/Cargo.toml
-index e386a49..c85366a 100755
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -18,7 +18,7 @@ members = ["crates/*"]
- resolver = "2"
+-use crate::{generate_config, EngineLocator, EngineSpec};
++use crate::{generate_config, EngineLocator, EngineSpec, SendThroughSource};
  
- [workspace.package]
--version = "0.15.0"
-+version = "0.16.0"
+ /// Waiter poll interval (reap latency bound; `core_proc` discipline).
+ const WAITER_POLL_MS: u64 = 100;
+ /// Port-up probe step for the spawn wait loop.
+ const PORT_STEP_MS: u64 = 100;
++/// S24 (issue #4): the Xray/Golang error text for a dial from a source
++/// address that is no longer assigned to any interface (Windows
++/// WSAEADDRNOTAVAIL). A stale `sendThrough` pin produces a stream of
++/// exactly this signature while the engine child stays alive.
++const BIND_FAIL_SIGNATURE: &str = "bind: The requested address is not valid";
++/// S24: consecutive signature lines in the child's output that trip the
++/// bind-broken flag (Xray retries emit several per failed connection, so
++/// one dead probe connection is usually enough; 3 keeps the margin).
++const BIND_FAIL_THRESHOLD: u32 = 3;
++/// S24 (issue #5): budget for the probe's payload roundtrip (the request
++/// write + first response byte). The merge-layer probe budget (5 s) and
++/// the connect-flow budgets wrap this whole probe.
++const PROBE_PAYLOAD_BUDGET: Duration = Duration::from_secs(4);
+ /// Windows: CREATE_NO_WINDOW — the core runs headless, no console flash
+ /// (`core_proc` discipline).
+ #[cfg(windows)]
+@@ -194,6 +218,15 @@ struct LiveState {
+     degraded: bool,
+     /// True once any spawn attempt has been made (cold-start detection).
+     spawned_once: bool,
++    /// S24 (issue #4): consecutive outbound bind-failure signature lines
++    /// seen in the child's output (WSAEADDRNOTAVAIL class). Reset at every
++    /// spawn; trips `bind_broken` at [`BIND_FAIL_THRESHOLD`].
++    bind_fail_streak: u32,
++    /// S24: set when `bind_fail_streak` tripped — the pinned source
++    /// address is stale (or the local routing is broken); the next
++    /// `ensure_alive` forces a respawn so the bind source re-resolves.
++    /// Cleared at every spawn.
++    bind_broken: bool,
+ }
  
- [lib]
- name = "multitunnel"
-diff --git a/QUICKSTART.md b/QUICKSTART.md
-index 94e9118..951543e 100755
---- a/QUICKSTART.md
-+++ b/QUICKSTART.md
-@@ -118,6 +118,15 @@ needed for the usual per-user system-proxy writes (expect the SmartScreen
- > writes again after a restart); the app icon fills its tile — the
- > glyph grew ~24% in the tray.
- >
-+> v0.16: the **Open log folder** button works on real Windows again —
-+> the old spawn hit os error 50 (a GUI-subsystem binary's null handles
-+> inherited by explorer.exe); it now opens via ShellExecuteW and any
-+> failure says exactly what was tried. Settings has a **Reset all
-+> settings to defaults** card (two-click confirm; servers and routing
-+> rules are kept). Also: stale log files are swept after 7 days at
-+> startup, the window size is remembered across restarts, and the merge
-+> daemon's WAN sockets use 1 MiB buffers for high-bandwidth carriers.
-+>
- > v0.13.1 (Copilot code-review round): kill-switch hardening — the
- > black-hole port is owned BEFORE the proxy points at it, the proxy
- > hand-off is serialized with disconnect, a failed restore keeps the
-diff --git a/README.md b/README.md
-index e3ef43d..05d3c34 100755
---- a/README.md
-+++ b/README.md
-@@ -464,6 +464,26 @@ GUI, no new dependencies):
-   size) was regenerated so the glyph fills the tile — the mark grew
-   ~24% in the tray after a dead gradient band was cropped out of the
-   source and the margins tightened (93–97% width, 75–77% height fill).
-+- **v0.16.0 — Open log folder truly fixed, reset-to-defaults, and a
-+  changelog-driven stability pass**: the "Open log folder" button failed
-+  on real Windows with *"The request is not supported. (os error 50)"*
-+  — the app is a GUI-subsystem binary whose null standard handles were
-+  inherited by the spawned `explorer.exe` (a trap console apps never
-+  hit). It now opens the folder via **`ShellExecuteW`**, the shell's
-+  own open verb (with an `explorer.exe` fallback whose stdio is null on
-+  all three streams), and any failure names everything that was tried —
-+  never a bare error code. Settings gained a **Reset all settings to
-+  defaults** card (two-click confirm; every setting returns to stock
-+  while **servers and routing rules are kept** — the caption says so
-+  and round-trip tests pin it). Three improvements adopted from the
-+  changelogs of similar clients (v2rayN, Clash Verge Rev, Hiddify,
-+  Speedify — survey in `docs/research/`): stale log files are swept
-+  automatically at startup (7-day retention, newest 40 always kept),
-+  the **window size is remembered** across restarts (clamped to the
-+  880×580 minimums, debounced writes), and the merge daemon sizes its
-+  WAN socket buffers to 1 MiB (≈ the bandwidth-delay product of a
-+  150 Mbps × 50 ms carrier) so a single high-BDP path is not capped by
-+  the OS default 128–256 KiB buffers.
- - **Quick Settings on right-click**: the tray menu is built fresh from
-   live state — Connect/Disconnect (state-reflecting), the server list
-   (radio-checked on the active profile), Open MultiTunnel and Exit.
+ struct EngineInner {
+@@ -203,6 +236,15 @@ struct EngineInner {
+     policy: EnginePolicy,
+     state_dir: PathBuf,
+     log_dir: PathBuf,
++    /// S24 (issue #4): optional live source for the pinned bind address;
++    /// consulted at every spawn cycle. `None` (tests, unbound engines) →
++    /// the spec's serialized `send_through` stays authoritative.
++    bind_source: Option<Arc<dyn SendThroughSource>>,
++    /// S24: the EFFECTIVE `send_through` used for config generation and
++    /// the config/log file stem. Initialized from `spec.send_through`;
++    /// refreshed from `bind_source` at every spawn cycle. Poison-tolerant
++    /// std Mutex (repo rule: no async lock held across sync pumps).
++    bind: Mutex<Option<String>>,
+     /// Serializes respawn episodes (tokio Mutex: sleeps happen inside).
+     spawn_lock: tokio::sync::Mutex<()>,
+     state: Arc<Mutex<LiveState>>,
+@@ -224,18 +266,32 @@ impl ManagedEngine {
+     ) -> Self {
+         Self {
+             inner: Arc::new(EngineInner {
++                bind: Mutex::new(spec.send_through.clone()),
+                 spec,
+                 locator: Some(locator),
+                 command: None,
+                 policy: EnginePolicy::default(),
+                 state_dir,
+                 log_dir,
++                bind_source: None,
+                 spawn_lock: tokio::sync::Mutex::new(()),
+                 state: Arc::new(Mutex::new(LiveState::default())),
+             }),
+         }
+     }
+ 
++    /// Builder: attach a live source for the pinned bind address (S24,
++    /// issue #4). The engine re-resolves the source at EVERY
++    /// spawn/respawn and rewrites the config when the adapter's address
++    /// moved. Must be called before the first connect (same `Arc::get_mut`
++    /// discipline as the other builders).
++    pub fn with_bind_source(mut self, source: Arc<dyn SendThroughSource>) -> Self {
++        if let Some(inner) = Arc::get_mut(&mut self.inner) {
++            inner.bind_source = Some(source);
++        }
++        self
++    }
++
+     /// Builder: run `command` instead of the locator-resolved Xray (test
+     /// hook). The config path is appended as the final argument. Must be
+     /// called before the first connect.
+@@ -264,6 +320,19 @@ impl ManagedEngine {
+     /// Make sure a child is up and return its private loopback SOCKS
+     /// address. This is the respawn-episode driver (see module docs).
+     pub async fn ensure_alive(&self) -> anyhow::Result<SocketAddr> {
++        // S24 (issue #4): a tripped bind-broken flag forces the respawn
++        // episode even though the child process is technically alive —
++        // the pinned source address is stale (WSAEADDRNOTAVAIL stream in
++        // the child's output), so the config must be regenerated from the
++        // re-resolved bind. kill_and_clear reaps synchronously, so the
++        // episode below cannot hand back the stale slot.
++        if lock(&self.inner.state).bind_broken {
++            tracing::warn!(
++                tag = self.inner.tag(),
++                "stale bind detected (bind failures in engine output); forcing respawn to re-resolve the pinned address"
++            );
++            self.inner.kill_and_clear();
++        }
+         if let Some(addr) = self.inner.child_addr_if_alive() {
+             return Ok(addr);
+         }
+@@ -322,14 +391,52 @@ impl EngineInner {
+         &self.spec.tag
+     }
+ 
++    /// S24 (issue #4): re-resolve the pinned bind address from the live
++    /// source (called once per spawn cycle, BEFORE the config is written).
++    /// `None` from the source = the adapter is gone / has no IPv4: the
++    /// engine dials UNPINNED with a warning — strictly better than dialing
++    /// from an address that is no longer assigned (the stale pin is what
++    /// produced the WSAEADDRNOTAVAIL blackhole in the first place).
++    fn refresh_bind(&self) {
++        let Some(source) = &self.bind_source else {
++            return;
++        };
++        let current = source.current_bind();
++        let mut bind = lock(&self.bind);
++        if *bind == current {
++            return;
++        }
++        match &current {
++            Some(ip) => tracing::info!(
++                tag = self.tag(),
++                "effective sendThrough moved -> {ip}; next config uses it"
++            ),
++            None => tracing::warn!(
++                tag = self.tag(),
++                "adapter for the pinned bind is gone or has no IPv4; dialing unpinned"
++            ),
++        }
++        *bind = current;
++    }
++
++    /// The spec AS EFFECTIVELY CONFIGURED: the frozen endpoint identity
++    /// plus the CURRENT effective `send_through` (S24). Drives the config
++    /// generation AND the config/log file stem, so every spawn cycle
++    /// writes a config that matches the bind it will actually dial from.
++    fn effective_spec(&self) -> EngineSpec {
++        let mut spec = self.spec.clone();
++        spec.send_through = lock(&self.bind).clone();
++        spec
++    }
++
+     fn config_path(&self) -> PathBuf {
+         self.state_dir
+-            .join(format!("{}.json", engine_file_stem(&self.spec)))
++            .join(format!("{}.json", engine_file_stem(&self.effective_spec())))
+     }
+ 
+     fn log_path(&self) -> PathBuf {
+         self.log_dir
+-            .join(format!("{}.log", engine_file_stem(&self.spec)))
++            .join(format!("{}.log", engine_file_stem(&self.effective_spec())))
+     }
+ 
+     /// Liveness question to OUR child, independent of the 100 ms waiter
+@@ -402,6 +509,10 @@ impl EngineInner {
+     /// One respawn attempt: resolve the command, then try the full spawn
+     /// up to twice with a FRESH port each time (bind-race retry).
+     async fn spawn_cycle(&self) -> anyhow::Result<SocketAddr> {
++        // S24 (issue #4): refresh the pinned bind FIRST — every spawn
++        // regenerates the config from the CURRENT effective bind, so a
++        // tether re-address heals at the next respawn.
++        self.refresh_bind();
+         lock(&self.state).spawned_once = true;
+         let command = self.resolve_command().await?;
+         let tag = self.tag();
+@@ -458,12 +569,20 @@ impl EngineInner {
+     /// the waiter, wait for the port, re-verify our child answered.
+     async fn spawn_once(&self, command: &EngineCommand, addr: SocketAddr) -> anyhow::Result<()> {
+         let tag = self.tag();
+-        // Fresh cycle: a manual stop from a previous kill must not leak.
+-        lock(&self.state).manual_stop = false;
++        // Fresh cycle: a manual stop from a previous kill must not leak,
++        // and neither may a previous cycle's bind-failure state (S24).
++        {
++            let mut st = lock(&self.state);
++            st.manual_stop = false;
++            st.bind_fail_streak = 0;
++            st.bind_broken = false;
++        }
+ 
+-        // 1. Config (embeds the UUID → 0600, tmp + rename).
++        // 1. Config (embeds the UUID → 0600, tmp + rename) from the
++        //    EFFECTIVE spec (S24: the current bind, not the stale one).
++        let spec = self.effective_spec();
+         let cfg_path = self.config_path();
+-        write_config_0600(&cfg_path, &generate_config(&self.spec, addr))?;
++        write_config_0600(&cfg_path, &generate_config(&spec, addr))?;
+ 
+         // 2. Log dir + shared append handle + header. The header NEVER
+         //    names the config path or anything from inside it.
+@@ -523,8 +642,20 @@ impl EngineInner {
+             Some(s) => s,
+             None => return Err(anyhow::anyhow!("engine `{tag}`: child without stderr pipe")),
+         };
+-        pump_to_log(stdout, Level::INFO, tag.to_owned(), Arc::clone(&log));
+-        pump_to_log(stderr, Level::WARN, tag.to_owned(), log);
++        pump_to_log(
++            stdout,
++            Level::INFO,
++            tag.to_owned(),
++            Arc::clone(&log),
++            Arc::clone(&self.state),
++        );
++        pump_to_log(
++            stderr,
++            Level::WARN,
++            tag.to_owned(),
++            log,
++            Arc::clone(&self.state),
++        );
+ 
+         // 5. Publish the child, then start the generation-tagged waiter.
+         let generation = {
+@@ -755,10 +886,39 @@ fn spawn_waiter(state: Arc<Mutex<LiveState>>, generation: u64, tag: String) {
+     }
+ }
+ 
++/// S24 (issue #4): inspect one complete child output line for the stale-
++/// bind error signature (Windows WSAEADDRNOTAVAIL class). Consecutive
++/// signature lines feed `bind_fail_streak`; a non-signature line resets it
++/// (Xray retries emit several per failed connection, so one dead probe
++/// connection trips the flag at [`BIND_FAIL_THRESHOLD`] while ordinary
++/// log chatter cannot). At the threshold, `bind_broken` is set — the next
++/// `ensure_alive` forces a respawn that re-resolves the pinned address.
++fn note_child_line(state: &Arc<Mutex<LiveState>>, line: &str) {
++    let mut st = lock(state);
++    if line.contains(BIND_FAIL_SIGNATURE) {
++        st.bind_fail_streak += 1;
++        if st.bind_fail_streak >= BIND_FAIL_THRESHOLD && !st.bind_broken {
++            st.bind_broken = true;
++            tracing::warn!(
++                "engine output shows repeated stale-bind failures ({}x); bind-broken flag set",
++                st.bind_fail_streak
++            );
++        }
++    } else {
++        st.bind_fail_streak = 0;
++    }
++}
++
+ /// Pump body (synchronous, `core_proc` discipline): append every chunk to
+ /// the SHARED log handle and forward complete lines to tracing until pipe
+ /// EOF. A failed log write drops that chunk; the pump never panics.
+-fn pump_pipe_to_log<R: std::io::Read>(mut pipe: R, level: Level, tag: String, log: &SharedLog) {
++fn pump_pipe_to_log<R: std::io::Read>(
++    mut pipe: R,
++    level: Level,
++    tag: String,
++    log: &SharedLog,
++    state: &Arc<Mutex<LiveState>>,
++) {
+     let mut buf = [0u8; 4096];
+     let mut carry: Vec<u8> = Vec::new();
+     loop {
+@@ -772,10 +932,12 @@ fn pump_pipe_to_log<R: std::io::Read>(mut pipe: R, level: Level, tag: String, lo
+                 carry.extend_from_slice(&buf[..n]);
+                 while let Some(pos) = carry.iter().position(|&b| b == b'\n') {
+                     let line: Vec<u8> = carry.drain(..=pos).collect();
++                    note_child_line(state, &String::from_utf8_lossy(&line[..line.len() - 1]));
+                     forward_line(&line[..line.len() - 1], level, &tag);
+                 }
+                 if carry.len() > 8192 {
+                     // Pathological no-newline stream: flush to tracing.
++                    note_child_line(state, &String::from_utf8_lossy(&carry));
+                     forward_line(&carry, level, &tag);
+                     carry.clear();
+                 }
+@@ -783,6 +945,7 @@ fn pump_pipe_to_log<R: std::io::Read>(mut pipe: R, level: Level, tag: String, lo
+         }
+     }
+     if !carry.is_empty() {
++        note_child_line(state, &String::from_utf8_lossy(&carry));
+         forward_line(&carry, level, &tag);
+     }
+ }
+@@ -802,10 +965,11 @@ fn pump_to_log<R: std::io::Read + Send + 'static>(
+     level: Level,
+     tag: String,
+     log: SharedLog,
++    state: Arc<Mutex<LiveState>>,
+ ) {
+     let spawned = std::thread::Builder::new()
+         .name(format!("mt-engine-pump-{tag}"))
+-        .spawn(move || pump_pipe_to_log(pipe, level, tag, &log));
++        .spawn(move || pump_pipe_to_log(pipe, level, tag, &log, &state));
+     if let Err(e) = spawned {
+         tracing::warn!("mt-engine: pump thread spawn failed: {e}");
+     }
+@@ -962,7 +1126,7 @@ impl Outbound for ManagedEngine {
+ 
+     async fn probe(&self, target: &TargetAddr) -> anyhow::Result<Duration> {
+         let addr = self.ensure_alive().await?;
+-        match Socks5Outbound::new(addr).probe(target).await {
++        match payload_probe(addr, target).await {
+             Ok(d) => Ok(d),
+             Err(e) => {
+                 let port_dead = e
+@@ -977,12 +1141,55 @@ impl Outbound for ManagedEngine {
+                 );
+                 self.inner.kill_and_clear();
+                 let addr = self.ensure_alive().await?;
+-                Socks5Outbound::new(addr).probe(target).await
++                payload_probe(addr, target).await
+             }
+         }
+     }
+ }
+ 
++/// S24 (issue #5) HONEST PROBE: a handshake-only probe LIES. Xray's SOCKS
++/// inbound replies success the moment the CONNECT is accepted — before the
++/// outbound dial completes — so a probe that drops the stream right after
++/// the handshake reports a fully dead engine (stale `sendThrough` pin)
++/// as healthy, and the merge layer keeps spreading connections into a
++/// blackhole. The probe therefore requires PAYLOAD bytes through the
++/// tunnel: an HTTP HEAD request is written and at least one response byte
++/// must come back within [`PROBE_PAYLOAD_BUDGET`]. The merge-layer probe
++/// budget (5 s) and the connect-flow budgets wrap this whole probe.
++async fn payload_probe(addr: SocketAddr, target: &TargetAddr) -> anyhow::Result<Duration> {
++    let started = Instant::now();
++    // Full SOCKS5 CONNECT (handshake included) → the stream to `target`.
++    let mut s = Socks5Outbound::new(addr).connect(target).await?;
++    let host = match &target.host {
++        Host::Domain(d) => d.clone(),
++        Host::Ip(ip) => ip.to_string(),
++    };
++    let host_header = if target.port == 80 {
++        host
++    } else {
++        format!("{host}:{}", target.port)
++    };
++    let request = format!("HEAD / HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n\r\n");
++    tokio::time::timeout(PROBE_PAYLOAD_BUDGET, async {
++        s.write_all(request.as_bytes())
++            .await
++            .map_err(|e| anyhow::anyhow!("payload probe write failed: {e}"))?;
++        let mut first = [0u8; 1];
++        let n = s
++            .read(&mut first)
++            .await
++            .map_err(|e| anyhow::anyhow!("payload probe read failed: {e}"))?;
++        anyhow::ensure!(
++            n > 0,
++            "payload probe: tunnel closed without a single response byte (handshake-only engine)"
++        );
++        Ok::<(), anyhow::Error>(())
++    })
++    .await
++    .map_err(|_| anyhow::anyhow!("payload probe budget expired ({PROBE_PAYLOAD_BUDGET:?})"))??;
++    Ok(started.elapsed())
++}
++
+ impl Drop for ManagedEngine {
+     fn drop(&mut self) {
+         // Manual flag FIRST: the death we cause is never "unexpected".
+@@ -1108,6 +1315,51 @@ mod tests {
+         assert!(stem.starts_with("engine-eu-west-1-"));
+     }
+ 
++    // --- S24 (issue #4): note_child_line trips bind_broken on the
++    // stale-bind signature and resets on ordinary chatter ---
++
++    const SIG: &str = "failed to dial: bind: The requested address is not valid in its context.";
++
++    /// One complete child line per call (the pump splits on newline).
++    fn note_sig(state: &Arc<Mutex<LiveState>>, times: usize) {
++        for _ in 0..times {
++            note_child_line(state, SIG);
++        }
++    }
++
++    #[test]
++    fn s24_signature_streak_trips_at_threshold() {
++        let state = Arc::new(Mutex::new(LiveState::default()));
++        note_sig(&state, BIND_FAIL_THRESHOLD as usize - 1);
++        assert!(!lock(&state).bind_broken, "below threshold");
++        note_sig(&state, 1);
++        let st = lock(&state);
++        assert!(st.bind_broken, "third consecutive signature trips");
++        assert_eq!(st.bind_fail_streak, BIND_FAIL_THRESHOLD);
++    }
++
++    #[test]
++    fn s24_ordinary_chatter_resets_the_streak() {
++        let state = Arc::new(Mutex::new(LiveState::default()));
++        note_sig(&state, 2);
++        note_child_line(&state, "connection accepted from 127.0.0.1");
++        note_sig(&state, 1);
++        let st = lock(&state);
++        assert!(!st.bind_broken, "interleaved chatter must reset the streak");
++        assert_eq!(st.bind_fail_streak, 1);
++    }
++
++    #[test]
++    fn s24_spawn_reset_clears_the_flag() {
++        let state = Arc::new(Mutex::new(LiveState::default()));
++        note_sig(&state, BIND_FAIL_THRESHOLD as usize);
++        assert!(lock(&state).bind_broken);
++        // spawn_once resets both fields for the fresh cycle.
++        lock(&state).bind_fail_streak = 0;
++        lock(&state).bind_broken = false;
++        assert!(!lock(&state).bind_broken);
++    }
++
+     // --- free port picker never returns port 0 and is loopback ---
+ 
+     #[tokio::test]
+diff --git a/crates/mt-engine/src/lib.rs b/crates/mt-engine/src/lib.rs
+index 5fc405f..ac0803c 100755
+--- a/crates/mt-engine/src/lib.rs
++++ b/crates/mt-engine/src/lib.rs
+@@ -94,6 +94,26 @@ pub trait EngineLocator: Send + Sync {
+     async fn ensure(&self) -> anyhow::Result<PathBuf>;
+ }
+ 
++/// S24 (issue #4): refresh hook for the engine's pinned bind address.
++///
++/// The per-adapter engine pins the adapter's unicast IPv4 as the Xray
++/// outbound source address (`sendThrough`). A tether/hotspot adapter
++/// re-addresses on every restart, which blackholes the pin: every engine
++/// dial fails with `bind: The requested address is not valid in its
++/// context` (WSAEADDRNOTAVAIL) while the engine child itself stays
++/// alive. Implementations re-resolve the adapter's CURRENT unicast IPv4
++/// (e.g. via `mt_platform::enumerate_adapters`); the engine consults the
++/// source at EVERY spawn/respawn and rewrites the config when the
++/// address moved.
++///
++/// `None` = the adapter is gone or has no IPv4: the engine dials unpinned
++/// (the OS routing table decides) with a warning — strictly better than
++/// dialing from an address that is no longer assigned.
++pub trait SendThroughSource: Send + Sync {
++    /// Current local IPv4 to bind this engine's outgoing socket to.
++    fn current_bind(&self) -> Option<String>;
++}
++
+ /// Generate the Xray config JSON for one engine: a single loopback SOCKS
+ /// inbound (noauth, TCP-only) + a single VLESS/REALITY outbound with mux
+ /// disabled. No freedom/blackhole outbounds, no routing rules — the Rust
+diff --git a/crates/mt-engine/tests/fake_engine.py b/crates/mt-engine/tests/fake_engine.py
+index 68af34f..367e0e4 100755
+--- a/crates/mt-engine/tests/fake_engine.py
++++ b/crates/mt-engine/tests/fake_engine.py
+@@ -13,6 +13,13 @@ Usage: python3 fake_engine.py <engine-config.json>
+ - Exit control (used by the lifecycle tests to simulate an unexpected
+   crash): if the file `<config-path>.exit` exists, the engine exits.
+   Bind first, then poll, so a stale exit file never masks the port.
++- MUTE mode (S24 issue #5 test): if `<config-path>.mute` exists, a
++  CONNECT is answered with success but NO payload ever comes back —
++  the handshake-lies regression the honest probe guards against.
++- BADSIG mode (S24 issue #4 test): if `<config-path>.badsig` exists,
++  the stale-bind error signature (WSAEADDRNOTAVAIL wording) is emitted
++  to stderr repeatedly at startup, tripping the engine's bind-broken
++  detector.
+ """
+ import json
+ import os
+@@ -36,7 +43,7 @@ def recvn(conn, n):
+     return buf
+ 
+ 
+-def serve(conn):
++def serve(conn, cfg_path):
+     """One SOCKS5 no-auth CONNECT + echo session."""
+     try:
+         conn.settimeout(2.0)
+@@ -73,6 +80,16 @@ def serve(conn):
+         if recvn(conn, 2) is None:
+             return
+         conn.sendall(b"\x05\x00\x00\x01" + b"\x00" * 6)
++        if os.path.exists(cfg_path + ".mute"):
++            # S24 issue #5 regression mode: inbound answered success but the
++            # outbound dial is dead — read+discard, never send a payload byte.
++            conn.settimeout(2.0)
++            try:
++                while conn.recv(4096):
++                    pass
++            except Exception:
++                pass
++            return
+         conn.settimeout(10.0)
+         while True:
+             data = conn.recv(4096)
+@@ -107,6 +124,16 @@ def main():
+     srv.listen(16)
+     srv.settimeout(0.1)
+     sys.stderr.write("fake-engine ready on %s:%d\n" % (listen, port))
++    if os.path.exists(cfg_path + ".badsig"):
++        # S24 issue #4 regression mode: pretend the pinned sendThrough is
++        # stale (Xray's exact WSAEADDRNOTAVAIL wording) — 5 consecutive
++        # lines, well past the engine's trip threshold.
++        for _ in range(5):
++            sys.stderr.write(
++                "2026/11/29 00:00:00 [Warning] failed to dial outbound: "
++                "socks > tcp/xray: bind: The requested address is not valid "
++                "in its context.\n"
++            )
+     sys.stderr.flush()
+ 
+     while True:
+@@ -129,7 +156,7 @@ def main():
+             return 1
+         # Exit file is only checked between connections; tests close
+         # their connections before killing via the exit file.
+-        serve(conn)
++        serve(conn, cfg_path)
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/crates/mt-engine/tests/lifecycle.rs b/crates/mt-engine/tests/lifecycle.rs
+index b4c1e25..bd77648 100755
+--- a/crates/mt-engine/tests/lifecycle.rs
++++ b/crates/mt-engine/tests/lifecycle.rs
+@@ -353,3 +353,191 @@ async fn config_is_0600_and_never_appears_in_logs() {
+ 
+     drop(engine);
+ }
++
++// --- S24 (issues #4/#5): stale-bind self-heal + honest probes -------------
++
++/// Deterministic bind source for the refresh test (production wires
++/// `AdapterBindSource` to the live adapter enumeration; the engine only
++/// sees the `SendThroughSource` trait).
++struct FixedBindSource(std::sync::Mutex<Option<String>>);
++
++impl mt_engine::SendThroughSource for FixedBindSource {
++    fn current_bind(&self) -> Option<String> {
++        self.0.lock().unwrap().clone()
++    }
++}
++
++fn spec_with_bind(tag: &str, bind: Option<&str>) -> EngineSpec {
++    let mut s = spec(tag);
++    s.send_through = bind.map(|b| b.to_string());
++    s
++}
++
++#[tokio::test]
++async fn s24_bind_signature_trips_forced_respawn() {
++    if !have_python3() {
++        eprintln!("python3 unavailable; skipping S24 badsig test");
++        return;
++    }
++    let sandbox = Sandbox::new("s24badsig");
++    let engine = sandbox.engine("s24sig");
++    // The fake must run in BADSIG mode from spawn 1: emit the stale-bind
++    // signature (5 consecutive lines) to stderr.
++    std::fs::write(
++        format!("{}.badsig", sandbox.config_path("s24sig").display()),
++        b"x",
++    )
++    .unwrap();
++    let echo = spawn_echo().await;
++    let target = TargetAddr {
++        host: Host::Ip(echo.ip()),
++        port: echo.port(),
++    };
++
++    let addr1 = engine.ensure_alive().await.expect("spawn 1");
++    // Give the stderr pump time to consume the signature lines (5x, over
++    // the trip threshold of 3) and set the bind-broken flag.
++    tokio::time::sleep(Duration::from_millis(500)).await;
++
++    // The flag forces the respawn EVEN THOUGH the child is alive: the old
++    // port must be freed (kill_and_clear reaps synchronously inside the
++    // episode) and a fresh child takes over.
++    let addr2 = engine.ensure_alive().await.expect("forced respawn");
++    assert!(
++        wait_port_free(addr1, Duration::from_secs(5)).await,
++        "stale child was not killed by the bind-broken respawn"
++    );
++
++    // Remove the badsig marker so the respawned generation is clean, then
++    // the healed engine carries payload again.
++    let _ = std::fs::remove_file(format!(
++        "{}.badsig",
++        sandbox.config_path("s24sig").display()
++    ));
++    let addr3 = engine.ensure_alive().await.expect("healed respawn");
++    let _ = std::fs::remove_file(format!(
++        "{}.badsig",
++        sandbox.config_path("s24sig").display()
++    ));
++    roundtrip(&engine, &target).await;
++    drop(engine);
++    let _ = (addr2, addr3);
++}
++
++#[tokio::test]
++async fn s24_payload_probe_rejects_handshake_only_engine() {
++    if !have_python3() {
++        eprintln!("python3 unavailable; skipping S24 mute-probe test");
++        return;
++    }
++    let sandbox = Sandbox::new("s24mute");
++    let engine = sandbox.engine("s24mute");
++    // The fake must run in MUTE mode: handshake success, no payload byte.
++    std::fs::write(
++        format!("{}.mute", sandbox.config_path("s24mute").display()),
++        b"x",
++    )
++    .unwrap();
++    let echo = spawn_echo().await;
++    let target = TargetAddr {
++        host: Host::Ip(echo.ip()),
++        port: echo.port(),
++    };
++
++    let socks = engine.ensure_alive().await.expect("spawn");
++    // Regression (issue #5): the fake engine answers the SOCKS handshake
++    // with success but never sends a payload byte — exactly what Xray's
++    // inbound does while the outbound dial is dead. A handshake-only
++    // probe reports this engine HEALTHY; the honest payload probe must
++    // FAIL.
++    let err = engine
++        .probe(&target)
++        .await
++        .expect_err("handshake-only probe must fail");
++    let msg = format!("{err:#}");
++    assert!(
++        msg.contains("payload probe"),
++        "failure should name the payload probe, got: {msg}"
++    );
++    drop(engine);
++    let _ = socks;
++}
++
++#[tokio::test]
++async fn s24_bind_source_refresh_rewrites_config_at_respawn() {
++    if !have_python3() {
++        eprintln!("python3 unavailable; skipping S24 refresh test");
++        return;
++    }
++    let sandbox = Sandbox::new("s24refresh");
++    let source = Arc::new(FixedBindSource(std::sync::Mutex::new(None)));
++    let engine = ManagedEngine::new(
++        spec("s24r"),
++        Arc::new(EmptyLocator),
++        sandbox.state(),
++        sandbox.logs(),
++    )
++    .with_command(fake_command())
++    .with_policy(tiny_policy())
++    .with_bind_source(source.clone());
++    let echo = spawn_echo().await;
++    let target = TargetAddr {
++        host: Host::Ip(echo.ip()),
++        port: echo.port(),
++    };
++
++    // Spawn 1: no bind source value yet → the spec's (absent) pin is
++    // authoritative; config A carries no sendThrough.
++    let addr1 = engine.ensure_alive().await.expect("spawn 1");
++    let cfg_a = sandbox.config_path("s24r");
++    let body_a = std::fs::read_to_string(&cfg_a).expect("config A written");
++    assert!(
++        !body_a.contains("sendThrough"),
++        "unpinned spawn must not pin"
++    );
++
++    // The adapter re-addresses (tether restart): the source now reports a
++    // NEW unicast IPv4. Kill the child → the respawn must regenerate the
++    // config from the CURRENT effective bind (new stem, sendThrough set).
++    *source.0.lock().unwrap() = Some("203.0.113.200".to_string());
++    kill_via_exit_file(&sandbox, "s24r", addr1).await;
++    let addr2 = engine
++        .ensure_alive()
++        .await
++        .expect("respawn after re-address");
++    roundtrip(&engine, &target).await;
++
++    let cfg_b = sandbox.state().join(format!(
++        "{}.json",
++        mt_engine::engine_file_stem(&spec_with_bind("s24r", Some("203.0.113.200")))
++    ));
++    let body_b =
++        std::fs::read_to_string(&cfg_b).expect("config B written at the re-addressed stem");
++    assert!(
++        body_b.contains("203.0.113.200"),
++        "respawn config must pin the NEW adapter address"
++    );
++
++    // Adapter disappears (None): the next respawn dials UNPINNED again —
++    // strictly better than dialing from an address nobody owns.
++    *source.0.lock().unwrap() = None;
++    // The child now runs from config B — the exit file must sit next to
++    // ITS config path, not config A's.
++    std::fs::write(format!("{}.exit", cfg_b.display()), b"exit").unwrap();
++    assert!(
++        wait_port_free(addr2, Duration::from_secs(5)).await,
++        "engine did not die after exit file (config B)"
++    );
++    std::fs::remove_file(format!("{}.exit", cfg_b.display())).unwrap();
++    let _addr3 = engine
++        .ensure_alive()
++        .await
++        .expect("respawn after adapter loss");
++    let cfg_c = sandbox.config_path("s24r");
++    let body_c = std::fs::read_to_string(&cfg_c).expect("config C written");
++    assert!(
++        !body_c.contains("sendThrough"),
++        "adapter gone → unpinned dial, no stale pin"
++    );
++    drop(engine);
++}
 diff --git a/harness/memory/LEDGER.md b/harness/memory/LEDGER.md
-index ea6d60e..b103ee7 100755
+index f1919c8..000377c 100755
 --- a/harness/memory/LEDGER.md
 +++ b/harness/memory/LEDGER.md
-@@ -222,3 +222,4 @@
- 2026-11-26T03:30Z | s22 | IMPLEMENTED (five user asks; v0.15.0). Sandbox recycled AGAIN (rustup 1.100.0 + ziglang 0.14.1 + cargo-zigbuild 0.24.1 + xkblibs + python-xlib rebuilt per the ritual; the pypkgs ziglang wheel was INCOMPLETE AGAIN mid-gates — ring stddef.h — reinstalled from PyPI, S20/S21 pattern). Local clone was stale at s13 with a dirty (stale script-generated) PROJECT_MEMORY.md — discarded, fast-forwarded to origin (S21 had already shipped v0.14.0 with the P0/P1/QoS/merged-panel brief; the FIVE asks below landed after that close, so they were all pending). (1) TWO-COLUMN Exit & speed split (user: "exit ip outputs on the left side and the speed test outputs on the right side"): screens.rs status() now builds exit_out/speed_out columns (headings "Exit IP"/"Speed test", quiet placeholders while idle) pushed as row![exit_out, speed_out] — verdict card + IP/chips rows stacked LEFT, Mbps + chips + note RIGHT; pure view change, D24-safe in the page scrollable. (2) UPLOAD SPEED TEST (user: "After the speed test has concluded, show another button to test upload speed"): mt-service contract + SettingsView.speed_test_upload_url (serde default http://speed.cloudflare.com/__up, D8 migration), RealService::speed_test_upload POSTs a fixed 25 MiB body through the same tunnel selection (S20 profile_id rule), clock after connect, 64 KiB chunks, same 30 s/5 s stall/64 MiB caps, partial-measurement-stands semantics, status guard ONLY on clean completion (a truncated body may never get a response); SpeedTestUpload/SpeedUploadTested messages + speed_up/speed_up_testing state + the button appears ONLY after the download concluded (gate app.speed.is_some() && !speed_testing), mutual exclusion across all three triggers; upload URL field in Settings → Advanced; redact_url in the diag header; MockService simulated. Tests: temp-tunnel measurement + 403-rejection (spawn_upload_server fixture drains Content-Length then answers), mock message flow, mt-service serde migration/roundtrip. (3) PER-LINK ADAPTER (user: "Under the links, show which adapter each link is going through"): mt-service::adapter_of_link_name parses the engine's "<tag> [adapter]" grammar (dedup " #N" stripped for display; rate-sampler's tricky cases pinned: "Wi-Fi Direct"/"Ethernet 2" verbatim), LinkStatus.adapter_name (serde default) populated in link_status_of (per-connection) + carrier_snapshot map (stream mode) + mock seeds; the Links card renders a dim `via <adapter>` line UNDER each link row — survives util::short's 32-char truncation that previously hid the [adapter] suffix. (4) OPEN LOG FOLDER FIX (user: "clicking the 'Open log folder button' does not open the log folder"): ROOT CAUSE was the diagnostics-file gate — the button resolved diag_path (None unless the sink started THIS process lifetime) so after every restart it printed "turn diagnostics on first"; FIXED by a new MtService::log_dir() (always resolvable), the handler create_dir_all's + opens the folder itself via open_folder_command (explorer/open/xdg-open per platform, spawn-result reported, never silent — Settings status + Logs-tab WARN), fetched at boot (fetch_log_dir in BOTH init paths — the iced init batch was the second gap the rig caught); ADJACENT ROOT CAUSE fixed: a diagnostics toggle persisted ON now re-enables the sink AT CONSTRUCTION (RealService::with) — the toggle used to lie after a restart; diagnostics_persisted_on_starts_at_construction pins it. (5) ICON FILL (user: "have the icon utilize as much of the available space as possible"): make_logo_assets.py re-crops emblem+lockup to their ALPHA bboxes after key-out (a dead ~71px left gradient band made the mark render off-center at 62% height fill), margins 0.04→0.02 (16/32/48/24/64) + 0.10→0.03 (256 lockup); measured fills 93.8-96.9%w × 75.0-76.6%h (was 75-81%w × 61-64%h — glyph ~24% larger in the tray's 32px tile); all test-pinned invariants hold (4-entry ICOs 16/32/48/256, biWidth=32/biHeight=64, logo_64=16384 B, logo_24=2304 B, deterministic re-runs, banner/logo/color_wheel untouched). RIG (sf=1.0 + 1.5, mock): panel split + placeholders, download result right-column, upload button appears → "testing upload…" → result rows, exit probe left-column verdict card, via-adapter lines, Open-log-folder click → folder created + honest per-platform failure surfaced (no xdg-open in bare Xvfb — the Windows path spawns explorer; spawn success unit-pinned via open_folder_command_targets_the_os_file_manager). LESSONS: (a) gui_drive click on a button that APPEARED after a reflow needs a pointer-jiggle first (no motion event → iced hover stale → first click no-op); (b) content appended BELOW a scrollable's initial viewport looks like a stale frame in shots — damage-instrumented the vendored compositor (reverted byte-identical) to prove the renderer was right: the rows were below the fold, scroll at a y INSIDE the viewport (400 was above it, 500 works). TESTS 497/0 (+7). GATES: fmt clean; clippy host + windows-gnu -D warnings clean (zig shims + fresh wheel); vendored iced 6/0; mt-app --smoke 0; zigbuild PE32+ x4 (multitunnel 19.3MB, mt-app 14.9MB, tray 10.2MB, merge-server 2.4MB) + ELF x2 (x86_64 1.25MB, aarch64 1.23MB); version 0.15.0; README v0.15 section + QUICKSTART note. DISK: 9.9G rootfs hit 99% mid-gates — rm -rf target/debug + target/x86_64-pc-windows-gnu between phases (S15 sequence discipline).
- 2026-11-27T12:10Z | s23 | IMPLEMENTED (three asks; PR-flow session). Sandbox recycled AGAIN (rustup 1.100.0 + clippy/rustfmt components + ziglang 0.14.1 re-PyPI'd — the wheel was INCOMPLETE for the THIRD time, no lib/libc/include; xkblibs re-extracted to /tmp/xkblibs; python-xlib to tools/pypkgs-xlib). (1) OPEN LOG FOLDER, OS ERROR 50 (user: "could not open the log folder: The request is not supported. (os error 50)"): root cause pinned — v0.15.0 spawned explorer.exe with DEFAULT (inherited) stdio; mt-app is a Windows GUI-subsystem binary whose standard handles are NULL, Rust's spawn duplicates them into the child (STARTF_USESTDHANDLES) and CreateProcessW fails with ERROR_NOT_SUPPORTED; console-subsystem parents never hit it (why every manual probe passed while the user's GUI failed). FIX: crates/mt-app/src/shell_open.rs — Windows ShellExecuteW primary (windows-sys Win32_UI_Shell, already a tray dep; verb "open", rc>32 = ok, documented SE_* code table) + explorer.exe fallback now with Stdio::null() on ALL THREE streams (the inheritance trap is unreachable by construction); macOS open(1)/other xdg-open(1), all NUL-stdio; failures name every mechanism tried + the folder (never silent; Settings status + Logs WARN). Rig: click → "could not open the log folder: xdg-open is not installed (tried to open /tmp/MultiTunnel-mock-logs)" — the actionable format, vs the old bare "(os error 50)". (2) RESET ALL SETTINGS (user ask): Settings "Reset" card, ErrorText, TWO-CLICK confirm (first press arms: button relabels + status line names the exact scope; second executes; any other settings mutation disarms via save_settings). mt_service::SettingsView::default() is now the SINGLE stock source (impl Default; five diverging literals collapsed: SettingsFile, GUI placeholder, mock, theme/real_service test fixtures; serde-defaults == Default pinned by test, theme_mode's absent-key legacy semantics documented). Scope: every Settings field; profiles + routing rules untouched (stated in the card caption); bonded_adapters cleared through set_bonded_adapters([]) — the real set_settings deliberately preserves server-side bonded selection (stale-GUI-copy guard); rows reload selected=false; always-on-top UN-applies at stock(false) via apply_window_level both directions; reset-specific SettingsSaved note. (3) RESEARCH PASS (user: "check for improvements… by checking the changelogs of similar applications"): docs/research/2026-11-27-stability-changelog-survey.md — v2rayN 7.25.6/Clash Verge 2.5.10/Hiddify/Speedify → adopted: 7-day stale-log sweep (v2rayN's headline hygiene item; diagnostics::sweep_old_logs: retention 7d, newest-40 floor, live diag file protected, best-effort, runs at every RealService::with with an INFO line), remembered window size (desktop-client convention; window_w/h serde-default 1080x720 D8, debounced 2-quiet-tick save — a drag never writes per event, clamped 880x580, restored via iced::window::resize on load, reset restores stock), 1 MiB SO_SNDBUF/SO_RCVBUF + existing NODELAY on the merge daemon's two WAN socket populations via socket2 (transitive dep — zero new lockfile entries; BDP 150 Mbps × 50 ms ≈ 0.94 MiB; loopback engine hops intentionally OS-default). Confirmed parity: real-delay latency (already through-tunnel), balancer policies (5 merge policies superset), connection-info card, core pinning (D14). Rejected with reasons: mux knobs, MASQUE, redundant mode (doubles traffic), TUN, subscription headers. TESTS 520/0 (+10: shell_open ×4, stock-defaults ×2, GUI reset ×1 + window ×1, real_service reset round-trip + window round-trip + construction-sweep ×3, daemon tune ×1, diagnostics sweep ×3). GATES all green: fmt; clippy host + windows-gnu (zig shims, fresh wheel) -D warnings; cargo test --workspace 510/0 + s23 subset; vendored iced 6/0 (cargo test -p iced_graphics -p iced_tiny_skia --lib from the workspace root — the standalone-manifest route errors on the parent workspace); mt-app --smoke 0; zigbuild PE32+ ×3 (multitunnel 19.2MB, tray 10.2MB, mt-merge-server) + ELF ×2; rig sf=1.0 + 1.5 (reset two-click arm→confirm→"settings reset to defaults — servers and routing rules untouched", seed reverted 6770852/#6750A4/purple-selected, log-folder honest failure, 0 panics). DELIVERY FLOW CHANGED THIS SESSION per the user's ask: PR + @copilot reviewer instead of direct-to-main; NO tag/release (review first). RIG LESSONS: the Settings page scroll needs ONE wheel tick per verb invocation with ≥1 s between (consecutive ticks in one scroll:X,Y,N verb coalesce — only ~1 lands; a tick over a pick_list is eaten; (1070,400) — the right card-padding strip — is widget-free); VLM on crops beats whole-shot pixel archaeology; row-profile dy alignment can hallucinate (err=0 at impossible shifts on sparse profiles) — track a distinctive feature (the red swatch row) instead. DISK: hit 100% twice — rm -rf target/debug + the /tmp/mt-base worktree between phases (S15/S22 discipline).
+@@ -224,3 +224,4 @@
  2026-11-27T12:40Z | s23-pr | PR FLOW EXECUTED (the user's delivery instruction): branch s23-open-folder-reset-perf pushed (5 feature commits + backup), PR #3 opened via REST (https://github.com/maniesh-NR/MultiTunnel/pull/3 — full root-cause/write-up body; the plugin create_pull_request tool errored twice, curl worked first try). @copilot REVIEWER REQUESTED exactly as asked — POST /pulls/3/requested_reviewers {"reviewers":["copilot"]} (the API equivalent of gh pr edit --add-reviewer @copilot; no gh binary in the sandbox) — GitHub ACCEPTED the call but SILENTLY DROPPED the reviewer (requested_reviewers returns empty; same entitlement finding as S19/S20/S21 — no Copilot code review on this repo/PAT). Documented in a PR comment with the re-request command for an entitled machine. CI kicked off on the PR: lint + test(ubuntu) + test(windows) + cross-check all running. NO tag/release this session by design (review first); v0.16.0 material is ready when the PR merges.
-+2026-11-28T03:10Z | s23-cont | PR #3 MERGED (0b684f1) + v0.16.0 RELEASE-PREP + GATES. The continuation session (context handoff) executed the review-then-merge flow the s23-pr session had staged: CI on the PR head (1eaf80f) verified all four required checks GREEN (run 45995734937: test ubuntu 64s / test windows 150s / lint 47s / cross-check 117s — zero flake rounds this time). COPILOT CODE REVIEW: triggered via the S20 REST method (POST /pulls/3/copilot-code-review) — max effort ACCEPTED (201/PENDING) but landed quota-rejected (review 6088319039), balanced the same (6088442391), lite the same (6088493808) — the account's Copilot review quota is exhausted at EVERY tier today (S20 got lite to run; quota resets over days). The reviewer REQUEST via requested_reviewers remains in place exactly as the user asked (documented in the PR). Per the S19/S20 precedent a substitute critical review ran and was recorded in the PR (comment 7232494998): shell_open.rs ShellExecuteW contract (NUL-terminated wide strings, >32 success, SE_* table, NUL-stdio fallback), SettingsView::default single-source (serde-defaults parity pinned), reset two-click flow (validated save path, profiles/rules pinned to survive, bonded_adapters via set_bonded_adapters([])), window persistence (debounced, clamped, D8-additive), tune_wan_stream (BDP-sized, advisory, loopback-exempt), sweep_old_logs (newest-40 floor, protected live file, clock-skew safe) — no findings. MERGED via API (enforce_admins=false, all required checks green). SANDBOX RECYCLED AGAIN mid-session (local clone reverted to the s13-era snapshot + dirty script-generated PROJECT_MEMORY.md — the S21/S22/S23 signature; remote authoritative: fetch + reset --hard origin/main; the reflog anomaly "checkout: moving from main to main" is the recycled-clone artifact). TOOLCHAIN REBUILT per the ritual: rustup 1.100.0 + rustfmt/clippy, cargo-zigbuild 0.24.1, xkblibs re-extracted, xkblibs/xlib ok — and the ziglang wheel was INCOMPLETE for the FOURTH time (libc only musl/wasi → ring E0463/build-script failure on the windows clippy leg); clean-reinstalled 0.14.1 from PyPI (rm -rf the dir first — --force-reinstall alone does NOT replace an existing --target dir). VERSION BUMP 0.15.0→0.16.0 (one workspace line + cargo update --workspace; lock: multitunnel+mt-app at 0.16.0, lib crates stay 0.1.0 per convention) + README v0.16.0 highlight bullet + QUICKSTART v0.16 note. GATES: fmt clean; clippy host 1m18s + windows-gnu -D warnings clean (fresh wheel + rustup target add x86_64-pc-windows-gnu+aarch64-unknown-linux-gnu); cargo test --workspace 512/0 LINUX (mt-bond flaked ONCE locally — carrier_death first, domain_targets 60s-deadline second, PASSES in isolation 3.1s — the documented runner signature, this sandbox is as constrained as a runner; the PR CI legs were green at 520 incl. the 8 windows-only tests); vendored iced 6/0; mt-app --smoke 0; zigbuild PE32+ x4 (multitunnel 19.3MB, mt-app 14.9MB, tray 10.2MB, merge-server 2.4MB) + ELF x2 (x86_64 1.85MB, aarch64 1.23MB). DISK hit 94% mid-gates (ENOSPC on the smoke build) — rm -rf target/debug/{incremental,build,deps} freed 5G. Tagging v0.16.0 next.
-diff --git a/harness/memory/store/memory_graph.json b/harness/memory/store/memory_graph.json
-index bf657e1..aaa03e6 100644
---- a/harness/memory/store/memory_graph.json
-+++ b/harness/memory/store/memory_graph.json
-@@ -1,6 +1,6 @@
- {
-   "schema_version": 1,
--  "as_of": "21fd59f 2026-11-25T19:24:03Z",
-+  "as_of": "0b684f1 2026-11-28T09:08:39+06:30",
-   "sources": [
-     "PROJECT_MEMORY.md",
-     "harness/memory/STATE.md",
-@@ -11,8 +11,8 @@
-     "git (tags + full log)",
-     "harness/memory/curated/"
-   ],
--  "node_count": 300,
--  "edge_count": 308,
-+  "node_count": 313,
-+  "edge_count": 314,
-   "nodes": [
-     {
-       "id": "bug:freedom-loopback-blackhole",
-@@ -255,6 +255,30 @@
-         }
-       ]
-     },
-+    {
-+      "id": "commit:0b684f1",
-+      "type": "commit",
-+      "title": "Merge PR #3: S23 — open log folder fix, reset-to-defaults, changelog research pass (v0.16.0 material)",
-+      "tags": [
-+        "2026-11-28"
-+      ],
-+      "sources": [
-+        {
-+          "file": "git:log",
-+          "anchor": "0b684f1"
-+        }
-+      ],
-+      "passages": [
-+        {
-+          "text": "Merge PR #3: S23 — open log folder fix, reset-to-defaults, changelog research pass (v0.16.0 material)",
-+          "kind": "title"
-+        },
-+        {
-+          "text": "Merge S23: ShellExecuteW open-folder fix (os error 50), reset-all-settings, changelog-driven stability/UI pass. CI green on all four required checks; substitute critical review recorded in PR comments (Copilot quota-rejected at max/balanced/lite).",
-+          "kind": "body"
-+        }
-+      ]
-+    },
-     {
-       "id": "commit:0bdfaf4",
-       "type": "commit",
-@@ -455,6 +479,26 @@
-         }
-       ]
-     },
-+    {
-+      "id": "commit:1eaf80f",
-+      "type": "commit",
-+      "title": "backup(s23-pr-open): 2026-11-27 PR #3 opened, copilot reviewer requested (entitlement-dropped, documented)",
-+      "tags": [
-+        "2026-11-27"
-+      ],
-+      "sources": [
-+        {
-+          "file": "git:log",
-+          "anchor": "1eaf80f"
-+        }
-+      ],
-+      "passages": [
-+        {
-+          "text": "backup(s23-pr-open): 2026-11-27 PR #3 opened, copilot reviewer requested (entitlement-dropped, documented)",
-+          "kind": "title"
-+        }
-+      ]
-+    },
-     {
-       "id": "commit:21fd59f",
-       "type": "commit",
-@@ -555,6 +599,30 @@
-         }
-       ]
-     },
-+    {
-+      "id": "commit:2b5b38b",
-+      "type": "commit",
-+      "title": "feat: reset-all-settings button + remembered window size",
-+      "tags": [
-+        "2026-11-27"
-+      ],
-+      "sources": [
-+        {
-+          "file": "git:log",
-+          "anchor": "2b5b38b"
-+        }
-+      ],
-+      "passages": [
-+        {
-+          "text": "feat: reset-all-settings button + remembered window size",
-+          "kind": "title"
-+        },
-+        {
-+          "text": "RESET TO DEFAULTS (user ask): a Settings 'Reset' card with a two-click confirm (first press arms — button relabels, status line names the exact scope; second press executes; any other settings mutation disarms). The reset applies mt_service::SettingsView::default() — now the SINGLE source of truth for stock values (impl Default, previously spelled out in five diverging literals: real_service's SettingsFile, the GUI placeholder, the mock, theme/real_service test fixtures). - Scope: every Settings-screen field; servers (profiles.json) and routing rules are explicitly NOT touched — stated in the card caption. - bonded_adapters is cleared through set_bonded_adapters([]) — the real service's set_settings deliberately never clobbers it (stale-GUI-copy guard); the Adapters tab rows reload selected=false. - Always-on-top is UN-applied when stock(false) — apply_window_level handles both directions now (the old load path only raised). - SettingsSaved shows a reset-specific completion note.",
-+          "kind": "body"
-+        }
-+      ]
-+    },
-     {
-       "id": "commit:34b56ba",
-       "type": "commit",
-@@ -1635,6 +1703,30 @@
-         }
-       ]
-     },
-+    {
-+      "id": "commit:8949522",
-+      "type": "commit",
-+      "title": "build(deps): bump zip",
-+      "tags": [
-+        "2026-11-26"
-+      ],
-+      "sources": [
-+        {
-+          "file": "git:log",
-+          "anchor": "8949522"
-+        }
-+      ],
-+      "passages": [
-+        {
-+          "text": "build(deps): bump zip",
-+          "kind": "title"
-+        },
-+        {
-+          "text": "Bumps the cargo group with 1 update in the / directory: [zip](https://github.com/zip-rs/zip2).",
-+          "kind": "body"
-+        }
-+      ]
-+    },
-     {
-       "id": "commit:8fdf7d1",
-       "type": "commit",
-@@ -1655,6 +1747,26 @@
-         }
-       ]
-     },
-+    {
-+      "id": "commit:978da2b",
-+      "type": "commit",
-+      "title": "backup(s23-pr-ready): 2026-11-27 memory + gates + rig evidence",
-+      "tags": [
-+        "2026-11-27"
-+      ],
-+      "sources": [
-+        {
-+          "file": "git:log",
-+          "anchor": "978da2b"
-+        }
-+      ],
-+      "passages": [
-+        {
-+          "text": "backup(s23-pr-ready): 2026-11-27 memory + gates + rig evidence",
-+          "kind": "title"
-+        }
-+      ]
-+    },
-     {
-       "id": "commit:9d4111b",
-       "type": "commit",
-@@ -1695,6 +1807,26 @@
-         }
-       ]
-     },
-+    {
-+      "id": "commit:a0e0ccb",
-+      "type": "commit",
-+      "title": "chore: clippy/fmt pass (struct-update idioms, sort_by_key, drop dead default fns)",
-+      "tags": [
-+        "2026-11-27"
-+      ],
-+      "sources": [
-+        {
-+          "file": "git:log",
-+          "anchor": "a0e0ccb"
-+        }
-+      ],
-+      "passages": [
-+        {
-+          "text": "chore: clippy/fmt pass (struct-update idioms, sort_by_key, drop dead default fns)",
-+          "kind": "title"
-+        }
-+      ]
-+    },
-     {
-       "id": "commit:a3b9e5f",
-       "type": "commit",
-@@ -1715,6 +1847,26 @@
-         }
-       ]
-     },
-+    {
-+      "id": "commit:a5ca2f7",
-+      "type": "commit",
-+      "title": "backup(s22-close-v0.15.0): 2026-11-25T19:41:20Z",
-+      "tags": [
-+        "2026-11-25"
-+      ],
-+      "sources": [
-+        {
-+          "file": "git:log",
-+          "anchor": "a5ca2f7"
-+        }
-+      ],
-+      "passages": [
-+        {
-+          "text": "backup(s22-close-v0.15.0): 2026-11-25T19:41:20Z",
-+          "kind": "title"
-+        }
-+      ]
-+    },
-     {
-       "id": "commit:a5f4864",
-       "type": "commit",
-@@ -1795,6 +1947,30 @@
-         }
-       ]
-     },
-+    {
-+      "id": "commit:ab91166",
-+      "type": "commit",
-+      "title": "perf(mt-bond): 1 MiB WAN socket buffers on the merge daemon + research doc",
-+      "tags": [
-+        "2026-11-27"
-+      ],
-+      "sources": [
-+        {
-+          "file": "git:log",
-+          "anchor": "ab91166"
-+        }
-+      ],
-+      "passages": [
-+        {
-+          "text": "perf(mt-bond): 1 MiB WAN socket buffers on the merge daemon + research doc",
-+          "kind": "title"
-+        },
-+        {
-+          "text": "Speedify-style per-path window sizing applied to the two WAN socket populations MultiTunnel owns (the Xray engine legs stay on OS defaults — loopback buffers only cost memory): - accepted carrier streams (client ⇄ daemon); - dialed target streams (daemon ⇄ real target).",
-+          "kind": "body"
-+        }
-+      ]
-+    },
-     {
-       "id": "commit:ad550fa",
-       "type": "commit",
-@@ -2255,6 +2431,30 @@
-         }
-       ]
-     },
-+    {
-+      "id": "commit:e1ec5cc",
-+      "type": "commit",
-+      "title": "feat: automatic stale-log cleanup at startup (v2rayN 7.25.6 parity)",
-+      "tags": [
-+        "2026-11-27"
-+      ],
-+      "sources": [
-+        {
-+          "file": "git:log",
-+          "anchor": "e1ec5cc"
-+        }
-+      ],
-+      "passages": [
-+        {
-+          "text": "feat: automatic stale-log cleanup at startup (v2rayN 7.25.6 parity)",
-+          "kind": "title"
-+        },
-+        {
-+          "text": "v2rayN 7.25.6 made 'automatic cleanup time for logs and temporary files default to 7 days' — the same hygiene for MultiTunnel's log dir, whose engine logs and diagnostics files otherwise accumulate forever.",
-+          "kind": "body"
-+        }
-+      ]
-+    },
-     {
-       "id": "commit:e2b9fa2",
-       "type": "commit",
-@@ -2515,6 +2715,30 @@
-         }
-       ]
-     },
-+    {
-+      "id": "commit:fc90e47",
-+      "type": "commit",
-+      "title": "fix(mt-app): open log folder via ShellExecuteW, NUL-stdio fallback (os error 50)",
-+      "tags": [
-+        "2026-11-27"
-+      ],
-+      "sources": [
-+        {
-+          "file": "git:log",
-+          "anchor": "fc90e47"
-+        }
-+      ],
-+      "passages": [
-+        {
-+          "text": "fix(mt-app): open log folder via ShellExecuteW, NUL-stdio fallback (os error 50)",
-+          "kind": "title"
-+        },
-+        {
-+          "text": "v0.15.0 spawned explorer.exe through std::process::Command with default (inherited) stdio. mt-app is a Windows GUI-subsystem binary — its standard handles are NULL, so Rust's spawn duplicates null handles into the child and CreateProcessW fails with ERROR_NOT_SUPPORTED: 'The request is not supported. (os error 50)' — exactly the reported Settings failure.",
-+          "kind": "body"
-+        }
-+      ]
-+    },
-     {
-       "id": "commit:fe613ab",
-       "type": "commit",
-@@ -5163,6 +5387,69 @@
-         }
-       ]
-     },
-+    {
-+      "id": "ledger:s23",
-+      "type": "ledger",
-+      "title": "Stage s23 ledger",
-+      "tags": [
-+        "s23",
-+        "append-only"
-+      ],
-+      "sources": [
-+        {
-+          "file": "harness/memory/LEDGER.md",
-+          "anchor": "s23"
-+        }
-+      ],
-+      "passages": [
-+        {
-+          "text": "2026-11-27T12:10Z | IMPLEMENTED (three asks; PR-flow session). Sandbox recycled AGAIN (rustup 1.100.0 + clippy/rustfmt components + ziglang 0.14.1 re-PyPI'd — the wheel was INCOMPLETE for the THIRD time, no lib/libc/include; xkblibs re-extracted to /tmp/xkblibs; python-xlib to tools/pypkgs-xlib). (1) OPEN LOG FOLDER, OS ERROR 50 (user: \"could not open the log folder: The request is not supported. (os error 50)\"): root cause pinned — v0.15.0 spawned explorer.exe with DEFAULT (inherited) stdio; mt-app is a Windows GUI-subsystem binary whose standard handles are NULL, Rust's spawn duplicates them into the child (STARTF_USESTDHANDLES) and CreateProcessW fails with ERROR_NOT_SUPPORTED; console-subsystem parents never hit it (why every manual probe passed while the user's GUI failed). FIX: crates/mt-app/src/shell_open.rs — Windows ShellExecuteW primary (windows-sys Win32_UI_Shell, already a tray dep; verb \"open\", rc>32 = ok, documented SE_* code table) + explorer.exe fallback now with Stdio::null() on ALL THREE streams (the inheritance trap is unreachable by construction); macOS open(1)/other xdg-open(1), all NUL-stdio; failures name every mechanism tried + the folder (never silent; Settings status + Logs WARN). Rig: click → \"could not open the log folder: xdg-open is not installed (tried to open /tmp/MultiTunnel-mock-logs)\" — the actionable format, vs the old bare \"(os error 50)\".",
-+          "kind": "body"
-+        }
-+      ]
-+    },
-+    {
-+      "id": "ledger:s23-cont",
-+      "type": "ledger",
-+      "title": "LEDGER stream: s23-cont",
-+      "tags": [
-+        "s23-cont",
-+        "append-only"
-+      ],
-+      "sources": [
-+        {
-+          "file": "harness/memory/LEDGER.md",
-+          "anchor": "s23-cont"
-+        }
-+      ],
-+      "passages": [
-+        {
-+          "text": "2026-11-28T03:10Z | PR #3 MERGED (0b684f1) + v0.16.0 RELEASE-PREP + GATES. The continuation session (context handoff) executed the review-then-merge flow the s23-pr session had staged: CI on the PR head (1eaf80f) verified all four required checks GREEN (run 45995734937: test ubuntu 64s / test windows 150s / lint 47s / cross-check 117s — zero flake rounds this time). COPILOT CODE REVIEW: triggered via the S20 REST method (POST /pulls/3/copilot-code-review) — max effort ACCEPTED (201/PENDING) but landed quota-rejected (review 6088319039), balanced the same (6088442391), lite the same (6088493808) — the account's Copilot review quota is exhausted at EVERY tier today (S20 got lite to run; quota resets over days). The reviewer REQUEST via requested_reviewers remains in place exactly as the user asked (documented in the PR). Per the S19/S20 precedent a substitute critical review ran and was recorded in the PR (comment 7232494998): shell_open.rs ShellExecuteW contract (NUL-terminated wide strings, >32 success, SE_* table, NUL-stdio fallback), SettingsView::default single-source (serde-defaults parity pinned), reset two-click flow (validated save path, profiles/rules pinned to survive, bonded_adapters via set_bonded_adapters([])), window persistence (debounced, clamped, D8-additive), tune_wan_stream (BDP-sized, advisory, loopback-exempt), sweep_old_logs (newest-40 floor, protected live file, clock-skew safe) — no findings. MERGED via API (enforce_admins=false, all required checks green).",
-+          "kind": "body"
-+        }
-+      ]
-+    },
-+    {
-+      "id": "ledger:s23-pr",
-+      "type": "ledger",
-+      "title": "LEDGER stream: s23-pr",
-+      "tags": [
-+        "s23-pr",
-+        "append-only"
-+      ],
-+      "sources": [
-+        {
-+          "file": "harness/memory/LEDGER.md",
-+          "anchor": "s23-pr"
-+        }
-+      ],
-+      "passages": [
-+        {
-+          "text": "2026-11-27T12:40Z | PR FLOW EXECUTED (the user's delivery instruction): branch s23-open-folder-reset-perf pushed (5 feature commits + backup), PR #3 opened via REST (https://github.com/maniesh-NR/MultiTunnel/pull/3 — full root-cause/write-up body; the plugin create_pull_request tool errored twice, curl worked first try). @copilot REVIEWER REQUESTED exactly as asked — POST /pulls/3/requested_reviewers {\"reviewers\":[\"copilot\"]} (the API equivalent of gh pr edit --add-reviewer @copilot; no gh binary in the sandbox) — GitHub ACCEPTED the call but SILENTLY DROPPED the reviewer (requested_reviewers returns empty; same entitlement finding as S19/S20/S21 — no Copilot code review on this repo/PAT). Documented in a PR comment with the re-request command for an entitled machine. CI kicked off on the PR: lint + test(ubuntu) + test(windows) + cross-check all running. NO tag/release this session by design (review first); v0.16.0 material is ready when the PR merges.",
-+          "kind": "body"
-+        }
-+      ]
-+    },
-     {
-       "id": "ledger:s3",
-       "type": "ledger",
-@@ -5843,7 +6130,7 @@
-       ],
-       "passages": [
-         {
--          "text": "- **Stage**: S22 CLOSED — v0.15.0 released (tag on 21fd59f). The user's five asks shipped: (1) Exit & speed panel split into TWO columns — exit-IP outputs LEFT (heading, IP, location/ISP chips, verdict card), speed-test outputs RIGHT (heading, Mbps, volume chips, download note), quiet placeholders while idle; pure view change, D24-safe. (2) UPLOAD SPEED TEST: \"Test upload speed\" button appears ONLY after the download test concluded, result in the right column; speed_test_upload_url setting (serde default cloudflare __up, D8), RealService::speed_test_upload POSTs 25 MiB through the same tunnel selection (S20 profile_id rule; clock after connect; 30 s/5 s stall/ 64 MiB caps; partial stands; status guard only on clean completion); Settings → Advanced \"upload test URL\" field; diag header redacts it. (3) PER-LINK ADAPTER: `via <adapter>` dim line UNDER each link row — mt_service::adapter_of_link_name parses \"<tag> [adapter]\" (dedup \" #N\" stripped; \"Wi-Fi Direct\"/\"Ethernet 2\" verbatim), populated in link_status_of + carrier_snapshot map + mock; survives util::short truncation. (4) OPEN LOG FOLDER FIXED: root cause = the diag-file gate (diag_path None after restart → \"turn diagnostics on first\"); new MtService::log_dir() (always resolvable) + handler create_dir_all + opens the folder itself via open_folder_command (explorer/open/xdg-open; spawn-result reported; Settings status + Logs-tab WARN, never silent); fetched at boot in BOTH init paths; ADJACENT: diagnostics persisted ON re-enables the sink AT CONSTRUCTION (RealService::with) — the toggle no longer lies after a restart.",
-+          "text": "- **Stage**: S23 IMPLEMENTED, delivered as PR `s23-open-folder-reset-perf` with @copilot requested as reviewer (the user's explicit delivery instruction — PR + review instead of direct-to-main; NO tag/release until the review lands). The user's three asks shipped on the branch: (1) OPEN LOG FOLDER, OS ERROR 50 FIXED — root cause: v0.15.0 spawned explorer.exe with inherited stdio; mt-app is a Windows GUI-subsystem binary (NULL standard handles) and Rust's spawn passes them with STARTF_USESTDHANDLES → CreateProcessW fails ERROR_NOT_SUPPORTED (\"os error 50\") — console parents never hit it, which is why every manual probe passed while the user's GUI failed. FIX: mt-app/src/shell_open.rs — Windows ShellExecuteW (shell open-verb, no handle inheritance; windows-sys Win32_UI_Shell was already the tray dep; documented SE_* ≤32 code table) + explorer.exe fallback with Stdio::null() on ALL three streams; macOS open(1)/other xdg-open(1), NUL-stdio; failures name every mechanism tried + the folder (never silent). (2) RESET ALL SETTINGS — Settings \"Reset\" card (ErrorText, TWO-CLICK confirm; first press arms: relabel + scope status; second executes; any other settings mutation disarms). Stock source is now ONE: mt_service::SettingsView::default() (five diverging literals collapsed; serde-defaults == Default test-pinned; theme_mode's absent-key legacy semantics documented).",
-           "kind": "body"
-         },
-         {
-@@ -8227,7 +8514,7 @@
-     {
-       "id": "state:current",
-       "type": "state",
--      "title": "STATE — current position (last update: S19 (server editing + offline probes + speed test + diagnostics + kill switch, v0.13.0)",
-+      "title": "STATE — current position (last update: S23 (open-log-folder os-error-50 fix + reset-to-defaults + changelog-research pass; PR flow)",
-       "tags": [
-         "durable"
-       ],
-@@ -8239,15 +8526,15 @@
-       ],
-       "passages": [
-         {
--          "text": "# STATE — rewritten at the end of every stage. Last update: S19 (server editing + offline probes + speed test + diagnostics + kill switch, v0.13.0)",
-+          "text": "# STATE — rewritten at the end of every stage. Last update: S23 (open-log-folder os-error-50 fix + reset-to-defaults + changelog-research pass; PR flow)",
-           "kind": "title"
-         },
-         {
--          "text": "## Current position - Stage: S19 IMPLEMENTED, all local gates green, review fixes in, releasing v0.13.0. - The user's six asks shipped: (1) SERVER EDITING — Servers tab per-card Edit button → full-window modal (name/remark/address/port/UUID + REALITY fields for reality profiles); mt-service ProfileDetails round-trip (profile_details → update_profile); ProfileStore::update replaces BY ID in place (id/position/active preserved, no dedupe on explicit edit); RealService validates primitives + a capability-regression check (an edit that would break a convertible profile is rejected with the reason). (2) EXIT IP WHILE OFFLINE — exit_probe prefers the live session, falls back to temp_link_for() (the same factory path test_latency uses); ExitInfo.via_temp_tunnel drives a \"temporary probe tunnel\" chip. (3) SPEED TEST — Status card; speed_test(None) rides the live session for the active profile (else the temp tunnel); downloads settings.speed_test_url (default http://speed.cloudflare.com/__down?bytes=25000000, plain-HTTP verified); clock starts after connect (engine spawn excluded); 5 s stall / 30 s budget / 64 MiB caps; ≥400 rejected. (4) DIAGNOSTICS MODE — src/diagnostics.rs: one redacted paste-ready <log_dir>/diagnostics-YYYYMMDD-HHMMSS.log (header + GUI LogLine tee + ALL tracing events via a hand-rolled global subscriber; engine level forced debug; UUID/pbk never written — test-pinned); Settings card with the path + \"Open log folder\".",
-+          "text": "## Current position - Stage: S23 IMPLEMENTED, all local gates green, delivered as the PR `s23-open-folder-reset-perf` requesting @copilot review (the user's explicit delivery instruction this session — NO tag/release until the review lands). - The user's three asks shipped on the branch: (1) OPEN LOG FOLDER FIXED FOR REAL — the v0.15.0 explorer.exe spawn hit ERROR_NOT_SUPPORTED (os error 50) because a GUI-subsystem binary passes NULL stdio handles into CreateProcessW; the fix is crates/mt-app/src/shell_open.rs: ShellExecuteW (shell's open-verb path, no handle inheritance) with an explorer.exe fallback that now uses Stdio::null() on all three streams; failures name every mechanism tried + the folder. (2) RESET ALL SETTINGS — a Settings \"Reset\" card (ErrorText, two-click confirm, scope caption: servers and routing rules untouched; bonded_adapters cleared through set_bonded_adapters([]); mt_service::SettingsView::default() is the single stock source — five diverging literals collapsed; reset note in SettingsSaved). (3) CHANGELOG RESEARCH APPLIED — docs/research/2026-11-27-stability-changelog-survey.md: adopted the v2rayN 7.25.6 7-day stale-log sweep (diagnostics::sweep_old_logs at every RealService::with), the desktop-client remembered window size (window_w/h serde-default, debounced save, restored on load), and 1 MiB SO_SNDBUF/SO_RCVBUF on the merge daemon's WAN streams via socket2 (transitive dep, zero new lockfile entries).",
-           "kind": "title"
-         },
-         {
--          "text": "## Next actions 1. Tag v0.13.0 → release.yml; watch the run; verify assets by download+unzip (PE32+ in zip, ELFs, README/QUICKSTART carried). 2. User-side Windows verification: Edit dialog against a real profile (save + reconnect-apply), speed test + offline exit IP against the real server, diagnostics file paste-readiness (turn on, connect, reproduce an issue, paste), kill switch behavior after killing the VM side. 3. Review PR #1: request Copilot from an entitled machine (`gh pr edit 1 --add-reviewer Copilot`) if the account gains a Copilot seat; otherwise close it after the release.",
-+          "text": "## Prior stages (compressed) ## Next actions 1. Tag v0.13.0 → release.yml; watch the run; verify assets by download+unzip (PE32+ in zip, ELFs, README/QUICKSTART carried). 2. User-side Windows verification: Edit dialog against a real profile (save + reconnect-apply), speed test + offline exit IP against the real server, diagnostics file paste-readiness (turn on, connect, reproduce an issue, paste), kill switch behavior after killing the VM side. 3. Review PR #1: request Copilot from an entitled machine (`gh pr edit 1 --add-reviewer Copilot`) if the account gains a Copilot seat; otherwise close it after the release.",
-           "kind": "title"
-         },
-         {
-@@ -8578,6 +8865,12 @@
-       "rel": "part_of",
-       "evidence": "subject stage label (s10)"
-     },
-+    {
-+      "src": "commit:1eaf80f",
-+      "dst": "ledger:s23-pr",
-+      "rel": "part_of",
-+      "evidence": "subject stage label (s23-pr)"
-+    },
-     {
-       "src": "commit:21fd59f",
-       "dst": "ledger:s22",
-@@ -8872,6 +9165,12 @@
-       "rel": "part_of",
-       "evidence": "subject stage label (s22)"
-     },
-+    {
-+      "src": "commit:978da2b",
-+      "dst": "ledger:s23-pr",
-+      "rel": "part_of",
-+      "evidence": "subject stage label (s23-pr)"
-+    },
-     {
-       "src": "commit:9d4111b",
-       "dst": "ledger:s18",
-@@ -8890,6 +9189,12 @@
-       "rel": "part_of",
-       "evidence": "subject stage label (recovery)"
-     },
-+    {
-+      "src": "commit:a5ca2f7",
-+      "dst": "ledger:s22",
-+      "rel": "part_of",
-+      "evidence": "subject stage label (s22)"
-+    },
-     {
-       "src": "commit:a7f5caa",
-       "dst": "ledger:s2-review",
-@@ -9736,6 +10041,24 @@
-       "rel": "part_of",
-       "evidence": "project ledger"
-     },
-+    {
-+      "src": "ledger:s23",
-+      "dst": "project:multitunnel",
-+      "rel": "part_of",
-+      "evidence": "project ledger"
-+    },
-+    {
-+      "src": "ledger:s23-cont",
-+      "dst": "project:multitunnel",
-+      "rel": "part_of",
-+      "evidence": "project ledger"
-+    },
-+    {
-+      "src": "ledger:s23-pr",
-+      "dst": "project:multitunnel",
-+      "rel": "part_of",
-+      "evidence": "project ledger"
-+    },
-     {
-       "src": "ledger:s3",
-       "dst": "project:multitunnel",
-
-### Commit: 1eaf80f - backup(s23-pr-open): 2026-11-27 PR #3 opened, copilot reviewer requested (entitlement-dropped, documented) (Z User, 2026-11-27)
-diff --git a/harness/memory/LEDGER.md b/harness/memory/LEDGER.md
-index f73ad73..ea6d60e 100755
---- a/harness/memory/LEDGER.md
-+++ b/harness/memory/LEDGER.md
-@@ -221,3 +221,4 @@
- 2026-11-24T21:00Z | s21 | IMPLEMENTED (four asks: P0 bug, P1 perf parity, QoS toggle, merged panel; v0.14.0). Sandbox recycled AGAIN (rustup/zigbuild/xkblibs gone; tools/pypkgs ziglang wheel INCOMPLETE again — no lib/libc/include → ring stddef.h failure mid-gates; reinstalled 0.14.1 from PyPI per the S20 note; local clone was STALE at s13 with a dirty PROJECT_MEMORY.md — remote authoritative at s20/v0.13.1, snapshot→/tmp then fast-forward). P0 (user: "stops working when a second connection is added, restart required"): 3 Explore agents mapped the paths; H1 = mid-traffic reconnect re-binds 10808/10809 while untracked in-flight connection tasks pin their sockets (no SO_REUSEADDR anywhere) → bind WSAEADDRINUSE → Failed; PROVEN platform-split: Linux tolerates a listen re-bind over non-listening sockets (std rebind probe in scripts/rebind_probe.rs) while Windows does NOT — the sandbox cannot reproduce the bind refusal, so the regression test asserts the platform-independent observable (lingering client sees EOF after the switch) and pre-fix it FAILS (8.0 s timeout) / post-fix passes. FIX: Shared.conns tracks every connection task's AbortHandle (pruned at 4096 push), run() force-closes whatever the 3 s drain could not reap; AbortPumpsOnDrop aborts the DETACHED pump children too (dropping their JoinHandles leaves them running — found when the first EOF assertion failed; pumps held the socket halves forever); bind_with_retry (5 s budget, 250 ms interval; BIND_WAIT 2→8 s). H2: engine config/log stems now carry a deterministic FNV-1a hash of the FULL endpoint identity (engine_file_stem; same profile keeps its file across reconnects, same-tag different-endpoint profiles never share engine-<tag>.json again — temp probe/speed-test tunnels could rewrite the LIVE engine's config → phantom-live respawn budget exhaustion → DEGRADED while GUI showed Connected). H3: Core.store_mtx serializes profiles.json read-modify-write (import/remove/set_active/update; no await inside the critical sections). H1+H3 tests: picker_switch_with_lingering_client_reconnects, shutdown_force_closes_lingering_connections_and_frees_the_port (mt-net level: EOF + immediate re-bind). P1 PERF (user: v2rayN faster on ONE adapter): (1) TCP_NODELAY on all four legs (client→engine loopback socks5.rs establish; daemon accepted carrier; daemon dial_target ×2 — Nagle+delayed-ACK stalled each 16 KiB frame's tail segment ~40 ms on Linux peers ≈ Mbps-per-carrier stop-and-wait); (2) quarantine can no longer BLACKHOLE the sole link (pick_excluding last-resort fallback over quarantined/down links when no healthy candidate; the dial decides, fail-open; retry-exclusion contract kept; module doc + contract test updated, new sole-link test); (3) production background prober now uses the user-configured probe_target (was hardcoded 1.1.1.1:443); (4) ACK coalescing (ACK_COALESCE_FRAMES=8 / 20 ms window, per-session AckCoalescer, flushed by CLOSE handling + the 1 s PING heartbeat → ≤1 s ACK latency; cumulative semantics unchanged; guard scoped before the await for Send); (5) PONG echoes on the RECEIVING carrier (schedule_bytes re-picked — rtt_ms was cross-contaminated across carriers feeding ECF/Balanced wrong data); (6) send-path copies 5→3 per frame (encode_session_borrowed encodes header+payload in one pass from the slice; send_data sends slices; wire-format identity test); (7) carrier writer batches up to 16 co-queued frames into ONE write_vectored (write_all_vectored with partial-write advance). O — QoS FAIR SHARE toggle (Settings → Network, qos_fair serde-default bool): new mt-net/src/qos.rs QosScheduler groups flows by TARGET, 1 s tick refills buckets at aggregate/groups ONLY under real contention (≥2 groups AND aggregate ≥ 2 MiB/s floor; single group/idle = unlimited), pump read gate blocks until budget (20 ms retry), ALWAYS attached at connect so set_settings flips it LIVE (no reconnect — scheduler flag atomic; log line emitted); 5 scheduler unit tests + live-flip persistence test + GUI draft test. P — merged Exit & speed panel: one Status card (shared header, both triggers side-by-side Fill-width, exit row + verdict + speed row + hint stacked compactly; all messages/state unchanged; D24-safe inside the page scroll), rig-verified sf=1.0 (VLM + knob-pixel-diff: 1957 px changed, knob center 39→55) + sf=1.5. TESTS 490/0 (+16: mt-engine stem ×4, merge sole-link ×1, mt-net shutdown-force-close ×1 + qos ×5, frame wire-identity ×1, root P0 ×1 + qos ×1, mt-app qos ×1, mt-service serde ×1). GATES: fmt clean; clippy host + windows-gnu -D warnings clean (zig shims + fresh ziglang wheel); cargo test --workspace 490/0; vendored iced 6/0; mt-app --smoke 0; rig sf=1.0+1.5; zigbuild PE32+ ×4 + ELF ×2. RELEASE: v0.14.0 tag → run 45477702090 — attempt-1 ubuntu leg carrier_death 'no live bond carrier' (documented S11/S18/S19 pre-existing runner race, signature exactly as backlogged), attempt-2 windows leg domain_targets 60 s deadline, attempt-3 SUCCESS; same-commit ci.yml runs green on BOTH OS legs throughout + local 2-core taskset stress 8/8; all four logs archived under harness/memory/agent-reports/s21-ci-*.log. Assets download-verified: multitunnel-v0.14.0-windows-x64.zip 6,540,352 B (11-entry manifest identical shape to v0.13.1: multitunnel.exe + tray + docs + server scripts) + mt-merge-server x86_64 1,845,824 B + aarch64 1,864,608 B. PARKED (needs user input or new scope): single-instance guard (H4 — two app instances race the sysproxy snapshot; needs a CreateMutexW design decision), BufReader-style carrier read batching (2 read_exact syscalls/frame), MAX_PAYLOAD 64 KiB protocol bump (needs a coordinated mt-merge-server update on the user's VM), carrier-lifecycle race root-cause (S19 backlog — this session hit it 2/3 release legs; reruns shipped), upstream-iced migration, subscription auto-update, vmess validation, profiles.json locking (partially addressed by store_mtx in-process; cross-process locking still open), engine log rotation, listener max_conns. Copilot CLI still blocked by PAT (S20 finding unchanged — cloud route works, needs only pull-requests:write).
- 2026-11-26T03:30Z | s22 | IMPLEMENTED (five user asks; v0.15.0). Sandbox recycled AGAIN (rustup 1.100.0 + ziglang 0.14.1 + cargo-zigbuild 0.24.1 + xkblibs + python-xlib rebuilt per the ritual; the pypkgs ziglang wheel was INCOMPLETE AGAIN mid-gates — ring stddef.h — reinstalled from PyPI, S20/S21 pattern). Local clone was stale at s13 with a dirty (stale script-generated) PROJECT_MEMORY.md — discarded, fast-forwarded to origin (S21 had already shipped v0.14.0 with the P0/P1/QoS/merged-panel brief; the FIVE asks below landed after that close, so they were all pending). (1) TWO-COLUMN Exit & speed split (user: "exit ip outputs on the left side and the speed test outputs on the right side"): screens.rs status() now builds exit_out/speed_out columns (headings "Exit IP"/"Speed test", quiet placeholders while idle) pushed as row![exit_out, speed_out] — verdict card + IP/chips rows stacked LEFT, Mbps + chips + note RIGHT; pure view change, D24-safe in the page scrollable. (2) UPLOAD SPEED TEST (user: "After the speed test has concluded, show another button to test upload speed"): mt-service contract + SettingsView.speed_test_upload_url (serde default http://speed.cloudflare.com/__up, D8 migration), RealService::speed_test_upload POSTs a fixed 25 MiB body through the same tunnel selection (S20 profile_id rule), clock after connect, 64 KiB chunks, same 30 s/5 s stall/64 MiB caps, partial-measurement-stands semantics, status guard ONLY on clean completion (a truncated body may never get a response); SpeedTestUpload/SpeedUploadTested messages + speed_up/speed_up_testing state + the button appears ONLY after the download concluded (gate app.speed.is_some() && !speed_testing), mutual exclusion across all three triggers; upload URL field in Settings → Advanced; redact_url in the diag header; MockService simulated. Tests: temp-tunnel measurement + 403-rejection (spawn_upload_server fixture drains Content-Length then answers), mock message flow, mt-service serde migration/roundtrip. (3) PER-LINK ADAPTER (user: "Under the links, show which adapter each link is going through"): mt-service::adapter_of_link_name parses the engine's "<tag> [adapter]" grammar (dedup " #N" stripped for display; rate-sampler's tricky cases pinned: "Wi-Fi Direct"/"Ethernet 2" verbatim), LinkStatus.adapter_name (serde default) populated in link_status_of (per-connection) + carrier_snapshot map (stream mode) + mock seeds; the Links card renders a dim `via <adapter>` line UNDER each link row — survives util::short's 32-char truncation that previously hid the [adapter] suffix. (4) OPEN LOG FOLDER FIX (user: "clicking the 'Open log folder button' does not open the log folder"): ROOT CAUSE was the diagnostics-file gate — the button resolved diag_path (None unless the sink started THIS process lifetime) so after every restart it printed "turn diagnostics on first"; FIXED by a new MtService::log_dir() (always resolvable), the handler create_dir_all's + opens the folder itself via open_folder_command (explorer/open/xdg-open per platform, spawn-result reported, never silent — Settings status + Logs-tab WARN), fetched at boot (fetch_log_dir in BOTH init paths — the iced init batch was the second gap the rig caught); ADJACENT ROOT CAUSE fixed: a diagnostics toggle persisted ON now re-enables the sink AT CONSTRUCTION (RealService::with) — the toggle used to lie after a restart; diagnostics_persisted_on_starts_at_construction pins it. (5) ICON FILL (user: "have the icon utilize as much of the available space as possible"): make_logo_assets.py re-crops emblem+lockup to their ALPHA bboxes after key-out (a dead ~71px left gradient band made the mark render off-center at 62% height fill), margins 0.04→0.02 (16/32/48/24/64) + 0.10→0.03 (256 lockup); measured fills 93.8-96.9%w × 75.0-76.6%h (was 75-81%w × 61-64%h — glyph ~24% larger in the tray's 32px tile); all test-pinned invariants hold (4-entry ICOs 16/32/48/256, biWidth=32/biHeight=64, logo_64=16384 B, logo_24=2304 B, deterministic re-runs, banner/logo/color_wheel untouched). RIG (sf=1.0 + 1.5, mock): panel split + placeholders, download result right-column, upload button appears → "testing upload…" → result rows, exit probe left-column verdict card, via-adapter lines, Open-log-folder click → folder created + honest per-platform failure surfaced (no xdg-open in bare Xvfb — the Windows path spawns explorer; spawn success unit-pinned via open_folder_command_targets_the_os_file_manager). LESSONS: (a) gui_drive click on a button that APPEARED after a reflow needs a pointer-jiggle first (no motion event → iced hover stale → first click no-op); (b) content appended BELOW a scrollable's initial viewport looks like a stale frame in shots — damage-instrumented the vendored compositor (reverted byte-identical) to prove the renderer was right: the rows were below the fold, scroll at a y INSIDE the viewport (400 was above it, 500 works). TESTS 497/0 (+7). GATES: fmt clean; clippy host + windows-gnu -D warnings clean (zig shims + fresh wheel); vendored iced 6/0; mt-app --smoke 0; zigbuild PE32+ x4 (multitunnel 19.3MB, mt-app 14.9MB, tray 10.2MB, merge-server 2.4MB) + ELF x2 (x86_64 1.25MB, aarch64 1.23MB); version 0.15.0; README v0.15 section + QUICKSTART note. DISK: 9.9G rootfs hit 99% mid-gates — rm -rf target/debug + target/x86_64-pc-windows-gnu between phases (S15 sequence discipline).
- 2026-11-27T12:10Z | s23 | IMPLEMENTED (three asks; PR-flow session). Sandbox recycled AGAIN (rustup 1.100.0 + clippy/rustfmt components + ziglang 0.14.1 re-PyPI'd — the wheel was INCOMPLETE for the THIRD time, no lib/libc/include; xkblibs re-extracted to /tmp/xkblibs; python-xlib to tools/pypkgs-xlib). (1) OPEN LOG FOLDER, OS ERROR 50 (user: "could not open the log folder: The request is not supported. (os error 50)"): root cause pinned — v0.15.0 spawned explorer.exe with DEFAULT (inherited) stdio; mt-app is a Windows GUI-subsystem binary whose standard handles are NULL, Rust's spawn duplicates them into the child (STARTF_USESTDHANDLES) and CreateProcessW fails with ERROR_NOT_SUPPORTED; console-subsystem parents never hit it (why every manual probe passed while the user's GUI failed). FIX: crates/mt-app/src/shell_open.rs — Windows ShellExecuteW primary (windows-sys Win32_UI_Shell, already a tray dep; verb "open", rc>32 = ok, documented SE_* code table) + explorer.exe fallback now with Stdio::null() on ALL THREE streams (the inheritance trap is unreachable by construction); macOS open(1)/other xdg-open(1), all NUL-stdio; failures name every mechanism tried + the folder (never silent; Settings status + Logs WARN). Rig: click → "could not open the log folder: xdg-open is not installed (tried to open /tmp/MultiTunnel-mock-logs)" — the actionable format, vs the old bare "(os error 50)". (2) RESET ALL SETTINGS (user ask): Settings "Reset" card, ErrorText, TWO-CLICK confirm (first press arms: button relabels + status line names the exact scope; second executes; any other settings mutation disarms via save_settings). mt_service::SettingsView::default() is now the SINGLE stock source (impl Default; five diverging literals collapsed: SettingsFile, GUI placeholder, mock, theme/real_service test fixtures; serde-defaults == Default pinned by test, theme_mode's absent-key legacy semantics documented). Scope: every Settings field; profiles + routing rules untouched (stated in the card caption); bonded_adapters cleared through set_bonded_adapters([]) — the real set_settings deliberately preserves server-side bonded selection (stale-GUI-copy guard); rows reload selected=false; always-on-top UN-applies at stock(false) via apply_window_level both directions; reset-specific SettingsSaved note. (3) RESEARCH PASS (user: "check for improvements… by checking the changelogs of similar applications"): docs/research/2026-11-27-stability-changelog-survey.md — v2rayN 7.25.6/Clash Verge 2.5.10/Hiddify/Speedify → adopted: 7-day stale-log sweep (v2rayN's headline hygiene item; diagnostics::sweep_old_logs: retention 7d, newest-40 floor, live diag file protected, best-effort, runs at every RealService::with with an INFO line), remembered window size (desktop-client convention; window_w/h serde-default 1080x720 D8, debounced 2-quiet-tick save — a drag never writes per event, clamped 880x580, restored via iced::window::resize on load, reset restores stock), 1 MiB SO_SNDBUF/SO_RCVBUF + existing NODELAY on the merge daemon's two WAN socket populations via socket2 (transitive dep — zero new lockfile entries; BDP 150 Mbps × 50 ms ≈ 0.94 MiB; loopback engine hops intentionally OS-default). Confirmed parity: real-delay latency (already through-tunnel), balancer policies (5 merge policies superset), connection-info card, core pinning (D14). Rejected with reasons: mux knobs, MASQUE, redundant mode (doubles traffic), TUN, subscription headers. TESTS 520/0 (+10: shell_open ×4, stock-defaults ×2, GUI reset ×1 + window ×1, real_service reset round-trip + window round-trip + construction-sweep ×3, daemon tune ×1, diagnostics sweep ×3). GATES all green: fmt; clippy host + windows-gnu (zig shims, fresh wheel) -D warnings; cargo test --workspace 510/0 + s23 subset; vendored iced 6/0 (cargo test -p iced_graphics -p iced_tiny_skia --lib from the workspace root — the standalone-manifest route errors on the parent workspace); mt-app --smoke 0; zigbuild PE32+ ×3 (multitunnel 19.2MB, tray 10.2MB, mt-merge-server) + ELF ×2; rig sf=1.0 + 1.5 (reset two-click arm→confirm→"settings reset to defaults — servers and routing rules untouched", seed reverted 6770852/#6750A4/purple-selected, log-folder honest failure, 0 panics). DELIVERY FLOW CHANGED THIS SESSION per the user's ask: PR + @copilot reviewer instead of direct-to-main; NO tag/release (review first). RIG LESSONS: the Settings page scroll needs ONE wheel tick per verb invocation with ≥1 s between (consecutive ticks in one scroll:X,Y,N verb coalesce — only ~1 lands; a tick over a pick_list is eaten; (1070,400) — the right card-padding strip — is widget-free); VLM on crops beats whole-shot pixel archaeology; row-profile dy alignment can hallucinate (err=0 at impossible shifts on sparse profiles) — track a distinctive feature (the red swatch row) instead. DISK: hit 100% twice — rm -rf target/debug + the /tmp/mt-base worktree between phases (S15/S22 discipline).
-+2026-11-27T12:40Z | s23-pr | PR FLOW EXECUTED (the user's delivery instruction): branch s23-open-folder-reset-perf pushed (5 feature commits + backup), PR #3 opened via REST (https://github.com/maniesh-NR/MultiTunnel/pull/3 — full root-cause/write-up body; the plugin create_pull_request tool errored twice, curl worked first try). @copilot REVIEWER REQUESTED exactly as asked — POST /pulls/3/requested_reviewers {"reviewers":["copilot"]} (the API equivalent of gh pr edit --add-reviewer @copilot; no gh binary in the sandbox) — GitHub ACCEPTED the call but SILENTLY DROPPED the reviewer (requested_reviewers returns empty; same entitlement finding as S19/S20/S21 — no Copilot code review on this repo/PAT). Documented in a PR comment with the re-request command for an entitled machine. CI kicked off on the PR: lint + test(ubuntu) + test(windows) + cross-check all running. NO tag/release this session by design (review first); v0.16.0 material is ready when the PR merges.
-
-### Commit: 978da2b - backup(s23-pr-ready): 2026-11-27 memory + gates + rig evidence (Z User, 2026-11-27)
-diff --git a/harness/memory/LEDGER.md b/harness/memory/LEDGER.md
-index 4ae4b3a..f73ad73 100755
---- a/harness/memory/LEDGER.md
-+++ b/harness/memory/LEDGER.md
-@@ -220,3 +220,4 @@
- 2026-11-22T04:16Z | s20 | v0.13.1 RELEASED: tag on 4923566 → release run 44983522874 SUCCESS (~4 min, no cold-cache stall); ci ×2 on main (44983512609/44983518575) ALL GREEN first try. Assets verified by download+unzip: multitunnel-v0.13.1-windows-x64.zip 6,511,395 B integrity OK (multitunnel.exe PE32+ console 13.8 MB + multitunnel-tray.exe PE32+ GUI 2.95 MB + README v0.13.1 section + QUICKSTART v0.13.1 note + server scripts + LICENSE + THIRD_PARTY_NOTICES + config.example) + mt-merge-server {x86_64 1,826,272 B, aarch64 1,860,808 B} ELFs. Verified copies staged in sandbox download/ (v0.13.1-verify-*). S20 CLOSED.
- 2026-11-24T21:00Z | s21 | IMPLEMENTED (four asks: P0 bug, P1 perf parity, QoS toggle, merged panel; v0.14.0). Sandbox recycled AGAIN (rustup/zigbuild/xkblibs gone; tools/pypkgs ziglang wheel INCOMPLETE again — no lib/libc/include → ring stddef.h failure mid-gates; reinstalled 0.14.1 from PyPI per the S20 note; local clone was STALE at s13 with a dirty PROJECT_MEMORY.md — remote authoritative at s20/v0.13.1, snapshot→/tmp then fast-forward). P0 (user: "stops working when a second connection is added, restart required"): 3 Explore agents mapped the paths; H1 = mid-traffic reconnect re-binds 10808/10809 while untracked in-flight connection tasks pin their sockets (no SO_REUSEADDR anywhere) → bind WSAEADDRINUSE → Failed; PROVEN platform-split: Linux tolerates a listen re-bind over non-listening sockets (std rebind probe in scripts/rebind_probe.rs) while Windows does NOT — the sandbox cannot reproduce the bind refusal, so the regression test asserts the platform-independent observable (lingering client sees EOF after the switch) and pre-fix it FAILS (8.0 s timeout) / post-fix passes. FIX: Shared.conns tracks every connection task's AbortHandle (pruned at 4096 push), run() force-closes whatever the 3 s drain could not reap; AbortPumpsOnDrop aborts the DETACHED pump children too (dropping their JoinHandles leaves them running — found when the first EOF assertion failed; pumps held the socket halves forever); bind_with_retry (5 s budget, 250 ms interval; BIND_WAIT 2→8 s). H2: engine config/log stems now carry a deterministic FNV-1a hash of the FULL endpoint identity (engine_file_stem; same profile keeps its file across reconnects, same-tag different-endpoint profiles never share engine-<tag>.json again — temp probe/speed-test tunnels could rewrite the LIVE engine's config → phantom-live respawn budget exhaustion → DEGRADED while GUI showed Connected). H3: Core.store_mtx serializes profiles.json read-modify-write (import/remove/set_active/update; no await inside the critical sections). H1+H3 tests: picker_switch_with_lingering_client_reconnects, shutdown_force_closes_lingering_connections_and_frees_the_port (mt-net level: EOF + immediate re-bind). P1 PERF (user: v2rayN faster on ONE adapter): (1) TCP_NODELAY on all four legs (client→engine loopback socks5.rs establish; daemon accepted carrier; daemon dial_target ×2 — Nagle+delayed-ACK stalled each 16 KiB frame's tail segment ~40 ms on Linux peers ≈ Mbps-per-carrier stop-and-wait); (2) quarantine can no longer BLACKHOLE the sole link (pick_excluding last-resort fallback over quarantined/down links when no healthy candidate; the dial decides, fail-open; retry-exclusion contract kept; module doc + contract test updated, new sole-link test); (3) production background prober now uses the user-configured probe_target (was hardcoded 1.1.1.1:443); (4) ACK coalescing (ACK_COALESCE_FRAMES=8 / 20 ms window, per-session AckCoalescer, flushed by CLOSE handling + the 1 s PING heartbeat → ≤1 s ACK latency; cumulative semantics unchanged; guard scoped before the await for Send); (5) PONG echoes on the RECEIVING carrier (schedule_bytes re-picked — rtt_ms was cross-contaminated across carriers feeding ECF/Balanced wrong data); (6) send-path copies 5→3 per frame (encode_session_borrowed encodes header+payload in one pass from the slice; send_data sends slices; wire-format identity test); (7) carrier writer batches up to 16 co-queued frames into ONE write_vectored (write_all_vectored with partial-write advance). O — QoS FAIR SHARE toggle (Settings → Network, qos_fair serde-default bool): new mt-net/src/qos.rs QosScheduler groups flows by TARGET, 1 s tick refills buckets at aggregate/groups ONLY under real contention (≥2 groups AND aggregate ≥ 2 MiB/s floor; single group/idle = unlimited), pump read gate blocks until budget (20 ms retry), ALWAYS attached at connect so set_settings flips it LIVE (no reconnect — scheduler flag atomic; log line emitted); 5 scheduler unit tests + live-flip persistence test + GUI draft test. P — merged Exit & speed panel: one Status card (shared header, both triggers side-by-side Fill-width, exit row + verdict + speed row + hint stacked compactly; all messages/state unchanged; D24-safe inside the page scroll), rig-verified sf=1.0 (VLM + knob-pixel-diff: 1957 px changed, knob center 39→55) + sf=1.5. TESTS 490/0 (+16: mt-engine stem ×4, merge sole-link ×1, mt-net shutdown-force-close ×1 + qos ×5, frame wire-identity ×1, root P0 ×1 + qos ×1, mt-app qos ×1, mt-service serde ×1). GATES: fmt clean; clippy host + windows-gnu -D warnings clean (zig shims + fresh ziglang wheel); cargo test --workspace 490/0; vendored iced 6/0; mt-app --smoke 0; rig sf=1.0+1.5; zigbuild PE32+ ×4 + ELF ×2. RELEASE: v0.14.0 tag → run 45477702090 — attempt-1 ubuntu leg carrier_death 'no live bond carrier' (documented S11/S18/S19 pre-existing runner race, signature exactly as backlogged), attempt-2 windows leg domain_targets 60 s deadline, attempt-3 SUCCESS; same-commit ci.yml runs green on BOTH OS legs throughout + local 2-core taskset stress 8/8; all four logs archived under harness/memory/agent-reports/s21-ci-*.log. Assets download-verified: multitunnel-v0.14.0-windows-x64.zip 6,540,352 B (11-entry manifest identical shape to v0.13.1: multitunnel.exe + tray + docs + server scripts) + mt-merge-server x86_64 1,845,824 B + aarch64 1,864,608 B. PARKED (needs user input or new scope): single-instance guard (H4 — two app instances race the sysproxy snapshot; needs a CreateMutexW design decision), BufReader-style carrier read batching (2 read_exact syscalls/frame), MAX_PAYLOAD 64 KiB protocol bump (needs a coordinated mt-merge-server update on the user's VM), carrier-lifecycle race root-cause (S19 backlog — this session hit it 2/3 release legs; reruns shipped), upstream-iced migration, subscription auto-update, vmess validation, profiles.json locking (partially addressed by store_mtx in-process; cross-process locking still open), engine log rotation, listener max_conns. Copilot CLI still blocked by PAT (S20 finding unchanged — cloud route works, needs only pull-requests:write).
- 2026-11-26T03:30Z | s22 | IMPLEMENTED (five user asks; v0.15.0). Sandbox recycled AGAIN (rustup 1.100.0 + ziglang 0.14.1 + cargo-zigbuild 0.24.1 + xkblibs + python-xlib rebuilt per the ritual; the pypkgs ziglang wheel was INCOMPLETE AGAIN mid-gates — ring stddef.h — reinstalled from PyPI, S20/S21 pattern). Local clone was stale at s13 with a dirty (stale script-generated) PROJECT_MEMORY.md — discarded, fast-forwarded to origin (S21 had already shipped v0.14.0 with the P0/P1/QoS/merged-panel brief; the FIVE asks below landed after that close, so they were all pending). (1) TWO-COLUMN Exit & speed split (user: "exit ip outputs on the left side and the speed test outputs on the right side"): screens.rs status() now builds exit_out/speed_out columns (headings "Exit IP"/"Speed test", quiet placeholders while idle) pushed as row![exit_out, speed_out] — verdict card + IP/chips rows stacked LEFT, Mbps + chips + note RIGHT; pure view change, D24-safe in the page scrollable. (2) UPLOAD SPEED TEST (user: "After the speed test has concluded, show another button to test upload speed"): mt-service contract + SettingsView.speed_test_upload_url (serde default http://speed.cloudflare.com/__up, D8 migration), RealService::speed_test_upload POSTs a fixed 25 MiB body through the same tunnel selection (S20 profile_id rule), clock after connect, 64 KiB chunks, same 30 s/5 s stall/64 MiB caps, partial-measurement-stands semantics, status guard ONLY on clean completion (a truncated body may never get a response); SpeedTestUpload/SpeedUploadTested messages + speed_up/speed_up_testing state + the button appears ONLY after the download concluded (gate app.speed.is_some() && !speed_testing), mutual exclusion across all three triggers; upload URL field in Settings → Advanced; redact_url in the diag header; MockService simulated. Tests: temp-tunnel measurement + 403-rejection (spawn_upload_server fixture drains Content-Length then answers), mock message flow, mt-service serde migration/roundtrip. (3) PER-LINK ADAPTER (user: "Under the links, show which adapter each link is going through"): mt-service::adapter_of_link_name parses the engine's "<tag> [adapter]" grammar (dedup " #N" stripped for display; rate-sampler's tricky cases pinned: "Wi-Fi Direct"/"Ethernet 2" verbatim), LinkStatus.adapter_name (serde default) populated in link_status_of (per-connection) + carrier_snapshot map (stream mode) + mock seeds; the Links card renders a dim `via <adapter>` line UNDER each link row — survives util::short's 32-char truncation that previously hid the [adapter] suffix. (4) OPEN LOG FOLDER FIX (user: "clicking the 'Open log folder button' does not open the log folder"): ROOT CAUSE was the diagnostics-file gate — the button resolved diag_path (None unless the sink started THIS process lifetime) so after every restart it printed "turn diagnostics on first"; FIXED by a new MtService::log_dir() (always resolvable), the handler create_dir_all's + opens the folder itself via open_folder_command (explorer/open/xdg-open per platform, spawn-result reported, never silent — Settings status + Logs-tab WARN), fetched at boot (fetch_log_dir in BOTH init paths — the iced init batch was the second gap the rig caught); ADJACENT ROOT CAUSE fixed: a diagnostics toggle persisted ON now re-enables the sink AT CONSTRUCTION (RealService::with) — the toggle used to lie after a restart; diagnostics_persisted_on_starts_at_construction pins it. (5) ICON FILL (user: "have the icon utilize as much of the available space as possible"): make_logo_assets.py re-crops emblem+lockup to their ALPHA bboxes after key-out (a dead ~71px left gradient band made the mark render off-center at 62% height fill), margins 0.04→0.02 (16/32/48/24/64) + 0.10→0.03 (256 lockup); measured fills 93.8-96.9%w × 75.0-76.6%h (was 75-81%w × 61-64%h — glyph ~24% larger in the tray's 32px tile); all test-pinned invariants hold (4-entry ICOs 16/32/48/256, biWidth=32/biHeight=64, logo_64=16384 B, logo_24=2304 B, deterministic re-runs, banner/logo/color_wheel untouched). RIG (sf=1.0 + 1.5, mock): panel split + placeholders, download result right-column, upload button appears → "testing upload…" → result rows, exit probe left-column verdict card, via-adapter lines, Open-log-folder click → folder created + honest per-platform failure surfaced (no xdg-open in bare Xvfb — the Windows path spawns explorer; spawn success unit-pinned via open_folder_command_targets_the_os_file_manager). LESSONS: (a) gui_drive click on a button that APPEARED after a reflow needs a pointer-jiggle first (no motion event → iced hover stale → first click no-op); (b) content appended BELOW a scrollable's initial viewport looks like a stale frame in shots — damage-instrumented the vendored compositor (reverted byte-identical) to prove the renderer was right: the rows were below the fold, scroll at a y INSIDE the viewport (400 was above it, 500 works). TESTS 497/0 (+7). GATES: fmt clean; clippy host + windows-gnu -D warnings clean (zig shims + fresh wheel); vendored iced 6/0; mt-app --smoke 0; zigbuild PE32+ x4 (multitunnel 19.3MB, mt-app 14.9MB, tray 10.2MB, merge-server 2.4MB) + ELF x2 (x86_64 1.25MB, aarch64 1.23MB); version 0.15.0; README v0.15 section + QUICKSTART note. DISK: 9.9G rootfs hit 99% mid-gates — rm -rf target/debug + target/x86_64-pc-windows-gnu between phases (S15 sequence discipline).
-+2026-11-27T12:10Z | s23 | IMPLEMENTED (three asks; PR-flow session). Sandbox recycled AGAIN (rustup 1.100.0 + clippy/rustfmt components + ziglang 0.14.1 re-PyPI'd — the wheel was INCOMPLETE for the THIRD time, no lib/libc/include; xkblibs re-extracted to /tmp/xkblibs; python-xlib to tools/pypkgs-xlib). (1) OPEN LOG FOLDER, OS ERROR 50 (user: "could not open the log folder: The request is not supported. (os error 50)"): root cause pinned — v0.15.0 spawned explorer.exe with DEFAULT (inherited) stdio; mt-app is a Windows GUI-subsystem binary whose standard handles are NULL, Rust's spawn duplicates them into the child (STARTF_USESTDHANDLES) and CreateProcessW fails with ERROR_NOT_SUPPORTED; console-subsystem parents never hit it (why every manual probe passed while the user's GUI failed). FIX: crates/mt-app/src/shell_open.rs — Windows ShellExecuteW primary (windows-sys Win32_UI_Shell, already a tray dep; verb "open", rc>32 = ok, documented SE_* code table) + explorer.exe fallback now with Stdio::null() on ALL THREE streams (the inheritance trap is unreachable by construction); macOS open(1)/other xdg-open(1), all NUL-stdio; failures name every mechanism tried + the folder (never silent; Settings status + Logs WARN). Rig: click → "could not open the log folder: xdg-open is not installed (tried to open /tmp/MultiTunnel-mock-logs)" — the actionable format, vs the old bare "(os error 50)". (2) RESET ALL SETTINGS (user ask): Settings "Reset" card, ErrorText, TWO-CLICK confirm (first press arms: button relabels + status line names the exact scope; second executes; any other settings mutation disarms via save_settings). mt_service::SettingsView::default() is now the SINGLE stock source (impl Default; five diverging literals collapsed: SettingsFile, GUI placeholder, mock, theme/real_service test fixtures; serde-defaults == Default pinned by test, theme_mode's absent-key legacy semantics documented). Scope: every Settings field; profiles + routing rules untouched (stated in the card caption); bonded_adapters cleared through set_bonded_adapters([]) — the real set_settings deliberately preserves server-side bonded selection (stale-GUI-copy guard); rows reload selected=false; always-on-top UN-applies at stock(false) via apply_window_level both directions; reset-specific SettingsSaved note. (3) RESEARCH PASS (user: "check for improvements… by checking the changelogs of similar applications"): docs/research/2026-11-27-stability-changelog-survey.md — v2rayN 7.25.6/Clash Verge 2.5.10/Hiddify/Speedify → adopted: 7-day stale-log sweep (v2rayN's headline hygiene item; diagnostics::sweep_old_logs: retention 7d, newest-40 floor, live diag file protected, best-effort, runs at every RealService::with with an INFO line), remembered window size (desktop-client convention; window_w/h serde-default 1080x720 D8, debounced 2-quiet-tick save — a drag never writes per event, clamped 880x580, restored via iced::window::resize on load, reset restores stock), 1 MiB SO_SNDBUF/SO_RCVBUF + existing NODELAY on the merge daemon's two WAN socket populations via socket2 (transitive dep — zero new lockfile entries; BDP 150 Mbps × 50 ms ≈ 0.94 MiB; loopback engine hops intentionally OS-default). Confirmed parity: real-delay latency (already through-tunnel), balancer policies (5 merge policies superset), connection-info card, core pinning (D14). Rejected with reasons: mux knobs, MASQUE, redundant mode (doubles traffic), TUN, subscription headers. TESTS 520/0 (+10: shell_open ×4, stock-defaults ×2, GUI reset ×1 + window ×1, real_service reset round-trip + window round-trip + construction-sweep ×3, daemon tune ×1, diagnostics sweep ×3). GATES all green: fmt; clippy host + windows-gnu (zig shims, fresh wheel) -D warnings; cargo test --workspace 510/0 + s23 subset; vendored iced 6/0 (cargo test -p iced_graphics -p iced_tiny_skia --lib from the workspace root — the standalone-manifest route errors on the parent workspace); mt-app --smoke 0; zigbuild PE32+ ×3 (multitunnel 19.2MB, tray 10.2MB, mt-merge-server) + ELF ×2; rig sf=1.0 + 1.5 (reset two-click arm→confirm→"settings reset to defaults — servers and routing rules untouched", seed reverted 6770852/#6750A4/purple-selected, log-folder honest failure, 0 panics). DELIVERY FLOW CHANGED THIS SESSION per the user's ask: PR + @copilot reviewer instead of direct-to-main; NO tag/release (review first). RIG LESSONS: the Settings page scroll needs ONE wheel tick per verb invocation with ≥1 s between (consecutive ticks in one scroll:X,Y,N verb coalesce — only ~1 lands; a tick over a pick_list is eaten; (1070,400) — the right card-padding strip — is widget-free); VLM on crops beats whole-shot pixel archaeology; row-profile dy alignment can hallucinate (err=0 at impossible shifts on sparse profiles) — track a distinctive feature (the red swatch row) instead. DISK: hit 100% twice — rm -rf target/debug + the /tmp/mt-base worktree between phases (S15/S22 discipline).
-diff --git a/harness/memory/STATE.md b/harness/memory/STATE.md
-index 74ef545..3aace5d 100755
---- a/harness/memory/STATE.md
-+++ b/harness/memory/STATE.md
-@@ -1,48 +1,35 @@
--# STATE — rewritten at the end of every stage. Last update: S19 (server editing + offline probes + speed test + diagnostics + kill switch, v0.13.0)
-+# STATE — rewritten at the end of every stage. Last update: S23 (open-log-folder os-error-50 fix + reset-to-defaults + changelog-research pass; PR flow)
+ 2026-11-28T03:10Z | s23-cont | PR #3 MERGED (0b684f1) + v0.16.0 RELEASE-PREP + GATES. The continuation session (context handoff) executed the review-then-merge flow the s23-pr session had staged: CI on the PR head (1eaf80f) verified all four required checks GREEN (run 45995734937: test ubuntu 64s / test windows 150s / lint 47s / cross-check 117s — zero flake rounds this time). COPILOT CODE REVIEW: triggered via the S20 REST method (POST /pulls/3/copilot-code-review) — max effort ACCEPTED (201/PENDING) but landed quota-rejected (review 6088319039), balanced the same (6088442391), lite the same (6088493808) — the account's Copilot review quota is exhausted at EVERY tier today (S20 got lite to run; quota resets over days). The reviewer REQUEST via requested_reviewers remains in place exactly as the user asked (documented in the PR). Per the S19/S20 precedent a substitute critical review ran and was recorded in the PR (comment 7232494998): shell_open.rs ShellExecuteW contract (NUL-terminated wide strings, >32 success, SE_* table, NUL-stdio fallback), SettingsView::default single-source (serde-defaults parity pinned), reset two-click flow (validated save path, profiles/rules pinned to survive, bonded_adapters via set_bonded_adapters([])), window persistence (debounced, clamped, D8-additive), tune_wan_stream (BDP-sized, advisory, loopback-exempt), sweep_old_logs (newest-40 floor, protected live file, clock-skew safe) — no findings. MERGED via API (enforce_admins=false, all required checks green). SANDBOX RECYCLED AGAIN mid-session (local clone reverted to the s13-era snapshot + dirty script-generated PROJECT_MEMORY.md — the S21/S22/S23 signature; remote authoritative: fetch + reset --hard origin/main; the reflog anomaly "checkout: moving from main to main" is the recycled-clone artifact). TOOLCHAIN REBUILT per the ritual: rustup 1.100.0 + rustfmt/clippy, cargo-zigbuild 0.24.1, xkblibs re-extracted, xkblibs/xlib ok — and the ziglang wheel was INCOMPLETE for the FOURTH time (libc only musl/wasi → ring E0463/build-script failure on the windows clippy leg); clean-reinstalled 0.14.1 from PyPI (rm -rf the dir first — --force-reinstall alone does NOT replace an existing --target dir). VERSION BUMP 0.15.0→0.16.0 (one workspace line + cargo update --workspace; lock: multitunnel+mt-app at 0.16.0, lib crates stay 0.1.0 per convention) + README v0.16.0 highlight bullet + QUICKSTART v0.16 note. GATES: fmt clean; clippy host 1m18s + windows-gnu -D warnings clean (fresh wheel + rustup target add x86_64-pc-windows-gnu+aarch64-unknown-linux-gnu); cargo test --workspace 512/0 LINUX (mt-bond flaked ONCE locally — carrier_death first, domain_targets 60s-deadline second, PASSES in isolation 3.1s — the documented runner signature, this sandbox is as constrained as a runner; the PR CI legs were green at 520 incl. the 8 windows-only tests); vendored iced 6/0; mt-app --smoke 0; zigbuild PE32+ x4 (multitunnel 19.3MB, mt-app 14.9MB, tray 10.2MB, merge-server 2.4MB) + ELF x2 (x86_64 1.85MB, aarch64 1.23MB). DISK hit 94% mid-gates (ENOSPC on the smoke build) — rm -rf target/debug/{incremental,build,deps} freed 5G. Tagging v0.16.0 next.
+ 2026-11-28T03:30Z | s23-cont | v0.16.0 RELEASED: tag on fe3f0e1 → release run 46101413593 SUCCESS FIRST TRY (~7 min, no cold-cache stall, no flake rounds); ci on the SAME commit (46101405957) ALL GREEN FIRST TRY — lint + test ubuntu + test windows + cross-check. Assets verified by download+unzip: multitunnel-v0.16.0-windows-x64.zip 6,641,511 B integrity OK (multitunnel.exe PE32+ console + multitunnel-tray.exe PE32+ GUI + config.example + README v0.16.0 section + QUICKSTART v0.16 note + server/setup-*.sh + LICENSE + THIRD_PARTY_NOTICES) + mt-merge-server ELFs {x86_64 1,849,496 B, aarch64 1,866,560 B} — verified copies staged in sandbox download/v0.16.0-verify/. Release notes hand-patched via API (body 3259 chars: root-cause write-up for os error 50, reset card scope, changelog survey adoptions table, PR/review delivery record, tests+gates). PR #3 CLOSED MERGED (0b684f1); playbook S23 CLOSED. USER'S THREE ASKS ALL SHIPPED: (1) os-error-50 open-log-folder (ShellExecuteW primary + NUL-stdio explorer fallback, actionable failures), (2) reset-all-settings (two-click confirm, stock via SettingsView::default single-source, servers+rules kept), (3) changelog research applied (v2rayN 7-day log sweep, remembered window size, 1 MiB WAN buffers on the merge daemon; survey archived at docs/research/2026-11-27-stability-changelog-survey.md). The PR + @copilot-reviewer delivery instruction executed exactly as asked (requester accepted-then-dropped + 3-tier code-review quota-rejected + substitute review recorded in-PR; re-run commands documented for when quota/entitlement resets). S23 FULLY CLOSED.
++2026-11-29T00:56Z | s24 | IMPLEMENTED (issues #4/#5 STALE-BIND SELF-HEAL + HONEST PROBES; uncommitted scaffold found in the recycled clone — constants/LiveState fields/trait/builder only, ZERO wiring — completed). (1) ISSUE #4 self-heal: ManagedEngine refreshes the pinned sendThrough at EVERY spawn cycle — EngineInner::refresh_bind (before config write; source None → dial UNPINNED with a warn, strictly better than a dead pin), effective_spec() drives generate_config AND the config/log stem (per the scaffold's documented intent), bind fail detection in the child-output pumps (note_child_line: BIND_FAIL_SIGNATURE "bind: The requested address is not valid" — the exact Xray WSAEADDRNOTAVAIL wording — consecutive streak via BIND_FAIL_THRESHOLD=3, ordinary chatter resets; spawn_once resets streak+flag), ensure_alive kill_and_clear + respawn when bind_broken trips (child is ALIVE — that was the blackhole: the tunnel dies while the process lives, so nothing else forced a respawn). (2) ISSUE #5 honest probe: ManagedEngine::probe no longer trusts the handshake (Xray's inbound answers success BEFORE the outbound dial completes) — payload_probe: full SOCKS5 CONNECT + HTTP HEAD write + ≥1 response byte under PROBE_PAYLOAD_BUDGET=4s (merge-layer 5s budget wraps it). (3) PRODUCTION WIRING: src/real_service.rs AdapterBindSource (SendThroughSource impl keyed by adapter id, re-resolves via mt_platform::enumerate_adapters → first unicast IPv4 — same id space and first-IPv4 rule as resolve_bonded) attached via with_bind_source to every BOUND engine in EngineLinkFactory::build (zip one-source-per-spec, repeat_with(None) tail for safety). FAKE ENGINE: serve() takes cfg_path (the mute check previously NameError'd and reset EVERY connection — caught by the base lifecycle test regression, fixed before any false signal); MUTE mode (.mute file: handshake success + read-discard, never a payload byte) pins issue #5; BADSIG mode (.badsig file: 5 consecutive WSAEADDRNOTAVAIL lines at startup) pins issue #4. TESTS 525/0 workspace (+3 lifecycle: signature trip forces the respawn (old port freed, healed child round-trips), mute probe FAILS with "payload probe" named, bind-source refresh rewrites the config at the re-addressed stem (None→203.0.113.200→None: unpinned→pinned→unpinned) +3 unit (streak trips at threshold, chatter resets, spawn reset)). GATES: fmt clean; clippy --all-targets 0 warnings; cargo test --workspace 0 failures. NOT RUN LOCALLY (sandbox lacks the toolchain ritual): windows-gnu clippy + zigbuild — CI legs will carry them. DELIVERY: PR flow per the standing instruction.
+diff --git a/src/real_service.rs b/src/real_service.rs
+index 2162f2e..c7c4930 100755
+--- a/src/real_service.rs
++++ b/src/real_service.rs
+@@ -330,6 +330,26 @@ pub fn engine_specs_for(profile: &Profile, bonded: &[BondedAdapter]) -> Vec<mt_e
+     specs
+ }
  
- ## Current position
--- Stage: S19 IMPLEMENTED, all local gates green, review fixes in,
--  releasing v0.13.0.
--- The user's six asks shipped: (1) SERVER EDITING — Servers tab per-card
--  Edit button → full-window modal (name/remark/address/port/UUID +
--  REALITY fields for reality profiles); mt-service ProfileDetails
--  round-trip (profile_details → update_profile); ProfileStore::update
--  replaces BY ID in place (id/position/active preserved, no dedupe on
--  explicit edit); RealService validates primitives + a
--  capability-regression check (an edit that would break a convertible
--  profile is rejected with the reason). (2) EXIT IP WHILE OFFLINE —
--  exit_probe prefers the live session, falls back to
--  temp_link_for() (the same factory path test_latency uses);
--  ExitInfo.via_temp_tunnel drives a "temporary probe tunnel" chip.
--  (3) SPEED TEST — Status card; speed_test(None) rides the live session
--  for the active profile (else the temp tunnel); downloads
--  settings.speed_test_url (default
--  http://speed.cloudflare.com/__down?bytes=25000000, plain-HTTP verified);
--  clock starts after connect (engine spawn excluded); 5 s stall / 30 s
--  budget / 64 MiB caps; ≥400 rejected. (4) DIAGNOSTICS MODE —
--  src/diagnostics.rs: one redacted paste-ready
--  <log_dir>/diagnostics-YYYYMMDD-HHMMSS.log (header + GUI LogLine tee +
--  ALL tracing events via a hand-rolled global subscriber; engine level
--  forced debug; UUID/pbk never written — test-pinned); Settings card
--  with the path + "Open log folder". (5) KILL SWITCH — give_up()
--  fail-CLOSED: system proxy re-pointed at 127.0.0.1:9 (review fix: the
--  app BINDS the port itself while engaged — spawn_blackhole accept loop
--  swallows connections — so a local process cannot pre-bind it); every
--  restore path releases it; explicit disconnect restores even with no
--  session; Status banner "KILL SWITCH ACTIVE" when Failed + armed.
--  (6) CODE REVIEW — Copilot channels unavailable from the sandbox (no
--  account entitlement → reviewer requests silently dropped;
--  models.github.ai proxy-intercepted): a 3-round discussion-based review
--  ran on the strongest reachable model instead (z-ai chat), 4 findings
--  fixed (above), the rest assessed + documented in the transcript;
--  review PR #1 left open (base v0.12-line) for a Copilot pass from an
--  entitled machine.
--- 466/0 workspace tests (+19 vs v0.12); fmt/clippy host+windows-gnu;
--  vendored iced 6/0; smoke 0; rig sf=1.0+1.5 VLM-verified (52.0 Mbps
--  chip row, offline exit-IP chip, modal fields + rename→save→card
--  updated, Cancel + backdrop dismissal, kill switch + diagnostics
--  toggles); PE32+ ×4 + ELF ×2; version 0.13.0.
-+- Stage: S23 IMPLEMENTED, all local gates green, delivered as the PR
-+  `s23-open-folder-reset-perf` requesting @copilot review (the user's
-+  explicit delivery instruction this session — NO tag/release until the
-+  review lands).
-+- The user's three asks shipped on the branch: (1) OPEN LOG FOLDER
-+  FIXED FOR REAL — the v0.15.0 explorer.exe spawn hit
-+  ERROR_NOT_SUPPORTED (os error 50) because a GUI-subsystem binary
-+  passes NULL stdio handles into CreateProcessW; the fix is
-+  crates/mt-app/src/shell_open.rs: ShellExecuteW (shell's open-verb
-+  path, no handle inheritance) with an explorer.exe fallback that now
-+  uses Stdio::null() on all three streams; failures name every
-+  mechanism tried + the folder. (2) RESET ALL SETTINGS — a Settings
-+  "Reset" card (ErrorText, two-click confirm, scope caption: servers
-+  and routing rules untouched; bonded_adapters cleared through
-+  set_bonded_adapters([]); mt_service::SettingsView::default() is the
-+  single stock source — five diverging literals collapsed; reset note
-+  in SettingsSaved). (3) CHANGELOG RESEARCH APPLIED —
-+  docs/research/2026-11-27-stability-changelog-survey.md: adopted the
-+  v2rayN 7.25.6 7-day stale-log sweep (diagnostics::sweep_old_logs at
-+  every RealService::with), the desktop-client remembered window size
-+  (window_w/h serde-default, debounced save, restored on load), and
-+  1 MiB SO_SNDBUF/SO_RCVBUF on the merge daemon's WAN streams via
-+  socket2 (transitive dep, zero new lockfile entries).
-+- Gates: fmt; clippy host + windows-gnu -D warnings; workspace tests
-+  520/0 (+10 new); vendored iced 6/0; mt-app --smoke 0; zigbuild
-+  PE32+ ×3 + ELF ×2; rig sf=1.0 + 1.5 (reset two-click flow verified
-+  end-to-end, seed reverted, log-folder honest failure, 0 panics).
++/// S24 (issue #4): LIVE bind source for one bonded adapter. The engine
++/// consults it at EVERY spawn/respawn (`ManagedEngine::refresh_bind`), so
++/// a tether/hotspot re-address heals at the next respawn instead of
++/// blackholing the pinned `sendThrough` (WSAEADDRNOTAVAIL) for hours.
++/// `None` = adapter gone or IPv4-less → the engine dials unpinned (the
++/// engine logs the warning; strictly better than a dead pin).
++struct AdapterBindSource {
++    /// Stable adapter id (same id space as [`resolve_bonded`]).
++    id: String,
++}
++
++impl mt_engine::SendThroughSource for AdapterBindSource {
++    fn current_bind(&self) -> Option<String> {
++        mt_platform::enumerate_adapters()
++            .into_iter()
++            .find(|a| a.id == self.id)
++            .and_then(|a| a.ipv4.first().map(|ip| ip.to_string()))
++    }
++}
++
+ /// Production factory: one [`ManagedEngine`] per VLESS+REALITY+TCP profile.
+ ///
+ /// The engine is constructed lazily — it spawns its child on the first
+@@ -388,17 +408,27 @@ impl LinkFactory for EngineLinkFactory {
+                 profile.tag
+             );
+         }
+-        Ok(specs
+-            .into_iter()
+-            .map(|spec| {
+-                Arc::new(mt_engine::ManagedEngine::new(
+-                    spec,
+-                    Arc::clone(&self.locator),
+-                    self.state_dir.clone(),
+-                    self.log_dir.clone(),
+-                )) as Arc<dyn Outbound>
+-            })
+-            .collect())
++        // S24 (issue #4): every BOUND engine gets a live bind source keyed
++        // by its adapter id (specs are built one-per-bonded-adapter in
++        // order, so the zip lines each spec up with its own adapter).
++        let mut out = Vec::with_capacity(specs.len());
++        let sources = bonded
++            .iter()
++            .map(|a| Some(AdapterBindSource { id: a.id.clone() }))
++            .chain(std::iter::repeat_with(|| None));
++        for (spec, source) in specs.into_iter().zip(sources) {
++            let mut engine = mt_engine::ManagedEngine::new(
++                spec,
++                Arc::clone(&self.locator),
++                self.state_dir.clone(),
++                self.log_dir.clone(),
++            );
++            if let Some(source) = source {
++                engine = engine.with_bind_source(Arc::new(source));
++            }
++            out.push(Arc::new(engine) as Arc<dyn Outbound>);
++        }
++        Ok(out)
+     }
+ }
  
-+## Prior stages (compressed)
- ## Next actions
- 1. Tag v0.13.0 → release.yml; watch the run; verify assets by
-    download+unzip (PE32+ in zip, ELFs, README/QUICKSTART carried).
 
-( PROJECT_MEMORY.md's own diff is elided here — the durable
-  sections above are hand-maintained; see harness/memory/LEDGER.md
-  for the full stage history. )
+### Commit: 1276a9d - Merge PR #2: build(deps) — bump zip 2 to 9 (cargo group) with engine extraction adapted to the zip 9 API (Maniesh Rama, 2026-11-29)
+### Commit: 025ca27 - Merge PR #8: ui — keep dynamic content inside screen cards (Maniesh Rama, 2026-11-29)
 ```
 

@@ -330,6 +330,26 @@ pub fn engine_specs_for(profile: &Profile, bonded: &[BondedAdapter]) -> Vec<mt_e
     specs
 }
 
+/// S24 (issue #4): LIVE bind source for one bonded adapter. The engine
+/// consults it at EVERY spawn/respawn (`ManagedEngine::refresh_bind`), so
+/// a tether/hotspot re-address heals at the next respawn instead of
+/// blackholing the pinned `sendThrough` (WSAEADDRNOTAVAIL) for hours.
+/// `None` = adapter gone or IPv4-less → the engine dials unpinned (the
+/// engine logs the warning; strictly better than a dead pin).
+struct AdapterBindSource {
+    /// Stable adapter id (same id space as [`resolve_bonded`]).
+    id: String,
+}
+
+impl mt_engine::SendThroughSource for AdapterBindSource {
+    fn current_bind(&self) -> Option<String> {
+        mt_platform::enumerate_adapters()
+            .into_iter()
+            .find(|a| a.id == self.id)
+            .and_then(|a| a.ipv4.first().map(|ip| ip.to_string()))
+    }
+}
+
 /// Production factory: one [`ManagedEngine`] per VLESS+REALITY+TCP profile.
 ///
 /// The engine is constructed lazily — it spawns its child on the first
@@ -388,17 +408,27 @@ impl LinkFactory for EngineLinkFactory {
                 profile.tag
             );
         }
-        Ok(specs
-            .into_iter()
-            .map(|spec| {
-                Arc::new(mt_engine::ManagedEngine::new(
-                    spec,
-                    Arc::clone(&self.locator),
-                    self.state_dir.clone(),
-                    self.log_dir.clone(),
-                )) as Arc<dyn Outbound>
-            })
-            .collect())
+        // S24 (issue #4): every BOUND engine gets a live bind source keyed
+        // by its adapter id (specs are built one-per-bonded-adapter in
+        // order, so the zip lines each spec up with its own adapter).
+        let mut out = Vec::with_capacity(specs.len());
+        let sources = bonded
+            .iter()
+            .map(|a| Some(AdapterBindSource { id: a.id.clone() }))
+            .chain(std::iter::repeat_with(|| None));
+        for (spec, source) in specs.into_iter().zip(sources) {
+            let mut engine = mt_engine::ManagedEngine::new(
+                spec,
+                Arc::clone(&self.locator),
+                self.state_dir.clone(),
+                self.log_dir.clone(),
+            );
+            if let Some(source) = source {
+                engine = engine.with_bind_source(Arc::new(source));
+            }
+            out.push(Arc::new(engine) as Arc<dyn Outbound>);
+        }
+        Ok(out)
     }
 }
 

@@ -353,3 +353,191 @@ async fn config_is_0600_and_never_appears_in_logs() {
 
     drop(engine);
 }
+
+// --- S24 (issues #4/#5): stale-bind self-heal + honest probes -------------
+
+/// Deterministic bind source for the refresh test (production wires
+/// `AdapterBindSource` to the live adapter enumeration; the engine only
+/// sees the `SendThroughSource` trait).
+struct FixedBindSource(std::sync::Mutex<Option<String>>);
+
+impl mt_engine::SendThroughSource for FixedBindSource {
+    fn current_bind(&self) -> Option<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+fn spec_with_bind(tag: &str, bind: Option<&str>) -> EngineSpec {
+    let mut s = spec(tag);
+    s.send_through = bind.map(|b| b.to_string());
+    s
+}
+
+#[tokio::test]
+async fn s24_bind_signature_trips_forced_respawn() {
+    if !have_python3() {
+        eprintln!("python3 unavailable; skipping S24 badsig test");
+        return;
+    }
+    let sandbox = Sandbox::new("s24badsig");
+    let engine = sandbox.engine("s24sig");
+    // The fake must run in BADSIG mode from spawn 1: emit the stale-bind
+    // signature (5 consecutive lines) to stderr.
+    std::fs::write(
+        format!("{}.badsig", sandbox.config_path("s24sig").display()),
+        b"x",
+    )
+    .unwrap();
+    let echo = spawn_echo().await;
+    let target = TargetAddr {
+        host: Host::Ip(echo.ip()),
+        port: echo.port(),
+    };
+
+    let addr1 = engine.ensure_alive().await.expect("spawn 1");
+    // Give the stderr pump time to consume the signature lines (5x, over
+    // the trip threshold of 3) and set the bind-broken flag.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // The flag forces the respawn EVEN THOUGH the child is alive: the old
+    // port must be freed (kill_and_clear reaps synchronously inside the
+    // episode) and a fresh child takes over.
+    let addr2 = engine.ensure_alive().await.expect("forced respawn");
+    assert!(
+        wait_port_free(addr1, Duration::from_secs(5)).await,
+        "stale child was not killed by the bind-broken respawn"
+    );
+
+    // Remove the badsig marker so the respawned generation is clean, then
+    // the healed engine carries payload again.
+    let _ = std::fs::remove_file(format!(
+        "{}.badsig",
+        sandbox.config_path("s24sig").display()
+    ));
+    let addr3 = engine.ensure_alive().await.expect("healed respawn");
+    let _ = std::fs::remove_file(format!(
+        "{}.badsig",
+        sandbox.config_path("s24sig").display()
+    ));
+    roundtrip(&engine, &target).await;
+    drop(engine);
+    let _ = (addr2, addr3);
+}
+
+#[tokio::test]
+async fn s24_payload_probe_rejects_handshake_only_engine() {
+    if !have_python3() {
+        eprintln!("python3 unavailable; skipping S24 mute-probe test");
+        return;
+    }
+    let sandbox = Sandbox::new("s24mute");
+    let engine = sandbox.engine("s24mute");
+    // The fake must run in MUTE mode: handshake success, no payload byte.
+    std::fs::write(
+        format!("{}.mute", sandbox.config_path("s24mute").display()),
+        b"x",
+    )
+    .unwrap();
+    let echo = spawn_echo().await;
+    let target = TargetAddr {
+        host: Host::Ip(echo.ip()),
+        port: echo.port(),
+    };
+
+    let socks = engine.ensure_alive().await.expect("spawn");
+    // Regression (issue #5): the fake engine answers the SOCKS handshake
+    // with success but never sends a payload byte — exactly what Xray's
+    // inbound does while the outbound dial is dead. A handshake-only
+    // probe reports this engine HEALTHY; the honest payload probe must
+    // FAIL.
+    let err = engine
+        .probe(&target)
+        .await
+        .expect_err("handshake-only probe must fail");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("payload probe"),
+        "failure should name the payload probe, got: {msg}"
+    );
+    drop(engine);
+    let _ = socks;
+}
+
+#[tokio::test]
+async fn s24_bind_source_refresh_rewrites_config_at_respawn() {
+    if !have_python3() {
+        eprintln!("python3 unavailable; skipping S24 refresh test");
+        return;
+    }
+    let sandbox = Sandbox::new("s24refresh");
+    let source = Arc::new(FixedBindSource(std::sync::Mutex::new(None)));
+    let engine = ManagedEngine::new(
+        spec("s24r"),
+        Arc::new(EmptyLocator),
+        sandbox.state(),
+        sandbox.logs(),
+    )
+    .with_command(fake_command())
+    .with_policy(tiny_policy())
+    .with_bind_source(source.clone());
+    let echo = spawn_echo().await;
+    let target = TargetAddr {
+        host: Host::Ip(echo.ip()),
+        port: echo.port(),
+    };
+
+    // Spawn 1: no bind source value yet → the spec's (absent) pin is
+    // authoritative; config A carries no sendThrough.
+    let addr1 = engine.ensure_alive().await.expect("spawn 1");
+    let cfg_a = sandbox.config_path("s24r");
+    let body_a = std::fs::read_to_string(&cfg_a).expect("config A written");
+    assert!(
+        !body_a.contains("sendThrough"),
+        "unpinned spawn must not pin"
+    );
+
+    // The adapter re-addresses (tether restart): the source now reports a
+    // NEW unicast IPv4. Kill the child → the respawn must regenerate the
+    // config from the CURRENT effective bind (new stem, sendThrough set).
+    *source.0.lock().unwrap() = Some("203.0.113.200".to_string());
+    kill_via_exit_file(&sandbox, "s24r", addr1).await;
+    let addr2 = engine
+        .ensure_alive()
+        .await
+        .expect("respawn after re-address");
+    roundtrip(&engine, &target).await;
+
+    let cfg_b = sandbox.state().join(format!(
+        "{}.json",
+        mt_engine::engine_file_stem(&spec_with_bind("s24r", Some("203.0.113.200")))
+    ));
+    let body_b =
+        std::fs::read_to_string(&cfg_b).expect("config B written at the re-addressed stem");
+    assert!(
+        body_b.contains("203.0.113.200"),
+        "respawn config must pin the NEW adapter address"
+    );
+
+    // Adapter disappears (None): the next respawn dials UNPINNED again —
+    // strictly better than dialing from an address nobody owns.
+    *source.0.lock().unwrap() = None;
+    // The child now runs from config B — the exit file must sit next to
+    // ITS config path, not config A's.
+    std::fs::write(format!("{}.exit", cfg_b.display()), b"exit").unwrap();
+    assert!(
+        wait_port_free(addr2, Duration::from_secs(5)).await,
+        "engine did not die after exit file (config B)"
+    );
+    std::fs::remove_file(format!("{}.exit", cfg_b.display())).unwrap();
+    let _addr3 = engine
+        .ensure_alive()
+        .await
+        .expect("respawn after adapter loss");
+    let cfg_c = sandbox.config_path("s24r");
+    let body_c = std::fs::read_to_string(&cfg_c).expect("config C written");
+    assert!(
+        !body_c.contains("sendThrough"),
+        "adapter gone → unpinned dial, no stale pin"
+    );
+    drop(engine);
+}
