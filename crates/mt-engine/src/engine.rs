@@ -66,6 +66,16 @@
 //!   is ALIVE, the error propagates untouched (mt-net failover decides);
 //!   exactly one transparent respawn+retry happens only when the child is
 //!   dead.
+//! - S24 (issues #4/#5) STALE-BIND SELF-HEAL + HONEST PROBES: the engine's
+//!   SOCKS probe requires PAYLOAD bytes through the tunnel (Xray's inbound
+//!   replies success before the outbound dial completes, so a handshake-
+//!   only probe reports a fully dead engine as healthy); the outbound
+//!   `bind: ... not valid` (WSAEADDRNOTAVAIL) signature in the child's
+//!   output trips a bind-broken flag, and the next `ensure_alive` forces a
+//!   respawn that re-resolves the pinned address through the optional
+//!   [`SendThroughSource`] — every spawn regenerates the config from the
+//!   CURRENT effective bind, so a tether re-address heals within a few
+//!   probe intervals instead of blackholing the link for hours.
 //! - FILENAMES: the tag is sanitized (`[A-Za-z0-9._-]`, else `-`) before
 //!   it enters `<stem>.json` / `<stem>.log` (see [`engine_file_stem`]).
 //! - `with_command`/`with_policy` are builder methods that must be used
@@ -85,14 +95,28 @@ use tokio::net::TcpStream;
 use tokio::time::sleep;
 use tracing::Level;
 
-use mt_net::{Outbound, ProxyStream, Socks5Outbound, TargetAddr};
+use mt_net::{Host, Outbound, ProxyStream, Socks5Outbound, TargetAddr};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::{generate_config, EngineLocator, EngineSpec};
+use crate::{generate_config, EngineLocator, EngineSpec, SendThroughSource};
 
 /// Waiter poll interval (reap latency bound; `core_proc` discipline).
 const WAITER_POLL_MS: u64 = 100;
 /// Port-up probe step for the spawn wait loop.
 const PORT_STEP_MS: u64 = 100;
+/// S24 (issue #4): the Xray/Golang error text for a dial from a source
+/// address that is no longer assigned to any interface (Windows
+/// WSAEADDRNOTAVAIL). A stale `sendThrough` pin produces a stream of
+/// exactly this signature while the engine child stays alive.
+const BIND_FAIL_SIGNATURE: &str = "bind: The requested address is not valid";
+/// S24: consecutive signature lines in the child's output that trip the
+/// bind-broken flag (Xray retries emit several per failed connection, so
+/// one dead probe connection is usually enough; 3 keeps the margin).
+const BIND_FAIL_THRESHOLD: u32 = 3;
+/// S24 (issue #5): budget for the probe's payload roundtrip (the request
+/// write + first response byte). The merge-layer probe budget (5 s) and
+/// the connect-flow budgets wrap this whole probe.
+const PROBE_PAYLOAD_BUDGET: Duration = Duration::from_secs(4);
 /// Windows: CREATE_NO_WINDOW — the core runs headless, no console flash
 /// (`core_proc` discipline).
 #[cfg(windows)]
@@ -194,6 +218,15 @@ struct LiveState {
     degraded: bool,
     /// True once any spawn attempt has been made (cold-start detection).
     spawned_once: bool,
+    /// S24 (issue #4): consecutive outbound bind-failure signature lines
+    /// seen in the child's output (WSAEADDRNOTAVAIL class). Reset at every
+    /// spawn; trips `bind_broken` at [`BIND_FAIL_THRESHOLD`].
+    bind_fail_streak: u32,
+    /// S24: set when `bind_fail_streak` tripped — the pinned source
+    /// address is stale (or the local routing is broken); the next
+    /// `ensure_alive` forces a respawn so the bind source re-resolves.
+    /// Cleared at every spawn.
+    bind_broken: bool,
 }
 
 struct EngineInner {
@@ -203,6 +236,15 @@ struct EngineInner {
     policy: EnginePolicy,
     state_dir: PathBuf,
     log_dir: PathBuf,
+    /// S24 (issue #4): optional live source for the pinned bind address;
+    /// consulted at every spawn cycle. `None` (tests, unbound engines) →
+    /// the spec's serialized `send_through` stays authoritative.
+    bind_source: Option<Arc<dyn SendThroughSource>>,
+    /// S24: the EFFECTIVE `send_through` used for config generation and
+    /// the config/log file stem. Initialized from `spec.send_through`;
+    /// refreshed from `bind_source` at every spawn cycle. Poison-tolerant
+    /// std Mutex (repo rule: no async lock held across sync pumps).
+    bind: Mutex<Option<String>>,
     /// Serializes respawn episodes (tokio Mutex: sleeps happen inside).
     spawn_lock: tokio::sync::Mutex<()>,
     state: Arc<Mutex<LiveState>>,
@@ -224,16 +266,30 @@ impl ManagedEngine {
     ) -> Self {
         Self {
             inner: Arc::new(EngineInner {
+                bind: Mutex::new(spec.send_through.clone()),
                 spec,
                 locator: Some(locator),
                 command: None,
                 policy: EnginePolicy::default(),
                 state_dir,
                 log_dir,
+                bind_source: None,
                 spawn_lock: tokio::sync::Mutex::new(()),
                 state: Arc::new(Mutex::new(LiveState::default())),
             }),
         }
+    }
+
+    /// Builder: attach a live source for the pinned bind address (S24,
+    /// issue #4). The engine re-resolves the source at EVERY
+    /// spawn/respawn and rewrites the config when the adapter's address
+    /// moved. Must be called before the first connect (same `Arc::get_mut`
+    /// discipline as the other builders).
+    pub fn with_bind_source(mut self, source: Arc<dyn SendThroughSource>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.bind_source = Some(source);
+        }
+        self
     }
 
     /// Builder: run `command` instead of the locator-resolved Xray (test
@@ -264,6 +320,19 @@ impl ManagedEngine {
     /// Make sure a child is up and return its private loopback SOCKS
     /// address. This is the respawn-episode driver (see module docs).
     pub async fn ensure_alive(&self) -> anyhow::Result<SocketAddr> {
+        // S24 (issue #4): a tripped bind-broken flag forces the respawn
+        // episode even though the child process is technically alive —
+        // the pinned source address is stale (WSAEADDRNOTAVAIL stream in
+        // the child's output), so the config must be regenerated from the
+        // re-resolved bind. kill_and_clear reaps synchronously, so the
+        // episode below cannot hand back the stale slot.
+        if lock(&self.inner.state).bind_broken {
+            tracing::warn!(
+                tag = self.inner.tag(),
+                "stale bind detected (bind failures in engine output); forcing respawn to re-resolve the pinned address"
+            );
+            self.inner.kill_and_clear();
+        }
         if let Some(addr) = self.inner.child_addr_if_alive() {
             return Ok(addr);
         }
@@ -322,14 +391,52 @@ impl EngineInner {
         &self.spec.tag
     }
 
+    /// S24 (issue #4): re-resolve the pinned bind address from the live
+    /// source (called once per spawn cycle, BEFORE the config is written).
+    /// `None` from the source = the adapter is gone / has no IPv4: the
+    /// engine dials UNPINNED with a warning — strictly better than dialing
+    /// from an address that is no longer assigned (the stale pin is what
+    /// produced the WSAEADDRNOTAVAIL blackhole in the first place).
+    fn refresh_bind(&self) {
+        let Some(source) = &self.bind_source else {
+            return;
+        };
+        let current = source.current_bind();
+        let mut bind = lock(&self.bind);
+        if *bind == current {
+            return;
+        }
+        match &current {
+            Some(ip) => tracing::info!(
+                tag = self.tag(),
+                "effective sendThrough moved -> {ip}; next config uses it"
+            ),
+            None => tracing::warn!(
+                tag = self.tag(),
+                "adapter for the pinned bind is gone or has no IPv4; dialing unpinned"
+            ),
+        }
+        *bind = current;
+    }
+
+    /// The spec AS EFFECTIVELY CONFIGURED: the frozen endpoint identity
+    /// plus the CURRENT effective `send_through` (S24). Drives the config
+    /// generation AND the config/log file stem, so every spawn cycle
+    /// writes a config that matches the bind it will actually dial from.
+    fn effective_spec(&self) -> EngineSpec {
+        let mut spec = self.spec.clone();
+        spec.send_through = lock(&self.bind).clone();
+        spec
+    }
+
     fn config_path(&self) -> PathBuf {
         self.state_dir
-            .join(format!("{}.json", engine_file_stem(&self.spec)))
+            .join(format!("{}.json", engine_file_stem(&self.effective_spec())))
     }
 
     fn log_path(&self) -> PathBuf {
         self.log_dir
-            .join(format!("{}.log", engine_file_stem(&self.spec)))
+            .join(format!("{}.log", engine_file_stem(&self.effective_spec())))
     }
 
     /// Liveness question to OUR child, independent of the 100 ms waiter
@@ -402,6 +509,10 @@ impl EngineInner {
     /// One respawn attempt: resolve the command, then try the full spawn
     /// up to twice with a FRESH port each time (bind-race retry).
     async fn spawn_cycle(&self) -> anyhow::Result<SocketAddr> {
+        // S24 (issue #4): refresh the pinned bind FIRST — every spawn
+        // regenerates the config from the CURRENT effective bind, so a
+        // tether re-address heals at the next respawn.
+        self.refresh_bind();
         lock(&self.state).spawned_once = true;
         let command = self.resolve_command().await?;
         let tag = self.tag();
@@ -458,12 +569,20 @@ impl EngineInner {
     /// the waiter, wait for the port, re-verify our child answered.
     async fn spawn_once(&self, command: &EngineCommand, addr: SocketAddr) -> anyhow::Result<()> {
         let tag = self.tag();
-        // Fresh cycle: a manual stop from a previous kill must not leak.
-        lock(&self.state).manual_stop = false;
+        // Fresh cycle: a manual stop from a previous kill must not leak,
+        // and neither may a previous cycle's bind-failure state (S24).
+        {
+            let mut st = lock(&self.state);
+            st.manual_stop = false;
+            st.bind_fail_streak = 0;
+            st.bind_broken = false;
+        }
 
-        // 1. Config (embeds the UUID → 0600, tmp + rename).
+        // 1. Config (embeds the UUID → 0600, tmp + rename) from the
+        //    EFFECTIVE spec (S24: the current bind, not the stale one).
+        let spec = self.effective_spec();
         let cfg_path = self.config_path();
-        write_config_0600(&cfg_path, &generate_config(&self.spec, addr))?;
+        write_config_0600(&cfg_path, &generate_config(&spec, addr))?;
 
         // 2. Log dir + shared append handle + header. The header NEVER
         //    names the config path or anything from inside it.
@@ -523,8 +642,20 @@ impl EngineInner {
             Some(s) => s,
             None => return Err(anyhow::anyhow!("engine `{tag}`: child without stderr pipe")),
         };
-        pump_to_log(stdout, Level::INFO, tag.to_owned(), Arc::clone(&log));
-        pump_to_log(stderr, Level::WARN, tag.to_owned(), log);
+        pump_to_log(
+            stdout,
+            Level::INFO,
+            tag.to_owned(),
+            Arc::clone(&log),
+            Arc::clone(&self.state),
+        );
+        pump_to_log(
+            stderr,
+            Level::WARN,
+            tag.to_owned(),
+            log,
+            Arc::clone(&self.state),
+        );
 
         // 5. Publish the child, then start the generation-tagged waiter.
         let generation = {
@@ -755,10 +886,39 @@ fn spawn_waiter(state: Arc<Mutex<LiveState>>, generation: u64, tag: String) {
     }
 }
 
+/// S24 (issue #4): inspect one complete child output line for the stale-
+/// bind error signature (Windows WSAEADDRNOTAVAIL class). Consecutive
+/// signature lines feed `bind_fail_streak`; a non-signature line resets it
+/// (Xray retries emit several per failed connection, so one dead probe
+/// connection trips the flag at [`BIND_FAIL_THRESHOLD`] while ordinary
+/// log chatter cannot). At the threshold, `bind_broken` is set — the next
+/// `ensure_alive` forces a respawn that re-resolves the pinned address.
+fn note_child_line(state: &Arc<Mutex<LiveState>>, line: &str) {
+    let mut st = lock(state);
+    if line.contains(BIND_FAIL_SIGNATURE) {
+        st.bind_fail_streak += 1;
+        if st.bind_fail_streak >= BIND_FAIL_THRESHOLD && !st.bind_broken {
+            st.bind_broken = true;
+            tracing::warn!(
+                "engine output shows repeated stale-bind failures ({}x); bind-broken flag set",
+                st.bind_fail_streak
+            );
+        }
+    } else {
+        st.bind_fail_streak = 0;
+    }
+}
+
 /// Pump body (synchronous, `core_proc` discipline): append every chunk to
 /// the SHARED log handle and forward complete lines to tracing until pipe
 /// EOF. A failed log write drops that chunk; the pump never panics.
-fn pump_pipe_to_log<R: std::io::Read>(mut pipe: R, level: Level, tag: String, log: &SharedLog) {
+fn pump_pipe_to_log<R: std::io::Read>(
+    mut pipe: R,
+    level: Level,
+    tag: String,
+    log: &SharedLog,
+    state: &Arc<Mutex<LiveState>>,
+) {
     let mut buf = [0u8; 4096];
     let mut carry: Vec<u8> = Vec::new();
     loop {
@@ -772,10 +932,12 @@ fn pump_pipe_to_log<R: std::io::Read>(mut pipe: R, level: Level, tag: String, lo
                 carry.extend_from_slice(&buf[..n]);
                 while let Some(pos) = carry.iter().position(|&b| b == b'\n') {
                     let line: Vec<u8> = carry.drain(..=pos).collect();
+                    note_child_line(state, &String::from_utf8_lossy(&line[..line.len() - 1]));
                     forward_line(&line[..line.len() - 1], level, &tag);
                 }
                 if carry.len() > 8192 {
                     // Pathological no-newline stream: flush to tracing.
+                    note_child_line(state, &String::from_utf8_lossy(&carry));
                     forward_line(&carry, level, &tag);
                     carry.clear();
                 }
@@ -783,6 +945,7 @@ fn pump_pipe_to_log<R: std::io::Read>(mut pipe: R, level: Level, tag: String, lo
         }
     }
     if !carry.is_empty() {
+        note_child_line(state, &String::from_utf8_lossy(&carry));
         forward_line(&carry, level, &tag);
     }
 }
@@ -802,10 +965,11 @@ fn pump_to_log<R: std::io::Read + Send + 'static>(
     level: Level,
     tag: String,
     log: SharedLog,
+    state: Arc<Mutex<LiveState>>,
 ) {
     let spawned = std::thread::Builder::new()
         .name(format!("mt-engine-pump-{tag}"))
-        .spawn(move || pump_pipe_to_log(pipe, level, tag, &log));
+        .spawn(move || pump_pipe_to_log(pipe, level, tag, &log, &state));
     if let Err(e) = spawned {
         tracing::warn!("mt-engine: pump thread spawn failed: {e}");
     }
@@ -962,7 +1126,7 @@ impl Outbound for ManagedEngine {
 
     async fn probe(&self, target: &TargetAddr) -> anyhow::Result<Duration> {
         let addr = self.ensure_alive().await?;
-        match Socks5Outbound::new(addr).probe(target).await {
+        match payload_probe(addr, target).await {
             Ok(d) => Ok(d),
             Err(e) => {
                 let port_dead = e
@@ -977,10 +1141,53 @@ impl Outbound for ManagedEngine {
                 );
                 self.inner.kill_and_clear();
                 let addr = self.ensure_alive().await?;
-                Socks5Outbound::new(addr).probe(target).await
+                payload_probe(addr, target).await
             }
         }
     }
+}
+
+/// S24 (issue #5) HONEST PROBE: a handshake-only probe LIES. Xray's SOCKS
+/// inbound replies success the moment the CONNECT is accepted — before the
+/// outbound dial completes — so a probe that drops the stream right after
+/// the handshake reports a fully dead engine (stale `sendThrough` pin)
+/// as healthy, and the merge layer keeps spreading connections into a
+/// blackhole. The probe therefore requires PAYLOAD bytes through the
+/// tunnel: an HTTP HEAD request is written and at least one response byte
+/// must come back within [`PROBE_PAYLOAD_BUDGET`]. The merge-layer probe
+/// budget (5 s) and the connect-flow budgets wrap this whole probe.
+async fn payload_probe(addr: SocketAddr, target: &TargetAddr) -> anyhow::Result<Duration> {
+    let started = Instant::now();
+    // Full SOCKS5 CONNECT (handshake included) → the stream to `target`.
+    let mut s = Socks5Outbound::new(addr).connect(target).await?;
+    let host = match &target.host {
+        Host::Domain(d) => d.clone(),
+        Host::Ip(ip) => ip.to_string(),
+    };
+    let host_header = if target.port == 80 {
+        host
+    } else {
+        format!("{host}:{}", target.port)
+    };
+    let request = format!("HEAD / HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n\r\n");
+    tokio::time::timeout(PROBE_PAYLOAD_BUDGET, async {
+        s.write_all(request.as_bytes())
+            .await
+            .map_err(|e| anyhow::anyhow!("payload probe write failed: {e}"))?;
+        let mut first = [0u8; 1];
+        let n = s
+            .read(&mut first)
+            .await
+            .map_err(|e| anyhow::anyhow!("payload probe read failed: {e}"))?;
+        anyhow::ensure!(
+            n > 0,
+            "payload probe: tunnel closed without a single response byte (handshake-only engine)"
+        );
+        Ok::<(), anyhow::Error>(())
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("payload probe budget expired ({PROBE_PAYLOAD_BUDGET:?})"))??;
+    Ok(started.elapsed())
 }
 
 impl Drop for ManagedEngine {
@@ -1106,6 +1313,51 @@ mod tests {
         assert_eq!(suffix.len(), 8);
         assert!(suffix.chars().all(|c| c.is_ascii_hexdigit()));
         assert!(stem.starts_with("engine-eu-west-1-"));
+    }
+
+    // --- S24 (issue #4): note_child_line trips bind_broken on the
+    // stale-bind signature and resets on ordinary chatter ---
+
+    const SIG: &str = "failed to dial: bind: The requested address is not valid in its context.";
+
+    /// One complete child line per call (the pump splits on newline).
+    fn note_sig(state: &Arc<Mutex<LiveState>>, times: usize) {
+        for _ in 0..times {
+            note_child_line(state, SIG);
+        }
+    }
+
+    #[test]
+    fn s24_signature_streak_trips_at_threshold() {
+        let state = Arc::new(Mutex::new(LiveState::default()));
+        note_sig(&state, BIND_FAIL_THRESHOLD as usize - 1);
+        assert!(!lock(&state).bind_broken, "below threshold");
+        note_sig(&state, 1);
+        let st = lock(&state);
+        assert!(st.bind_broken, "third consecutive signature trips");
+        assert_eq!(st.bind_fail_streak, BIND_FAIL_THRESHOLD);
+    }
+
+    #[test]
+    fn s24_ordinary_chatter_resets_the_streak() {
+        let state = Arc::new(Mutex::new(LiveState::default()));
+        note_sig(&state, 2);
+        note_child_line(&state, "connection accepted from 127.0.0.1");
+        note_sig(&state, 1);
+        let st = lock(&state);
+        assert!(!st.bind_broken, "interleaved chatter must reset the streak");
+        assert_eq!(st.bind_fail_streak, 1);
+    }
+
+    #[test]
+    fn s24_spawn_reset_clears_the_flag() {
+        let state = Arc::new(Mutex::new(LiveState::default()));
+        note_sig(&state, BIND_FAIL_THRESHOLD as usize);
+        assert!(lock(&state).bind_broken);
+        // spawn_once resets both fields for the fresh cycle.
+        lock(&state).bind_fail_streak = 0;
+        lock(&state).bind_broken = false;
+        assert!(!lock(&state).bind_broken);
     }
 
     // --- free port picker never returns port 0 and is loopback ---

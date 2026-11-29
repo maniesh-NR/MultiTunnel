@@ -13,6 +13,13 @@ Usage: python3 fake_engine.py <engine-config.json>
 - Exit control (used by the lifecycle tests to simulate an unexpected
   crash): if the file `<config-path>.exit` exists, the engine exits.
   Bind first, then poll, so a stale exit file never masks the port.
+- MUTE mode (S24 issue #5 test): if `<config-path>.mute` exists, a
+  CONNECT is answered with success but NO payload ever comes back —
+  the handshake-lies regression the honest probe guards against.
+- BADSIG mode (S24 issue #4 test): if `<config-path>.badsig` exists,
+  the stale-bind error signature (WSAEADDRNOTAVAIL wording) is emitted
+  to stderr repeatedly at startup, tripping the engine's bind-broken
+  detector.
 """
 import json
 import os
@@ -36,7 +43,7 @@ def recvn(conn, n):
     return buf
 
 
-def serve(conn):
+def serve(conn, cfg_path):
     """One SOCKS5 no-auth CONNECT + echo session."""
     try:
         conn.settimeout(2.0)
@@ -73,6 +80,16 @@ def serve(conn):
         if recvn(conn, 2) is None:
             return
         conn.sendall(b"\x05\x00\x00\x01" + b"\x00" * 6)
+        if os.path.exists(cfg_path + ".mute"):
+            # S24 issue #5 regression mode: inbound answered success but the
+            # outbound dial is dead — read+discard, never send a payload byte.
+            conn.settimeout(2.0)
+            try:
+                while conn.recv(4096):
+                    pass
+            except Exception:
+                pass
+            return
         conn.settimeout(10.0)
         while True:
             data = conn.recv(4096)
@@ -107,6 +124,16 @@ def main():
     srv.listen(16)
     srv.settimeout(0.1)
     sys.stderr.write("fake-engine ready on %s:%d\n" % (listen, port))
+    if os.path.exists(cfg_path + ".badsig"):
+        # S24 issue #4 regression mode: pretend the pinned sendThrough is
+        # stale (Xray's exact WSAEADDRNOTAVAIL wording) — 5 consecutive
+        # lines, well past the engine's trip threshold.
+        for _ in range(5):
+            sys.stderr.write(
+                "2026/11/29 00:00:00 [Warning] failed to dial outbound: "
+                "socks > tcp/xray: bind: The requested address is not valid "
+                "in its context.\n"
+            )
     sys.stderr.flush()
 
     while True:
@@ -129,7 +156,7 @@ def main():
             return 1
         # Exit file is only checked between connections; tests close
         # their connections before killing via the exit file.
-        serve(conn)
+        serve(conn, cfg_path)
 
 
 if __name__ == "__main__":

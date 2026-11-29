@@ -94,6 +94,26 @@ pub trait EngineLocator: Send + Sync {
     async fn ensure(&self) -> anyhow::Result<PathBuf>;
 }
 
+/// S24 (issue #4): refresh hook for the engine's pinned bind address.
+///
+/// The per-adapter engine pins the adapter's unicast IPv4 as the Xray
+/// outbound source address (`sendThrough`). A tether/hotspot adapter
+/// re-addresses on every restart, which blackholes the pin: every engine
+/// dial fails with `bind: The requested address is not valid in its
+/// context` (WSAEADDRNOTAVAIL) while the engine child itself stays
+/// alive. Implementations re-resolve the adapter's CURRENT unicast IPv4
+/// (e.g. via `mt_platform::enumerate_adapters`); the engine consults the
+/// source at EVERY spawn/respawn and rewrites the config when the
+/// address moved.
+///
+/// `None` = the adapter is gone or has no IPv4: the engine dials unpinned
+/// (the OS routing table decides) with a warning — strictly better than
+/// dialing from an address that is no longer assigned.
+pub trait SendThroughSource: Send + Sync {
+    /// Current local IPv4 to bind this engine's outgoing socket to.
+    fn current_bind(&self) -> Option<String>;
+}
+
 /// Generate the Xray config JSON for one engine: a single loopback SOCKS
 /// inbound (noauth, TCP-only) + a single VLESS/REALITY outbound with mux
 /// disabled. No freedom/blackhole outbounds, no routing rules — the Rust
