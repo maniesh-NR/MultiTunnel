@@ -127,6 +127,17 @@ needed for the usual per-user system-proxy writes (expect the SmartScreen
 > startup, the window size is remembered across restarts, and the merge
 > daemon's WAN sockets use 1 MiB buffers for high-bandwidth carriers.
 >
+> v0.17: **bonded links self-heal** — when a tether or Wi-Fi adapter
+> re-addresses, the engine regenerates its config from the adapter's
+> current address (no more minutes of dials pinned to the old address
+> while the link looks alive), and three bind failures in the engine's
+> output force an instant respawn. The **link health probe now pushes
+> real payload through the tunnel** — a dead data path flips the link
+> red within one probe cycle instead of showing green. UI: the
+> connection button labels the action it will perform, server cards
+> keep actions on their own row, and content stays inside its card on
+> narrow windows.
+>
 > v0.13.1 (Copilot code-review round): kill-switch hardening — the
 > black-hole port is owned BEFORE the proxy points at it, the proxy
 > hand-off is serialized with disconnect, a failed restore keeps the

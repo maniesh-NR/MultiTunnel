@@ -484,6 +484,30 @@ GUI, no new dependencies):
   WAN socket buffers to 1 MiB (≈ the bandwidth-delay product of a
   150 Mbps × 50 ms carrier) so a single high-BDP path is not capped by
   the OS default 128–256 KiB buffers.
+- **v0.17.0 — bonded links self-heal, and link health tells the truth**:
+  when a bonded adapter re-addresses (USB tether DHCP renew, Wi-Fi
+  reconnect), the per-adapter engine used to keep dialing from the
+  adapter's OLD address — every dial failed for minutes while the
+  process stayed alive, so the link looked connected and traffic kept
+  routing into the black hole. Three changes close that window: every
+  engine (re)spawn regenerates its config from the adapter's CURRENT
+  address (an adapter that is gone simply leaves the dial unpinned
+  instead of pinned to a dead address); the engine's own output is
+  watched for the bind-failure signature, and three consecutive
+  failures force an immediate respawn even though the child process is
+  alive — recovery in seconds, not minutes. The **per-link health
+  probe** no longer equates "handshake answered" with "link works": it
+  now pushes real payload bytes through the tunnel (an HTTP HEAD
+  round-trip under a 4-second budget), so a link whose dials are all
+  failing flips red within one probe cycle and traffic moves to the
+  surviving carriers instead of queuing on a dead one. UI: the
+  connection switch labels its action by state (the button says what
+  clicking it will DO), server cards keep their details and action
+  buttons on separate rows so actions stay on-card, and dynamic
+  content no longer overflows its screen card on narrow windows.
+  Under the hood the zip crate moved 2→9 (engine archive extraction
+  on the current API) — no visible change, just a smaller stale-
+  dependency surface.
 - **Quick Settings on right-click**: the tray menu is built fresh from
   live state — Connect/Disconnect (state-reflecting), the server list
   (radio-checked on the active profile), Open MultiTunnel and Exit.
