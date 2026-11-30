@@ -1988,6 +1988,39 @@ impl MtService for RealService {
         SettingsFile::load(&self.core.paths.settings_file()).settings
     }
 
+    async fn excluded_tcp_port_ranges(&self) -> Result<Vec<mt_service::TcpPortRange>, String> {
+        #[cfg(windows)]
+        {
+            let output = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::process::Command::new("netsh")
+                    .args(["int", "ipv4", "show", "excludedportrange", "protocol=tcp"])
+                    .output(),
+            )
+            .await
+            .map_err(|_| "netsh TCP port-exclusion check timed out".to_string())?
+            .map_err(|e| format!("could not run netsh TCP port-exclusion check: {e}"))?;
+            if !output.status.success() {
+                let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return Err(if detail.is_empty() {
+                    format!(
+                        "netsh TCP port-exclusion check failed with {}",
+                        output.status
+                    )
+                } else {
+                    format!("netsh TCP port-exclusion check failed: {detail}")
+                });
+            }
+            Ok(crate::port_exclusions::parse_excluded_tcp_port_ranges(
+                &String::from_utf8_lossy(&output.stdout),
+            ))
+        }
+        #[cfg(not(windows))]
+        {
+            Err("TCP port-exclusion checks are available on Windows only".to_string())
+        }
+    }
+
     async fn set_settings(&self, settings: SettingsView) -> Result<(), String> {
         let mut file = SettingsFile::load(&self.core.paths.settings_file());
         let autostart_changed = file.settings.autostart != settings.autostart;

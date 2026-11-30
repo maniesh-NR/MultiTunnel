@@ -8,7 +8,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use mt_service::{ExitInfo, MtService, ServiceEvent, ServiceState, SettingsView, StatusSnapshot};
+use mt_service::{
+    ExitInfo, MtService, ServiceEvent, ServiceState, SettingsView, StatusSnapshot, TcpPortRange,
+};
 use tokio::sync::broadcast;
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -26,6 +28,13 @@ pub enum Screen {
     Routing,
     Settings,
     Logs,
+}
+
+/// One local listener setting that can be moved away from an OS-excluded port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LocalPortKind {
+    Socks,
+    Http,
 }
 
 impl Screen {
@@ -300,6 +309,16 @@ pub enum Message {
     ResetSettingsPressed,
     /// set_settings finished.
     SettingsSaved(Result<(), String>),
+    /// Inspect local TCP excluded-port ranges.
+    CheckExcludedTcpPorts,
+    /// The exclusion scan finished.
+    ExcludedTcpPortsChecked(Result<Vec<TcpPortRange>, String>),
+    /// The replacement field was typed into or an option selected.
+    PortReplacementChanged(LocalPortKind, String),
+    /// Apply a replacement to the selected local listener.
+    ApplyPortReplacement(LocalPortKind),
+    /// Applying a local-listener replacement finished.
+    PortReplacementSaved(LocalPortKind, Result<(), String>),
     /// Logs level filter picked.
     LogFilterPicked(String),
     /// Clear the log buffer.
@@ -537,6 +556,19 @@ pub const WINDOW_MIN_W: u32 = 880;
 pub const WINDOW_MIN_H: u32 = 580;
 /// Bandwidth graph window, one sample per Throughput event (1 s ticks).
 pub const RATE_HISTORY_LEN: usize = 120;
+const PORT_REPLACEMENT_CANDIDATES: [u16; 18] = [
+    10808, 10809, 8080, 8081, 18080, 18081, 20808, 20809, 28080, 28081, 30080, 30081, 40080, 40081,
+    18000, 18001, 20080, 20081,
+];
+
+fn port_replacement_options(ranges: &[TcpPortRange], occupied: u16) -> Vec<String> {
+    PORT_REPLACEMENT_CANDIDATES
+        .iter()
+        .copied()
+        .filter(|port| *port != occupied && !ranges.iter().any(|range| range.contains(*port)))
+        .map(|port| port.to_string())
+        .collect()
+}
 
 /// The GUI view model.
 pub struct App {
@@ -581,6 +613,19 @@ pub struct App {
     pub seed_text: String,
     /// Settings status line.
     pub settings_status: Option<String>,
+    /// Last Windows TCP exclusion scan; errors remain distinct from an
+    /// empty exclusion list.
+    pub excluded_tcp_port_ranges: Option<Result<Vec<TcpPortRange>, String>>,
+    /// A Windows TCP exclusion scan is currently running.
+    pub checking_tcp_port_ranges: bool,
+    /// Replacement port text for each local listener.
+    pub socks_port_replacement: String,
+    pub http_port_replacement: String,
+    /// Editable dropdowns with candidate ports, refreshed after a scan.
+    pub socks_port_combo: iced::widget::combo_box::State<String>,
+    pub http_port_combo: iced::widget::combo_box::State<String>,
+    /// Status and validation feedback for port inspection/replacement.
+    pub port_exclusion_status: Option<String>,
     /// S23: the reset-to-defaults button is ARMED (one click warns, the
     /// second executes; any other settings change disarms).
     pub reset_armed: bool,
@@ -727,6 +772,13 @@ impl App {
             settings,
             seed_text,
             settings_status: None,
+            excluded_tcp_port_ranges: None,
+            checking_tcp_port_ranges: false,
+            socks_port_replacement: String::new(),
+            http_port_replacement: String::new(),
+            socks_port_combo: iced::widget::combo_box::State::new(Vec::new()),
+            http_port_combo: iced::widget::combo_box::State::new(Vec::new()),
+            port_exclusion_status: None,
             // S23
             reset_armed: false,
             settings_reset_pending: false,
@@ -1000,7 +1052,71 @@ impl App {
         }
     }
 
+    fn apply_port_replacement(&mut self, kind: LocalPortKind) -> iced::Task<Message> {
+        let Some(Ok(ranges)) = self.excluded_tcp_port_ranges.as_ref() else {
+            self.port_exclusion_status =
+                Some("Check excluded TCP ports before applying a replacement.".to_string());
+            return iced::Task::none();
+        };
+        let (raw, current, other, label) = match kind {
+            LocalPortKind::Socks => (
+                self.socks_port_replacement.trim(),
+                self.settings.socks_port,
+                self.settings.http_port,
+                "SOCKS",
+            ),
+            LocalPortKind::Http => (
+                self.http_port_replacement.trim(),
+                self.settings.http_port,
+                self.settings.socks_port,
+                "HTTP",
+            ),
+        };
+        if current == 0 || !ranges.iter().any(|range| range.contains(current)) {
+            self.port_exclusion_status =
+                Some(format!("{label} port is no longer reported as excluded."));
+            return iced::Task::none();
+        }
+        let Ok(port) = raw.parse::<u16>() else {
+            self.port_exclusion_status =
+                Some(format!("{label}: enter a port number from 1 to 65535."));
+            return iced::Task::none();
+        };
+        if port == 0 {
+            self.port_exclusion_status =
+                Some(format!("{label}: port 0 cannot replace an excluded port."));
+            return iced::Task::none();
+        }
+        if ranges.iter().any(|range| range.contains(port)) {
+            self.port_exclusion_status = Some(format!("Port {port} is also excluded by Windows."));
+            return iced::Task::none();
+        }
+        if port == other {
+            self.port_exclusion_status = Some(format!(
+                "Port {port} is already used by the other local listener."
+            ));
+            return iced::Task::none();
+        }
+        match kind {
+            LocalPortKind::Socks => self.settings.socks_port = port,
+            LocalPortKind::Http => self.settings.http_port = port,
+        }
+        self.port_exclusion_status =
+            Some(format!("{label} port changed to {port}; saving settings…"));
+        self.save_settings_with(self.settings.clone(), move |result| {
+            Message::PortReplacementSaved(kind, result)
+        })
+    }
+
     fn save_settings(&mut self, s: SettingsView) -> iced::Task<Message> {
+        self.save_settings_with(s, Message::SettingsSaved)
+    }
+
+    fn save_settings_with(
+        &mut self,
+        s: SettingsView,
+        completion: impl Fn(Result<(), String>) -> Message + Send + 'static,
+    ) -> iced::Task<Message> {
         // S23: any settings mutation disarms the pending reset (the
         // two-click guard only survives its own confirm click).
         self.reset_armed = false;
@@ -1010,10 +1126,7 @@ impl App {
         let mut s = s;
         s.dark_mode = s.effective_dark(self.sys_dark);
         let svc = Arc::clone(&self.service);
-        iced::Task::perform(
-            async move { svc.set_settings(s).await },
-            Message::SettingsSaved,
-        )
+        iced::Task::perform(async move { svc.set_settings(s).await }, completion)
     }
 
     /// Drains pending broadcast events into the update loop. Returns the
@@ -1556,6 +1669,67 @@ impl App {
                     self.settings_status = Some(format!("save failed: {e}"));
                 }
             },
+            Message::PortReplacementSaved(kind, result) => {
+                let label = match kind {
+                    LocalPortKind::Socks => "SOCKS",
+                    LocalPortKind::Http => "HTTP",
+                };
+                match result {
+                    Ok(()) => {
+                        let port = match kind {
+                            LocalPortKind::Socks => self.settings.socks_port,
+                            LocalPortKind::Http => self.settings.http_port,
+                        };
+                        self.port_exclusion_status =
+                            Some(format!("{label} listener port saved as {port}."));
+                        self.settings_status = Some("settings saved".to_string());
+                    }
+                    Err(error) => {
+                        self.port_exclusion_status =
+                            Some(format!("{label} listener port save failed: {error}"));
+                        self.settings_status = Some(format!("save failed: {error}"));
+                    }
+                }
+            }
+            Message::CheckExcludedTcpPorts => {
+                if self.checking_tcp_port_ranges {
+                    return iced::Task::none();
+                }
+                self.checking_tcp_port_ranges = true;
+                self.port_exclusion_status = Some("Checking Windows TCP port exclusions…".into());
+                let svc = Arc::clone(&self.service);
+                return iced::Task::perform(
+                    async move { svc.excluded_tcp_port_ranges().await },
+                    Message::ExcludedTcpPortsChecked,
+                );
+            }
+            Message::ExcludedTcpPortsChecked(result) => {
+                self.checking_tcp_port_ranges = false;
+                match &result {
+                    Ok(ranges) => {
+                        let socks = port_replacement_options(ranges, self.settings.http_port);
+                        let http = port_replacement_options(ranges, self.settings.socks_port);
+                        self.socks_port_combo = iced::widget::combo_box::State::new(socks);
+                        self.http_port_combo = iced::widget::combo_box::State::new(http);
+                        self.socks_port_replacement.clear();
+                        self.http_port_replacement.clear();
+                        self.port_exclusion_status =
+                            Some("Windows TCP port-exclusion ranges checked.".into());
+                    }
+                    Err(error) => {
+                        self.port_exclusion_status =
+                            Some(format!("Could not check excluded TCP ports: {error}"));
+                    }
+                }
+                self.excluded_tcp_port_ranges = Some(result);
+            }
+            Message::PortReplacementChanged(kind, value) => match kind {
+                LocalPortKind::Socks => self.socks_port_replacement = value,
+                LocalPortKind::Http => self.http_port_replacement = value,
+            },
+            Message::ApplyPortReplacement(kind) => {
+                return self.apply_port_replacement(kind);
+            }
             Message::LogFilterPicked(l) => self.log_filter = LogFilter::from_label(&l),
             Message::LogsCleared => self.logs.clear(),
             // S17: floating navigation buttons + autoscroll toggle (D27).
@@ -1732,9 +1906,11 @@ impl App {
                 self.exit = Some(res);
             }
             Message::SocksPortChanged(t) => {
+                self.port_exclusion_status = None;
                 return self.advanced_port_field(|st, v| st.socks_port = v, t, "SOCKS port");
             }
             Message::HttpPortChanged(t) => {
+                self.port_exclusion_status = None;
                 return self.advanced_port_field(|st, v| st.http_port = v, t, "HTTP port");
             }
             Message::MergePortChanged(t) => {
@@ -2641,6 +2817,51 @@ pub fn run_smoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn port_replacement_suggestions_skip_excluded_and_in_use_ports() {
+        let ranges = [TcpPortRange {
+            start: 10808,
+            end: 10809,
+        }];
+        let suggestions = port_replacement_options(&ranges, 8080);
+        assert!(!suggestions.contains(&"10808".to_string()));
+        assert!(!suggestions.contains(&"10809".to_string()));
+        assert!(!suggestions.contains(&"8080".to_string()));
+        assert!(suggestions.contains(&"8081".to_string()));
+    }
+
+    #[test]
+    fn port_replacement_rejects_exclusions_and_listener_collisions() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::new(service, Flags::default());
+        drop(
+            app.update(Message::ExcludedTcpPortsChecked(Ok(vec![TcpPortRange {
+                start: 10808,
+                end: 10808,
+            }]))),
+        );
+        drop(crate::screens::settings(&app));
+        app.socks_port_replacement = "10808".into();
+        drop(app.update(Message::ApplyPortReplacement(LocalPortKind::Socks)));
+        assert_eq!(app.settings.socks_port, 10808);
+        assert!(app
+            .port_exclusion_status
+            .as_deref()
+            .is_some_and(|status| status.contains("also excluded")));
+
+        app.socks_port_replacement = app.settings.http_port.to_string();
+        drop(app.update(Message::ApplyPortReplacement(LocalPortKind::Socks)));
+        assert_eq!(app.settings.socks_port, 10808);
+        assert!(app
+            .port_exclusion_status
+            .as_deref()
+            .is_some_and(|status| status.contains("other local listener")));
+
+        app.socks_port_replacement = "8080".into();
+        drop(app.update(Message::ApplyPortReplacement(LocalPortKind::Socks)));
+        assert_eq!(app.settings.socks_port, 8080);
+    }
 
     /// `--smoke` flag parsing.
     #[test]

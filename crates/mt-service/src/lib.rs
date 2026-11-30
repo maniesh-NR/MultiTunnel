@@ -109,6 +109,20 @@ pub struct AdapterView {
     pub selected: bool,
 }
 
+/// One inclusive TCP port range reserved by the operating system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TcpPortRange {
+    pub start: u16,
+    pub end: u16,
+}
+
+impl TcpPortRange {
+    /// Whether `port` falls inside this inclusive range.
+    pub fn contains(self, port: u16) -> bool {
+        (self.start..=self.end).contains(&port)
+    }
+}
+
 /// A routing rule as the GUI sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleView {
@@ -429,6 +443,11 @@ pub trait MtService: Send + Sync {
 
     async fn settings(&self) -> SettingsView;
     async fn set_settings(&self, settings: SettingsView) -> Result<(), String>;
+
+    /// Read TCP port ranges excluded by the local OS. Unsupported platforms
+    /// and command failures are reported so the UI can distinguish them from
+    /// a successful scan with no excluded ports.
+    async fn excluded_tcp_port_ranges(&self) -> Result<Vec<TcpPortRange>, String>;
 
     /// Enumerate the machine's network adapters with their current
     /// bonding selection (never errors — enumeration fails open to an

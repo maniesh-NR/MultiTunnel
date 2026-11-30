@@ -648,6 +648,10 @@ impl MtService for MockService {
         Ok(())
     }
 
+    async fn excluded_tcp_port_ranges(&self) -> Result<Vec<mt_service::TcpPortRange>, String> {
+        Ok(Vec::new())
+    }
+
     async fn adapters(&self) -> Vec<mt_service::AdapterView> {
         let inner = self.inner.lock().await;
         inner
