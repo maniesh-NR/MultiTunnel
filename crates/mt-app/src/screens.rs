@@ -249,11 +249,15 @@ fn scaffold_fixed<'a>(app: &'a App, title: &'a str, body: Element<'a>) -> Elemen
     .spacing(16)
     .width(Length::Fill)
     .height(Length::Fill);
-    container(inner)
+    let content = container(inner)
         .padding(24)
         .width(Length::Fill)
         .height(Length::Fill)
-        .max_width(980)
+        .max_width(980);
+    container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(iced::Alignment::Center)
         .into()
 }
 
@@ -267,11 +271,14 @@ fn scaffold<'a>(app: &'a App, title: &'a str, body: Element<'a>) -> Element<'a> 
     ]
     .spacing(16)
     .width(Length::Fill);
+    let content = container(inner)
+        .padding(24)
+        .width(Length::Fill)
+        .max_width(980);
     scrollable(
-        container(inner)
-            .padding(24)
+        container(content)
             .width(Length::Fill)
-            .max_width(980),
+            .align_x(iced::Alignment::Center),
     )
     .width(Length::Fill)
     .height(Length::Fill)
@@ -1266,12 +1273,9 @@ fn profile_card<'a>(app: &'a App, p: &'a ProfileView) -> Element<'a> {
             s.tertiary_container,
             s.on_tertiary_container,
         ),
-        Some(LatencyState::Done(Err(e))) => chip(
-            format!("test failed: {e}"),
-            app,
-            s.error_container,
-            s.on_error_container,
-        ),
+        Some(LatencyState::Done(Err(_))) => {
+            chip("test failed", app, s.error_container, s.on_error_container)
+        }
         None => chip(
             "untested",
             app,
@@ -1342,25 +1346,25 @@ fn profile_card<'a>(app: &'a App, p: &'a ProfileView) -> Element<'a> {
     .spacing(8)
     .align_y(iced::Alignment::Center);
 
+    let mut details = column![row1].spacing(6);
     if !p.remark.is_empty() {
-        return container(
-            column![
-                row1,
-                text(p.remark.clone())
-                    .size(ts.body_s.size)
-                    .color(s.on_surface_variant)
-                    .width(Length::Fill),
-                endpoint,
-                actions,
-            ]
-            .spacing(6),
-        )
-        .padding(14)
-        .style(t3::card(s, s.surface_container_low))
-        .width(Length::Fill)
-        .into();
+        details = details.push(
+            text(p.remark.clone())
+                .size(ts.body_s.size)
+                .color(s.on_surface_variant)
+                .width(Length::Fill),
+        );
     }
-    container(column![row1, endpoint, actions].spacing(6))
+    details = details.push(endpoint);
+    if let Some(LatencyState::Done(Err(error))) = app.latency.get(&p.id) {
+        details = details.push(
+            text(format!("Latency test failed: {error}"))
+                .size(ts.body_s.size)
+                .color(s.error)
+                .width(Length::Fill),
+        );
+    }
+    container(details.push(actions))
         .padding(14)
         .style(t3::card(s, s.surface_container_low))
         .width(Length::Fill)
