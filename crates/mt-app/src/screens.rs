@@ -2293,7 +2293,7 @@ pub fn settings(app: &App) -> Element<'_> {
         .spacing(10)
         .align_y(iced::Alignment::Center),
         text(app.port_exclusion_status.as_deref().unwrap_or(
-            "Checks the local Windows SOCKS and HTTP listener ports against TCP ranges reserved by Windows.",
+            "Checks the local Windows SOCKS and HTTP listener ports against TCP ranges reserved by Windows. Applying a replacement re-checks exclusions, the other listener, and whether something already listens on the port before saving.",
         ))
         .size(ts.body_s.size)
         .color(s.on_surface_variant),

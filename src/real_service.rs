@@ -2011,14 +2011,39 @@ impl MtService for RealService {
                     format!("netsh TCP port-exclusion check failed: {detail}")
                 });
             }
-            Ok(crate::port_exclusions::parse_excluded_tcp_port_ranges(
+            match crate::port_exclusions::parse_excluded_tcp_port_ranges(
                 &String::from_utf8_lossy(&output.stdout),
-            ))
+            ) {
+                crate::port_exclusions::ExclusionParse::Ranges(ranges) => Ok(ranges),
+                crate::port_exclusions::ExclusionParse::Unrecognized => Err(
+                    "netsh output was not recognized as a TCP port-exclusion table — exclusion state is UNKNOWN"
+                        .to_string(),
+                ),
+            }
         }
         #[cfg(not(windows))]
         {
             Err("TCP port-exclusion checks are available on Windows only".to_string())
         }
+    }
+
+    async fn listener_port_occupied(&self, port: u16) -> bool {
+        // Best-effort CONNECT probe against the loopback: a completed TCP
+        // connect proves SOMETHING accepts connections on that port, while
+        // any failure (refused, filtered, timeout) just means "probably
+        // free". It never binds, so it cannot disturb an existing listener
+        // (MultiTunnel's own included). The real listener bind in the data
+        // path stays the final authority — a port that probes free can be
+        // bound by another process a moment later.
+        if port == 0 {
+            return false;
+        }
+        let probe = tokio::time::timeout(
+            Duration::from_millis(500),
+            tokio::net::TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await;
+        matches!(probe, Ok(Ok(_)))
     }
 
     async fn set_settings(&self, settings: SettingsView) -> Result<(), String> {
