@@ -300,7 +300,7 @@ Design notes at stage open.
 > incident fully remediated (see LEDGER 14:50–15:12Z). Full verdicts:
 > harness/memory/consensus/S1-consensus.md.
 
-## S25 — Windows local TCP port-exclusion detection + listener-port validation `[~]`
+## S25 — Windows local TCP port-exclusion detection + listener-port validation `[x]`
 
 User report 2026-11-30: "v0.17 does not start" — diagnostics showed the
 SOCKS listener's bind to 127.0.0.1:10808 failing with WSAEACCES (os error
@@ -312,11 +312,25 @@ detection; the follow-up hardens parsing, validation, and state handling.
 - **Detection**: Settings card runs `netsh int ipv4 show excludedportrange
   protocol=tcp` (5 s budget) and parses the range table structurally
   (locale-independent): headers/explanatory text and `*` markers are never
-  ranges; rows are sorted, de-duplicated, and overlaps kept.
+  ranges; rows are only accepted BELOW the dashed separator (the review fix
+  — a bare numeric pair like `5357 5357` is not a range without the table
+  anchor, and a stray pair above the separator never vouches for a rowless
+  dump); rows are sorted, de-duplicated, and overlaps kept.
 - **Honest failure**: an empty dump, a localized/unknown format, corrupt or
   reversed-only rows, a non-zero netsh exit, or a timeout are ALL surfaced
   as "exclusion information unavailable" — never silently as a successful
-  scan with no excluded ports.
+  scan with no excluded ports. The whole netsh pipeline (attempt → verdict)
+  is testable off-Windows: `NetshScan::Failed/Ran` +
+  `exclusion_ranges_from_netsh` inject the attempt, so timeout, spawn
+  failure, non-zero exit (with/without stderr detail), empty output,
+  unrecognized, malformed, pinned (`*`) multi-range and formatting variants
+  are unit-tested on every platform.
+- **Concurrency**: ONE Apply runs at a time, end to end (re-scan →
+  validation → occupied-probe → persist → save confirmation). While one is
+  resolving, a second Apply (double-click, other listener, edited value)
+  and a fresh Check are dropped, and the Apply/Check buttons disable with
+  live labels; every terminal path releases the guard, so a failed apply
+  never wedges the card.
 - **Scope**: only the TWO local listener ports (SOCKS/HTTP) are checked;
   the remote merge-daemon port is a server-side port and is never treated
   as a local listener (regression-tested).
@@ -331,7 +345,13 @@ detection; the follow-up hardens parsing, validation, and state handling.
   persistence succeeds; a failed save is reported and the previous port
   remains in force.
 - Acceptance: parser tests (valid/empty/malformed/unexpected/duplicate/
-  overlap/boundary/whitespace/real-netsh on Windows), validation tests
-  (excluded/collision/occupied/rescan-failure/persistence-failure), merge-
-  port regression test; fmt + clippy `-D warnings` + `cargo check
-  --workspace` green; windows CI runs the real-netsh integration test.
+  overlap/boundary/whitespace/separator-anchor/real-netsh on Windows),
+  validation tests (excluded/collision/occupied/rescan-failure/
+  persistence-failure), apply-concurrency tests, mocked-pipeline tests
+  (pinned/multi-range/timeout/non-zero-exit/empty/unrecognized/malformed),
+  merge-port regression test — all green; fmt + clippy host and
+  windows-gnu `-D warnings` clean; workspace 531/0; all four required CI
+  checks green on the merged head; the windows CI leg runs the real-netsh
+  integration test (passed).
+- Delivery: PR #13 (merged b5bf3b0), which contains and supersedes PR #12
+  (closed as superseded — no duplicate changes merged).
