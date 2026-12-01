@@ -690,3 +690,15 @@ was not. Root causes, reproduced with socket-boundary instrumentation
    frames are actively retransmitted until acked or the
    `CLOSE_FLUSH_TIMEOUT` budget expires. CLOSE still never overtakes the
    retransmission it precedes.
+4. **The CLOSE was fire-and-forget (the wedged-read liveness hole).**
+   The final `let _ = schedule_bytes(close)` dropped the CLOSE when
+   every carrier was momentarily unusable at flush end (a respawning
+   bond on a slow runner). The peer that already received the full echo
+   has NO reorder gap, so its stall sweeper never fires and its
+   `read_to_end` waits for an EOF that never comes — the windows
+   runner's 90 s outer-deadline wedge (CI run 46680065813; all data
+   assertions passed there, the session just never ended). Fix: the
+   CLOSE send retries across a bounded window (~3 s in 250 ms steps,
+   abandoned on shutdown) — respawn verification is bounded by
+   PONG_TIMEOUT and the sweep, so a transient blackout resolves within
+   it. A truly dead bond still ends by the receiver's stall timeout.

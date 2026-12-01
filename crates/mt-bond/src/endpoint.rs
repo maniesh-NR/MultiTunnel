@@ -1432,7 +1432,25 @@ impl Endpoint {
         }
         let close = Frame::session(Kind::Close, self.bond_id, session.id, 0, vec![reason as u8])
             .encode_to_vec();
-        let _ = self.schedule_bytes(close).await;
+        // S26: the CLOSE is the peer's ONLY EOF signal on this session —
+        // a fire-and-forget send here used to hang the peer's read
+        // FOREVER when every carrier was momentarily unusable at flush
+        // end (a respawning bond on a slow runner): with the data fully
+        // delivered the peer's reorder has no gap, so its stall sweeper
+        // never fires and `read_to_end` waits for an EOF that never
+        // comes (the 90 s outer-deadline wedge the windows runner hit).
+        // The retries ride the same 3 s-sized budget class as the flush
+        // itself — respawn verification is bounded by PONG_TIMEOUT and
+        // the sweep, so a brief blackout resolves within them.
+        for _ in 0..12 {
+            if self.schedule_bytes(close.clone()).await.is_ok() {
+                return;
+            }
+            if self.is_shutting_down() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
     }
 
     /// Pick a live VERIFIED carrier under the endpoint's scheduling
