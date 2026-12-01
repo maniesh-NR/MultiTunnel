@@ -585,3 +585,56 @@ lot of blank space in their individual blocks."
    write_vectored; quarantine last-resort fallback (a probe can no
    longer blackhole the only link); production prober uses the
    user-configured probe target.
+
+## D31 — S26: the carrier-lifecycle race (generation-tagged carriers, honest picks, parked-frame recovery)
+
+The PROJECT_MEMORY top backlog since S19, reproduced 8+ times on GitHub
+runners as `carrier_death_mid_stream` / `echo_roundtrip_1mib` failing with
+"bond send failed: no live bond carrier" while another carrier was healthy.
+Root causes found by reproducing all of them deterministically pre-fix:
+
+1. **False keepalive deaths (R1).** The sweeper's keepalive ping loop gated
+   on `alive()` but sent via `send_bytes`, which demands `usable()` (alive
+   AND verified). A respawned carrier is alive-but-unverified until its
+   verify-pong returns; a sweep tick landing in that window
+   death-reported the HEALTHY carrier, killing the fresh slot and
+   forcing another dial cycle. Fix: the keepalive loop pings only
+   USABLE carriers (an unverified carrier's verify ping is already the
+   probe; PONG_TIMEOUT guards the rest).
+2. **Torn picks (R2).** `pick_carrier` snapshot the usable set, picked a
+   carrier, re-read the table, and returned None when the pick died in
+   between — surfacing "no live bond carrier" to session writes while
+   other carriers were healthy. Fix: a torn pick RE-SNAPSHOTS (bounded
+   4×); None only when a fresh snapshot is genuinely empty.
+3. **Stale death reports (R4, the storm).** A respawn REPLACES a slot's
+   carrier; death reports from the replaced carrier's tasks carried
+   only the slot index, so a report processed after the replacement
+   flipped the FRESH occupant's alive flag — killing healthy
+   replacements, each kill spawning another respawn and more stale
+   reports (the runner character: slow I/O stretches report processing
+   across replacement boundaries; a fast host never sees it). Fix:
+   every carrier carries a monotonic GENERATION; reports and
+   unacked-frame tags carry it; `carrier_died` ignores reports whose
+   generation does not match the current occupant.
+4. **Unrecoverable parked frames (R3).** A death with no usable carrier
+   parked the session's unacked frames — and NOTHING replayed them once
+   carriers returned; they could only end in the 10 s stall-close
+   (both carriers dying mid-stream lost the whole in-flight window,
+   0/524288 bytes, despite full recovery). Fix: the sweeper's per-tick
+   stranded-frame pass replays every unacked frame whose tagged carrier
+   (by generation) no longer occupies its slot usable; with no carrier
+   it parks under a sentinel tag and retries each tick — a parked frame
+   rides the first carrier that verifies after a respawn. The death
+   handler delegates to the same generalized replay.
+
+In-flight identity is now precise: a frame is in flight ONLY while its
+tagged carrier object still occupies the slot AND is usable — slot
+index alone could never say that across a replacement (a frame queued
+into the dying carrier gen G is stranded the moment gen G+1 attaches,
+even if the bytes were mid-write in G's writer).
+
+Regression tests: pick-never-None concurrent-flip stress (R2 — fails
+against the old pick), slow-pong daemon (R1 — pre-fix the slot never
+re-verifies and dials explode), simultaneous both-carrier death with
+in-flight data (R3+R4 — pre-fix 0/524288, post-fix full byte-for-byte
+recovery).

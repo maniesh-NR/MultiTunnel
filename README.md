@@ -164,8 +164,12 @@ stream granularity:
   policy (balanced = least RELATIVE load, priority = user adapter
   order, both saturation-aware since v0.8 — see below), reorders per
   session, and replays unacked frames on a carrier that dies — a Wi-Fi
-  drop mid-download costs zero bytes. Cumulative ACKs bound the replay
-  window; TCP-native backpressure provides flow control. The 1 s
+  drop mid-download costs zero bytes, and a simultaneous death of every
+  carrier parks the in-flight frames until a respawn takes them over
+  (every carrier carries a generation: a death report from a replaced
+  carrier can never kill its healthy replacement, and parked frames ride
+  the first carrier that comes back). Cumulative ACKs bound
+  the replay window; TCP-native backpressure provides flow control. The 1 s
   PING/PONG keepalives piggyback each carrier's measured delivery rate
   (v0.8), so both ends share one honest picture of every path's
   capacity; the reorder buffer is capped at 16 MiB per session with a

@@ -363,3 +363,83 @@ detection; the follow-up hardens parsing, validation, and state handling.
   single-spaced prose never has); headerless/malformed output is an
   UNKNOWN exclusion state, localized output keeps parsing, and the
   real-netsh integration test stayed green on the windows runner.
+
+> RELEASE TRACKING: S25 (b5bf3b0) and its header-validation follow-up
+> (183cd55) are merged AFTER the v0.18.0 tag — neither is in a tagged
+> release yet. Both ride the NEXT appropriate tagged release together
+> with S26 below; no premature version bump.
+
+## S26 — mt-bond carrier-lifecycle race: the documented "no live bond carrier" flake `[~]`
+
+The PROJECT_MEMORY top backlog (recorded at S19, recurred at S11/S16/
+S17/S18/S19/S21/S25×2): `carrier_death_mid_stream`'s second-half write
+(and `echo_roundtrip_1mib`'s write) failed with "bond send failed: no
+live bond carrier" on GitHub runners while another carrier was healthy
+— never reproduced locally. Root causes (all reproduced
+deterministically pre-fix this stage, all in `crates/mt-bond`):
+
+- **R1 — sweeper false death (the thrash generator):** the keepalive
+  ping loop gated on `alive()` but sent via `send_bytes`, which demands
+  `usable()` (alive AND verified). A respawned client carrier is
+  alive-but-unverified until its verify-pong returns, so any 1 s sweep
+  tick landing in that window death-reported the HEALTHY carrier
+  ("ping send failed"), killing freshly respawned slots and forcing
+  re-dial cycles (reproduced: a daemon answering pongs 1.5 s late —
+  slower than one tick — kept the slot from EVER re-verifying).
+- **R2 — torn pick (the observed error):** `pick_carrier` snapshotted
+  the usable set, picked a carrier, then RE-READ the table and returned
+  None if the pick died in between — while OTHER carriers were healthy.
+  Callers surfaced that as "no live bond carrier", failing session
+  writes (client) and breaking the daemon's echo pump (server).
+  Reproduced: a flag-flipping stress harness against the old pick.
+- **R4 — stale death reports (the storm):** a respawn REPLACES a slot's
+  carrier, but death reports from the replaced carrier's tasks carried
+  only the slot index — arriving after the replacement they flipped
+  the FRESH occupant's alive flag, killing healthy replacement carriers
+  and cascading into a respawn storm (the instrumentation trail that
+  explained the runner-only character: slow I/O stretches report
+  processing across replacement boundaries).
+- **R3 — parked replay frames (the loss amplifier):** when a death
+  found no usable carrier, the death handler PARKED the unacked frames
+  — and nothing ever replayed them once carriers returned: they could
+  only end in the 10 s stall-close. Reproduced: both carriers dying
+  mid-stream lost the whole in-flight window (0/524288 bytes) despite
+  full carrier recovery — the D17 recovery story ("a Wi-Fi blip must
+  not kill the tunnel") lost exactly these bytes.
+
+Fixes (S26, `crates/mt-bond/src/endpoint.rs` only):
+
+- Carriers carry a GENERATION (monotonic, endpoint-scoped). Death
+  reports and unacked-frame tags carry it; `carrier_died` ignores
+  reports whose generation does not match the current occupant (a
+  replaced carrier's tasks can never kill its replacement), and a
+  frame is only "in flight" while its tagged carrier object still
+  occupies the slot AND is usable.
+- The keepalive ping loop pings only USABLE carriers (an unverified
+  carrier's own verify ping — the S11 probe — is already in flight;
+  the pong timeout guards the rest).
+- `pick_carrier` RE-SNAPSHOTS on a torn pick (bounded budget): None is
+  returned only when a fresh snapshot is genuinely empty.
+- The sweeper runs a stranded-frame recovery pass every tick: unacked
+  frames whose tagged carrier is gone (replaced or dead) are re-tagged
+  onto a usable carrier; with none, they are PARKED under a sentinel
+  tag and retried each tick — a parked frame rides the first carrier
+  that verifies after a respawn. The death handler delegates to the
+  same generalized replay.
+
+Tests: pick-never-None concurrent-flip stress unit test (reproduces R2
+against the old pick — 100k picks under a flag-flipping thread);
+`slow_verify_pong_is_not_a_carrier_death` (R1: a frame-speaking daemon
+that pongs 1.5 s late; the slot must recover with exactly one respawn
+dial — pre-fix it never re-verifies and dials explode);
+`simultaneous_carrier_death_recovers_in_flight_data` (R3+R4: both
+carriers die mid-stream with unacked frames in flight; after the
+respawns verify, the FULL payload echoes back byte-for-byte — pre-fix
+0/524288). All 6 pre-existing integration tests unchanged and green.
+
+Acceptance: fmt clean; host + windows-gnu clippy -D warnings clean;
+workspace 558/0 (555 + 3 new); vendored iced 6/0; zigbuild PE32+ ×4 +
+linux ELF; `gui --smoke` exit 0; mt-bond integration green 8
+consecutive runs incl. --test-threads=8 on the 2-core host; all four
+required CI checks green on the PR head. Status flips to [x] at stage
+close (backup ritual, post-merge).
