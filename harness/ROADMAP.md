@@ -456,10 +456,12 @@ Fixes (S26, `crates/mt-bond/src/endpoint.rs` only):
 - An empty reorder stream sends NO cumulative ACK (`expected() == 0`
   returns before the coalescer): silence is the only honest cumulative
   ACK for "nothing received in order yet".
-- The close-flush's final CLOSE send is no longer fire-and-forget: it
-  retries across a bounded window (~3 s in 250 ms steps) — a CLOSE
-  dropped at a blackout instant used to hang a fully-caught-up peer's
-  read forever (no reorder gap for the stall sweeper to catch).
+- The close-flush's final CLOSE send is no longer fire-and-forget: the
+  CLOSE is re-sent whenever the carrier it was queued on stops being
+  usable (watched for the flush budget; the receiver's close is
+  idempotent) — a CLOSE lost at a blackout or carrier-death instant
+  used to hang a fully-caught-up peer's read forever (no reorder gap
+  for the stall sweeper to catch).
 
 Tests: pick-never-None concurrent-flip stress unit test (reproduces R2
 against the old pick — 100k picks under a flag-flipping thread);
@@ -494,4 +496,8 @@ against the buggy code (spurious `(session 1, seq 0)` ack recorded).
 CI on 449dd68: lint + cross-check + test (ubuntu) GREEN — the Linux
 data-loss leg is fixed; test (windows) hit the outer 90 s deadline
 with every data assertion passing (the fire-and-forget CLOSE liveness
-hole above) — the CLOSE retry + a fresh CI run are the response.
+hole above) — the CLOSE hardening + a fresh run turned windows GREEN.
+CI on the first CLOSE-retry attempt (run 46682340080): windows GREEN;
+ubuntu wedged `carrier_death_mid_stream` the same way (the retry did
+not cover a CLOSE queued onto a carrier that died before flushing —
+the death-aware resend above closes that hole).

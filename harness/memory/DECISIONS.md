@@ -697,8 +697,12 @@ was not. Root causes, reproduced with socket-boundary instrumentation
    has NO reorder gap, so its stall sweeper never fires and its
    `read_to_end` waits for an EOF that never comes — the windows
    runner's 90 s outer-deadline wedge (CI run 46680065813; all data
-   assertions passed there, the session just never ended). Fix: the
-   CLOSE send retries across a bounded window (~3 s in 250 ms steps,
-   abandoned on shutdown) — respawn verification is bounded by
-   PONG_TIMEOUT and the sweep, so a transient blackout resolves within
-   it. A truly dead bond still ends by the receiver's stall timeout.
+   assertions passed there, the session just never ended), and again on
+   ubuntu for `carrier_death_mid_stream` (run 46682340080 — same
+   signature, a different test). Fix: the CLOSE is delivered with the
+   in-flight rule inside the flush task — it is re-sent whenever the
+   carrier it was queued on no longer occupies its slot usable (the
+   receiver's close is idempotent, duplicates are harmless), watched for
+   the same `CLOSE_FLUSH_TIMEOUT` budget; respawn verification
+   (PONG_TIMEOUT + the sweep) resolves inside it. A truly dead bond
+   still ends by the receiver's stall timeout (gapped streams).

@@ -1432,24 +1432,45 @@ impl Endpoint {
         }
         let close = Frame::session(Kind::Close, self.bond_id, session.id, 0, vec![reason as u8])
             .encode_to_vec();
-        // S26: the CLOSE is the peer's ONLY EOF signal on this session —
-        // a fire-and-forget send here used to hang the peer's read
-        // FOREVER when every carrier was momentarily unusable at flush
-        // end (a respawning bond on a slow runner): with the data fully
-        // delivered the peer's reorder has no gap, so its stall sweeper
-        // never fires and `read_to_end` waits for an EOF that never
-        // comes (the 90 s outer-deadline wedge the windows runner hit).
-        // The retries ride the same 3 s-sized budget class as the flush
-        // itself — respawn verification is bounded by PONG_TIMEOUT and
-        // the sweep, so a brief blackout resolves within them.
-        for _ in 0..12 {
-            if self.schedule_bytes(close.clone()).await.is_ok() {
-                return;
-            }
+        // S26: the CLOSE is the peer's ONLY EOF signal on this session,
+        // and this session is no longer in `self.sessions` — no sweeper
+        // replay, no `carrier_died` pass can re-send it. A CLOSE that was
+        // never queued (no usable carrier at this instant) or was queued
+        // onto a carrier that died BEFORE its writer flushed the frame
+        // used to hang a fully-caught-up peer FOREVER: its reorder has no
+        // gap, so the stall sweeper never fires and its read waits for an
+        // EOF that never comes (the 90 s outer-deadline wedges the CI
+        // runners hit). The in-flight rule applies: the CLOSE is delivered
+        // when it sits on a carrier that still occupies its slot usable;
+        // the moment that stops being true it is re-sent (the receiver's
+        // close is idempotent — duplicates are harmless). Bounded by
+        // `CLOSE_FLUSH_TIMEOUT` again — respawn verification (PONG_TIMEOUT
+        // + the sweep) resolves inside it; a truly dead bond still ends
+        // by the peer's stall timeout.
+        let deadline = Instant::now() + CLOSE_FLUSH_TIMEOUT;
+        let mut in_flight: Option<(usize, u64)> = None;
+        while Instant::now() < deadline {
             if self.is_shutting_down() {
                 return;
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            let stranded = !in_flight.is_some_and(|(idx, gen)| {
+                self.carrier_of(idx)
+                    .is_some_and(|c| c.generation == gen && c.usable())
+            });
+            if !stranded {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                continue;
+            }
+            match self.pick_carrier() {
+                Some((idx, c)) => {
+                    in_flight = Some((idx, c.generation));
+                    if self.send_bytes(idx, close.clone()).await.is_err() {
+                        // The pick went stale mid-send — still tagged, the
+                        // next pass re-sends onto a live carrier.
+                    }
+                }
+                None => tokio::time::sleep(Duration::from_millis(250)).await,
+            }
         }
     }
 
