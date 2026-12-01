@@ -763,6 +763,7 @@ impl Endpoint {
         .encode_to_vec();
         let (rh, wh) = tokio::io::split(stream);
         let this = Arc::clone(self);
+        let writer_carrier = Arc::clone(&carrier);
         tokio::spawn(async move {
             // HELLO must precede everything else on this carrier.
             let mut wh = wh;
@@ -771,7 +772,8 @@ impl Endpoint {
                 let _ = this.death_tx.send((idx, generation, "hello write failed"));
                 return;
             }
-            this.writer_task(idx, generation, wh, rx).await;
+            this.writer_task(idx, generation, writer_carrier, wh, rx)
+                .await;
         });
         let this = Arc::clone(self);
         tokio::spawn(async move { this.reader_task(idx, generation, rh).await });
@@ -871,6 +873,7 @@ impl Endpoint {
         self: Arc<Self>,
         idx: usize,
         generation: u64,
+        carrier: Arc<Carrier>,
         mut w: tokio::io::WriteHalf<ProxyStream>,
         mut rx: mpsc::Receiver<Vec<u8>>,
     ) {
@@ -900,12 +903,18 @@ impl Endpoint {
             let flushed = write_all_vectored(&mut w, batch).await;
             // S11: the bytes left the writer queue either way (a failed
             // write kills the carrier — a fresh Carrier with a zeroed
-            // counter replaces it on respawn).
-            if let Some(c) = self.carrier_of(idx) {
-                c.queued.fetch_sub(total as u64, Ordering::Relaxed);
-                if flushed.is_ok() {
-                    c.bytes_up.fetch_add(total as u64, Ordering::Relaxed);
-                }
+            // counter replaces it on respawn). S26: account on the EXACT
+            // carrier object whose writer owns this queue — by the time
+            // this batch completes, `carrier_of(idx)` can already be the
+            // slot's REPLACEMENT (death → respawn → attach all fit inside
+            // one slow socket write), and a fetch_sub against the fresh
+            // occupant's zeroed counter underflows it while a successful
+            // write credits the old bytes to the new carrier — both
+            // corrupting the scheduler's backlog scoring exactly when a
+            // bond recovers.
+            carrier.queued.fetch_sub(total as u64, Ordering::Relaxed);
+            if flushed.is_ok() {
+                carrier.bytes_up.fetch_add(total as u64, Ordering::Relaxed);
             }
             if let Err(e) = flushed {
                 tracing::debug!(carrier = idx, error = %e, "bond carrier write failed");
@@ -2377,5 +2386,125 @@ mod scheduling_tests {
             c1.alive.store(false, Ordering::Relaxed);
         }
         assert!(ep.pick_carrier().is_none(), "all dead must be None");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// S26 stale-writer accounting
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod writer_accounting_tests {
+    use super::*;
+
+    /// A writer task's post-batch accounting used `carrier_of(idx)` — a
+    /// SLOT lookup — after each completed write. A batch that completes
+    /// after the slot was replaced (carrier death → respawn → attach all
+    /// fit inside one slow socket write) subtracted the OLD queue's bytes
+    /// from the REPLACEMENT's zeroed counter (unsigned underflow of the
+    /// scheduler's backlog input) and credited the old bytes to the new
+    /// carrier's `bytes_up`.
+    ///
+    /// Deterministic sequence — no timing sleeps as synchronization: the
+    /// old writer's batch is queued and only then the slot is replaced
+    /// (the production race with the interleaving compressed), then the
+    /// old writer finishes and must account to ITS OWN carrier object.
+    /// The completion sync point is the old carrier's own counter
+    /// draining to zero; the deadline-bounded poll keeps a regression
+    /// loud instead of hung.
+    #[tokio::test]
+    async fn stale_writer_accounts_to_its_own_carrier_not_the_replacement() {
+        let ep = Endpoint::server(7);
+
+        // A real loopback socket pair for the OLD writer: its writes must
+        // succeed so the batch flows through the full accounting path.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let old_client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let _old_peer = listener.accept().await.unwrap().0;
+        let old_stream: ProxyStream = Box::new(old_client);
+        let (_old_r, old_w) = tokio::io::split(old_stream);
+
+        // Carrier 1 occupies slot 0; its writer task is spawned exactly
+        // as attach_carrier spawns it.
+        let (tx1, rx1) = mpsc::channel::<Vec<u8>>(WRITER_QUEUE);
+        let old_carrier = Carrier::new(1, 0, "old".into(), tx1.clone());
+        ep.carriers
+            .write()
+            .expect("carrier lock")
+            .push(Arc::clone(&old_carrier));
+        tokio::spawn(Arc::clone(&ep).writer_task(0, 1, Arc::clone(&old_carrier), old_w, rx1));
+
+        // The replacement occupies the same slot BEFORE the old writer
+        // finishes its batch — exactly the respawn-replaces-slot race.
+        let (tx2, rx2) = mpsc::channel::<Vec<u8>>(WRITER_QUEUE);
+        let new_carrier = Carrier::new(2, 0, "new".into(), tx2.clone());
+        ep.carriers.write().expect("carrier lock")[0] = Arc::clone(&new_carrier);
+        assert!(ep.carrier_of(0).is_some_and(|c| c.generation == 2));
+
+        // Queue a batch on the OLD carrier (send_bytes's accounting: the
+        // bytes sit in the old writer's channel) and hand it over.
+        let payload = vec![0xA5u8; 4096];
+        old_carrier
+            .queued
+            .fetch_add(payload.len() as u64, Ordering::Relaxed);
+        tx1.send(payload.clone()).await.expect("old writer alive");
+
+        // Sync on the OLD carrier's own counter draining: the corrected
+        // accounting lands here; against the buggy code the fetch_sub
+        // hit the replacement and this deadline fires.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while old_carrier.queued.load(Ordering::Relaxed) != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the stale writer never accounted to its own carrier — \
+                 its batch was charged to the replacement"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // The replacement's counters were never touched: no underflow of
+        // `queued`, no stolen `bytes_up`.
+        assert_eq!(
+            new_carrier.queued.load(Ordering::Relaxed),
+            0,
+            "the stale writer corrupted the replacement's backlog counter"
+        );
+        assert_eq!(
+            new_carrier.bytes_up.load(Ordering::Relaxed),
+            0,
+            "the stale writer credited its bytes to the replacement"
+        );
+        // Normal accounting for the old writer: its own delivery stats.
+        assert_eq!(
+            old_carrier.bytes_up.load(Ordering::Relaxed),
+            payload.len() as u64,
+            "the old writer must still credit its own carrier"
+        );
+
+        // And the replacement's own writer still accounts normally.
+        let new_client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let _new_peer = listener.accept().await.unwrap().0;
+        let new_stream: ProxyStream = Box::new(new_client);
+        let (_new_r, new_w) = tokio::io::split(new_stream);
+        tokio::spawn(Arc::clone(&ep).writer_task(0, 2, Arc::clone(&new_carrier), new_w, rx2));
+        let payload2 = vec![0x5Au8; 2048];
+        new_carrier
+            .queued
+            .fetch_add(payload2.len() as u64, Ordering::Relaxed);
+        tx2.send(payload2).await.expect("new writer alive");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while new_carrier.queued.load(Ordering::Relaxed) != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the replacement writer's own accounting never ran"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            new_carrier.bytes_up.load(Ordering::Relaxed),
+            2048,
+            "the replacement writer must credit its own carrier"
+        );
     }
 }
