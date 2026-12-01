@@ -96,6 +96,29 @@ pub const ACK_COALESCE_FRAMES: usize = 8;
 pub const ACK_COALESCE_WINDOW: Duration = Duration::from_millis(20);
 /// S21 P1: max frames the carrier writer batches into ONE vectored write.
 pub const WRITE_BATCH_MAX: usize = 16;
+/// S26: how many times [`Endpoint::pick_carrier`] re-snapshots when the
+/// carrier it picked dies between the usable-set snapshot and the
+/// handoff (a torn pick). After the budget, `None` is returned — a
+/// death storm that beats the budget is indistinguishable from
+/// "all carriers dead" and the callers' own retry loops + the
+/// stranded-frame replay (sweeper step 0) resolve it.
+const PICK_REPICK_BUDGET: usize = 4;
+/// S26: `unacked` tag of a PARKED frame — one whose carrier died before
+/// a live carrier could take it over. Never a real carrier table index,
+/// so every sweep reads it as stranded and replays it onto the first
+/// usable carrier (see [`Endpoint::replay_stranded`]).
+const PARKED_CARRIER: usize = usize::MAX;
+/// S26: generation paired with [`PARKED_CARRIER`] (never matches a live
+/// carrier's generation).
+const PARKED_GENERATION: u64 = u64::MAX;
+
+/// S26: a carrier-death report — the dying carrier's slot index plus
+/// GENERATION (a respawn REPLACES the slot, so the index alone cannot say
+/// which carrier died) and the reason.
+type DeathReport = (usize, u64, &'static str);
+/// S26: one unacked frame — the carrying carrier's slot index plus
+/// GENERATION, and the encoded bytes (see [`Session::unacked`]).
+type UnackedFrame = (usize, u64, Vec<u8>);
 
 /// Inbound message delivered to a session consumer (app side or daemon pump).
 #[derive(Debug)]
@@ -141,6 +164,14 @@ fn now_millis() -> u64 {
 /// Shared stats + writer handle of one carrier connection.
 struct Carrier {
     idx: usize,
+    /// S26: identity of THIS carrier object within its slot. Death
+    /// reports and unacked-frame tags carry it: a respawn REPLACES the
+    /// slot's carrier, and without an identity check a stale report from
+    /// the replaced carrier's tasks (or a frame still tagged to it)
+    /// would act on the fresh occupant — killing healthy replacements
+    /// (the respawn storm behind the documented runner flake) or hiding
+    /// stranded frames as in-flight.
+    generation: u64,
     name: String,
     tx: mpsc::Sender<Vec<u8>>,
     alive: AtomicBool,
@@ -173,9 +204,10 @@ struct Carrier {
 }
 
 impl Carrier {
-    fn new(idx: usize, name: String, tx: mpsc::Sender<Vec<u8>>) -> Arc<Self> {
+    fn new(generation: u64, idx: usize, name: String, tx: mpsc::Sender<Vec<u8>>) -> Arc<Self> {
         Arc::new(Self {
             idx,
+            generation,
             name,
             tx,
             alive: AtomicBool::new(true),
@@ -422,8 +454,13 @@ pub(crate) struct Session {
     pub id: u32,
     /// Outbound direction (my DATA): next seq to assign.
     next_seq: AtomicU64,
-    /// Sent-but-unacked frames: seq → (carrier idx, encoded bytes).
-    unacked: Mutex<BTreeMap<u64, (usize, Vec<u8>)>>,
+    /// Sent-but-unacked frames: seq → (carrier idx, carrier generation,
+    /// encoded bytes). The generation identifies WHICH carrier object
+    /// the frame was queued into (S26): a slot's carrier is REPLACED on
+    /// respawn, so the slot index alone cannot tell an in-flight frame
+    /// (its carrier still occupies the slot) from a stranded one (its
+    /// carrier is gone — replaced or dead).
+    unacked: Mutex<BTreeMap<u64, UnackedFrame>>,
     /// Inbound direction (their DATA): reorder + delivery.
     reorder: Mutex<ReorderBuffer>,
     /// Last in-order delivery (stall detection).
@@ -579,13 +616,19 @@ pub(crate) struct Endpoint {
     shutdown: watch::Sender<bool>,
     /// Carrier-death reports (writer/reader tasks never await
     /// `carrier_died` directly — that would be an opaque-type cycle;
-    /// the sweeper consumes these).
-    death_tx: mpsc::UnboundedSender<(usize, &'static str)>,
-    death_rx: Mutex<Option<mpsc::UnboundedReceiver<(usize, &'static str)>>>,
+    /// the sweeper consumes these). Each report carries the GENERATION
+    /// of the carrier whose task failed (S26): a respawn replaces the
+    /// slot, and a stale report must not act on the fresh occupant.
+    death_tx: mpsc::UnboundedSender<DeathReport>,
+    death_rx: Mutex<Option<mpsc::UnboundedReceiver<DeathReport>>>,
     /// Client only: links carriers are dialed through + merge target.
     links: Vec<Arc<dyn Outbound>>,
     merge_target: Option<mt_net::TargetAddr>,
     next_ping_seq: AtomicU64,
+    /// S26: monotonic carrier identity — every attached carrier (and
+    /// every death report / unacked-frame tag) carries the generation of
+    /// the carrier object it refers to (see [`Carrier::generation`]).
+    next_generation: AtomicU64,
     /// Verify pings in flight: ping seq → carrier idx (S11). A pong
     /// carrying that seq proves THAT carrier's tunnel is bidirectional.
     pending_verify: Mutex<HashMap<u64, usize>>,
@@ -620,6 +663,7 @@ impl Endpoint {
             links,
             merge_target: Some(merge_target),
             next_ping_seq: AtomicU64::new(0),
+            next_generation: AtomicU64::new(1),
             pending_verify: Mutex::new(HashMap::new()),
         })
     }
@@ -650,6 +694,7 @@ impl Endpoint {
             links: Vec::new(),
             merge_target: None,
             next_ping_seq: AtomicU64::new(0),
+            next_generation: AtomicU64::new(1),
             pending_verify: Mutex::new(HashMap::new()),
         })
     }
@@ -678,6 +723,9 @@ impl Endpoint {
         replace_idx: Option<usize>,
     ) -> anyhow::Result<usize> {
         let (tx, rx) = mpsc::channel::<Vec<u8>>(WRITER_QUEUE);
+        // S26: fresh identity for the attached carrier (death reports and
+        // unacked-frame tags refer to it by generation).
+        let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let carrier;
         let idx;
         {
@@ -688,12 +736,12 @@ impl Endpoint {
                         anyhow::bail!("carrier replace index {i} out of range (len {})", cs.len());
                     }
                     idx = i;
-                    carrier = Carrier::new(i, name, tx);
+                    carrier = Carrier::new(generation, i, name, tx);
                     cs[i] = carrier.clone();
                 }
                 None => {
                     idx = cs.len();
-                    carrier = Carrier::new(idx, name, tx);
+                    carrier = Carrier::new(generation, idx, name, tx);
                     cs.push(carrier.clone());
                 }
             }
@@ -713,13 +761,13 @@ impl Endpoint {
             let mut wh = wh;
             if let Err(e) = wh.write_all(&hello).await {
                 tracing::debug!(carrier = idx, error = %e, "bond carrier hello failed");
-                let _ = this.death_tx.send((idx, "hello write failed"));
+                let _ = this.death_tx.send((idx, generation, "hello write failed"));
                 return;
             }
-            this.writer_task(idx, wh, rx).await;
+            this.writer_task(idx, generation, wh, rx).await;
         });
         let this = Arc::clone(self);
-        tokio::spawn(async move { this.reader_task(idx, rh).await });
+        tokio::spawn(async move { this.reader_task(idx, generation, rh).await });
         if self.is_server {
             // The server has no dial-phantom problem: freedom handed it the
             // stream, so the tunnel demonstrably exists. Verified at attach.
@@ -741,7 +789,7 @@ impl Endpoint {
             )
             .encode_to_vec();
             if carrier.tx.send(ping).await.is_err() {
-                let _ = self.death_tx.send((idx, "verify ping failed"));
+                let _ = self.death_tx.send((idx, generation, "verify ping failed"));
             }
         }
         Ok(idx)
@@ -762,7 +810,7 @@ impl Endpoint {
                 let i = cs.len();
                 let (tx, rx) = mpsc::channel::<Vec<u8>>(1);
                 drop(rx); // dead channel: sends fail
-                let placeholder = Carrier::new(i, format!("slot-{i}"), tx);
+                let placeholder = Carrier::new(0, i, format!("slot-{i}"), tx);
                 placeholder.alive.store(false, Ordering::Relaxed);
                 cs.push(placeholder);
             }
@@ -815,6 +863,7 @@ impl Endpoint {
     async fn writer_task(
         self: Arc<Self>,
         idx: usize,
+        generation: u64,
         mut w: tokio::io::WriteHalf<ProxyStream>,
         mut rx: mpsc::Receiver<Vec<u8>>,
     ) {
@@ -853,7 +902,7 @@ impl Endpoint {
             }
             if let Err(e) = flushed {
                 tracing::debug!(carrier = idx, error = %e, "bond carrier write failed");
-                let _ = self.death_tx.send((idx, "write failed"));
+                let _ = self.death_tx.send((idx, generation, "write failed"));
                 break;
             }
         }
@@ -861,7 +910,12 @@ impl Endpoint {
     }
 
     /// Carrier reader: decodes frames and routes them.
-    async fn reader_task(self: Arc<Self>, idx: usize, mut r: tokio::io::ReadHalf<ProxyStream>) {
+    async fn reader_task(
+        self: Arc<Self>,
+        idx: usize,
+        generation: u64,
+        mut r: tokio::io::ReadHalf<ProxyStream>,
+    ) {
         let mut shutdown = self.shutdown.subscribe();
         loop {
             let frame = tokio::select! {
@@ -879,7 +933,7 @@ impl Endpoint {
                         // means the peer (or the tunnel under us) closed our
                         // write direction — never swallow it silently.
                         tracing::debug!(carrier = idx, error = %e, "bond carrier read ended");
-                        let _ = self.death_tx.send((idx, "read failed"));
+                        let _ = self.death_tx.send((idx, generation, "read failed"));
                         break;
                     }
                 },
@@ -1218,15 +1272,24 @@ impl Endpoint {
         let bytes = Frame::encode_session_borrowed(kind, self.bond_id, session.id, seq, payload);
         let mut last_err = None;
         for _ in 0..4 {
-            let Some((idx, _c)) = self.pick_carrier() else {
+            let Some((idx, c)) = self.pick_carrier() else {
                 break;
             };
-            lock(&session.unacked).insert(seq, (idx, bytes.clone()));
+            lock(&session.unacked).insert(seq, (idx, c.generation, bytes.clone()));
             match self.send_bytes(idx, bytes.clone()).await {
-                Ok(()) => return Ok(()),
+                Ok(sent_generation) => {
+                    // In the (rare) replacement race the bytes were queued
+                    // into the CURRENT occupant — tag the frame with the
+                    // carrier that actually owns it (S26).
+                    if sent_generation != c.generation {
+                        lock(&session.unacked).insert(seq, (idx, sent_generation, bytes));
+                    }
+                    return Ok(());
+                }
                 Err(e) => {
                     // The pick went stale — the entry stays in `unacked`
-                    // (the death handler replays it onto a live carrier).
+                    // tagged to the dying carrier; the stranded-frame
+                    // replay (sweeper step 0) replays it onto a live one.
                     last_err = Some(e);
                 }
             }
@@ -1331,47 +1394,60 @@ impl Endpoint {
     /// capacity-aware in S14 — see [`pick_carrier_index`]). Unverified
     /// (phantom-live) carriers are never schedulable: bytes queued into
     /// them are lost when the tunnel never actually came up.
+    ///
+    /// S26: a carrier death may land BETWEEN the usable-set snapshot and
+    /// the handoff below. The old code returned `None` for that torn
+    /// pick — surfacing "no live bond carrier" to a session write while
+    /// OTHER carriers were healthy (the runner flake documented since
+    /// S11; `carrier_death_mid_stream`'s second-half write failing with
+    /// the healthy carrier never picked). The pick now RE-SNAPSHOTS: a
+    /// dead pick re-enters with a fresh usable set, and `None` is
+    /// returned only when a fresh snapshot is genuinely empty.
     fn pick_carrier(&self) -> Option<(usize, Arc<Carrier>)> {
-        let cs = self.carriers.read().expect("carrier lock");
-        let assign: Vec<f64> = {
-            // Snapshot the assignment EWMA under the (short-held) stats
-            // lock; a missing entry (fresh carrier) reads as 0.
-            let rates = lock(&self.rates);
-            cs.iter()
-                .map(|c| rates.assign_ewma.get(c.idx).copied().unwrap_or(0.0))
-                .collect()
-        };
-        let slots: Vec<CarrierSlot> = cs
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.usable())
-            .map(|(i, c)| CarrierSlot {
-                idx: c.idx,
-                queued: c.queued.load(Ordering::Relaxed),
-                rtt_ms: c.rtt_ms.load(Ordering::Relaxed),
-                assign_bps: assign[i],
-                deliver_bps: c.deliver_bps.load(Ordering::Relaxed) as f64,
-            })
-            .collect();
-        drop(cs);
-        // Best-effort fairness cursor: concurrent senders may lose a
-        // tie-rotation increment (both pick the same carrier — harmless,
-        // one extra frame there); correctness never depends on it.
-        let mut cursor = self.rr.load(Ordering::Relaxed);
-        let idx = pick_carrier_index(self.carrier_policy, &slots, &mut cursor)?;
-        self.rr.store(cursor, Ordering::Relaxed);
-        let carrier = self
-            .carriers
-            .read()
-            .expect("carrier lock")
-            .get(idx)
-            .cloned()
-            .filter(|c| c.usable())?;
-        Some((idx, carrier))
+        for _ in 0..PICK_REPICK_BUDGET {
+            let cs = self.carriers.read().expect("carrier lock");
+            // Best-effort fairness cursor: concurrent senders may lose a
+            // tie-rotation increment (both pick the same carrier —
+            // harmless, one extra frame there); correctness never
+            // depends on it.
+            let slots: Vec<CarrierSlot> = {
+                // Snapshot the assignment EWMA under the (short-held)
+                // stats lock; a missing entry (fresh carrier) reads as 0.
+                let rates = lock(&self.rates);
+                cs.iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.usable())
+                    .map(|(_, c)| CarrierSlot {
+                        idx: c.idx,
+                        queued: c.queued.load(Ordering::Relaxed),
+                        rtt_ms: c.rtt_ms.load(Ordering::Relaxed),
+                        assign_bps: rates.assign_ewma.get(c.idx).copied().unwrap_or(0.0),
+                        deliver_bps: c.deliver_bps.load(Ordering::Relaxed) as f64,
+                    })
+                    .collect()
+            };
+            if slots.is_empty() {
+                return None; // genuinely no usable carrier right now
+            }
+            let mut cursor = self.rr.load(Ordering::Relaxed);
+            let idx = pick_carrier_index(self.carrier_policy, &slots, &mut cursor)?;
+            self.rr.store(cursor, Ordering::Relaxed);
+            // Handoff under the SAME guard that produced the snapshot: a
+            // usable() flip mid-pick fails the filter and RETRIES with a
+            // fresh snapshot (which excludes the dead carrier) instead of
+            // reporting "no live carrier" while healthy ones exist.
+            if let Some(carrier) = cs.get(idx).cloned().filter(|c| c.usable()) {
+                return Some((idx, carrier));
+            }
+        }
+        None // every pick in the budget lost its carrier to a death storm
     }
 
-    /// Queue encoded bytes on a specific carrier.
-    async fn send_bytes(&self, carrier_idx: usize, bytes: Vec<u8>) -> anyhow::Result<()> {
+    /// Queue encoded bytes on a specific carrier. Returns the GENERATION
+    /// of the carrier the bytes were queued into (S26): the caller tags
+    /// tracked frames with it, so an in-flight frame stays distinguishable
+    /// from a stranded one across a slot replacement.
+    async fn send_bytes(&self, carrier_idx: usize, bytes: Vec<u8>) -> anyhow::Result<u64> {
         let carrier = self
             .carriers
             .read()
@@ -1403,7 +1479,7 @@ impl Endpoint {
             carrier.queued.store(0, Ordering::Relaxed);
             return Err(anyhow::anyhow!("carrier {carrier_idx} writer gone"));
         }
-        Ok(())
+        Ok(carrier.generation)
     }
 
     /// Queue encoded bytes on the scheduler's carrier pick (retrying past
@@ -1415,7 +1491,7 @@ impl Endpoint {
                 break;
             };
             match self.send_bytes(idx, bytes.clone()).await {
-                Ok(()) => return Ok(()),
+                Ok(_) => return Ok(()),
                 Err(e) => last_err = Some(e),
             }
         }
@@ -1425,46 +1501,43 @@ impl Endpoint {
     /// Carrier death: mark dead, replay its unacked frames elsewhere,
     /// (client) schedule a respawn attempt — even when ALL carriers died
     /// (the recovery story of D17: a Wi-Fi blip must not kill the tunnel).
-    pub(crate) async fn carrier_died(self: &Arc<Self>, idx: usize, why: &'static str) {
+    ///
+    /// S26: `generation` identifies WHICH carrier object died — a respawn
+    /// REPLACES the slot, and a report from the replaced carrier's tasks
+    /// (or an equivalent stale report arriving late) must be ignored: it
+    /// used to flip the FRESH occupant's alive flag, killing healthy
+    /// replacement carriers and cascading into a respawn storm (the
+    /// instrumentation trail behind the documented runner flake).
+    pub(crate) async fn carrier_died(
+        self: &Arc<Self>,
+        idx: usize,
+        generation: u64,
+        why: &'static str,
+    ) {
         let Some(carrier) = self.carrier_of(idx) else {
             return;
         };
+        if carrier.generation != generation {
+            tracing::debug!(
+                carrier = idx,
+                generation,
+                current = carrier.generation,
+                why,
+                "stale bond carrier death report ignored (carrier replaced)"
+            );
+            return; // the report predates the current occupant
+        }
         if !carrier.alive.swap(false, Ordering::Relaxed) {
             return; // already handled
         }
         tracing::info!(carrier = idx, why, "bond carrier down");
-        // Replay unacked frames that were queued on the dead carrier.
+        // Replay the dead carrier's unacked frames (S26: the generalized
+        // stranded-frame replay — the dead carrier is now !usable, so
+        // exactly its frames are stranded; frames tagged to healthy
+        // carriers are never touched).
         let sessions: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
-        for s in sessions {
-            let replay: Vec<(u64, Vec<u8>)> = {
-                let mut un = lock(&s.unacked);
-                let doomed: Vec<u64> = un
-                    .iter()
-                    .filter(|(_, (c, _))| *c == idx)
-                    .map(|(seq, _)| *seq)
-                    .collect();
-                doomed
-                    .into_iter()
-                    .map(|seq| (seq, un.remove(&seq).expect("just checked").1))
-                    .collect()
-            };
-            for (seq, bytes) in replay {
-                match self.pick_carrier() {
-                    Some((new_idx, _)) => {
-                        lock(&s.unacked).insert(seq, (new_idx, bytes.clone()));
-                        if self.send_bytes(new_idx, bytes).await.is_err() {
-                            // That carrier died too — the sweeper/stall path
-                            // finishes the session if nothing recovers.
-                        }
-                    }
-                    None => {
-                        // No live carrier: park the frame; the respawn (or,
-                        // failing that, the stall timeout) resolves it.
-                        lock(&s.unacked).insert(seq, (idx, bytes));
-                        break;
-                    }
-                }
-            }
+        for s in &sessions {
+            self.replay_stranded(s).await;
         }
         if !self.is_server && !self.is_shutting_down() {
             let this = Arc::clone(self);
@@ -1479,6 +1552,72 @@ impl Endpoint {
                 this.respawn_carrier(idx, links, target).await;
             });
             tokio::spawn(respawn);
+        }
+    }
+
+    /// S26: replay one session's STRANDED unacked frames — frames whose
+    /// tagged carrier is no longer usable (a death parked them when no
+    /// carrier was live, or their carrier died while they sat queued).
+    /// Frames tagged to a USABLE carrier are never touched (they are in
+    /// flight, not stranded). Each stranded frame is re-tagged onto a
+    /// usable carrier and sent; with no usable carrier it is PARKED under
+    /// the [`PARKED_CARRIER`] tag and the next sweep pass retries it (the
+    /// stall timeout backstops a bond that never recovers).
+    ///
+    /// Callers: `carrier_died` (the death handler) and the sweeper's
+    /// per-tick recovery pass — so a parked frame rides the FIRST usable
+    /// carrier after a respawn verifies, instead of ending in the 10 s
+    /// stall-close (the D17 recovery story previously lost exactly these
+    /// bytes).
+    async fn replay_stranded(self: &Arc<Self>, session: &Arc<Session>) {
+        loop {
+            // Take ONE stranded frame under scoped locks (never across an
+            // await); a concurrent ACK of the same seq simply loses its
+            // race with us — the receiver drops duplicates by design
+            // (D17), so a double send is always safe.
+            let taken = {
+                let cs = self.carriers.read().expect("carrier lock");
+                let mut un = lock(&session.unacked);
+                let mut stranded = None;
+                for (seq, (c, gen, _)) in un.iter() {
+                    // In flight only while the SAME carrier object still
+                    // occupies the slot AND is usable (S26: a replaced
+                    // carrier can never deliver a frame tagged to it).
+                    if !cs
+                        .get(*c)
+                        .is_some_and(|k| k.generation == *gen && k.usable())
+                    {
+                        stranded = Some(*seq);
+                        break;
+                    }
+                }
+                match stranded {
+                    Some(seq) => {
+                        let (_, _, bytes) = un.remove(&seq).expect("just found");
+                        Some((seq, bytes))
+                    }
+                    None => None,
+                }
+            };
+            let Some((seq, bytes)) = taken else {
+                return; // nothing stranded on this session
+            };
+            match self.pick_carrier() {
+                Some((new_idx, new_c)) => {
+                    lock(&session.unacked).insert(seq, (new_idx, new_c.generation, bytes.clone()));
+                    if self.send_bytes(new_idx, bytes).await.is_err() {
+                        // The pick went stale mid-replay: the frame is
+                        // already re-tagged to the dying carrier — the next
+                        // sweep pass (or that carrier's death handling)
+                        // replays it again.
+                    }
+                }
+                None => {
+                    // No usable carrier: park the frame for the next pass.
+                    lock(&session.unacked).insert(seq, (PARKED_CARRIER, PARKED_GENERATION, bytes));
+                    return;
+                }
+            }
         }
     }
 
@@ -1555,8 +1694,8 @@ impl Endpoint {
                     continue;
                 }
                 death = deaths.recv() => match death {
-                    Some((idx, why)) => {
-                        self.carrier_died(idx, why).await;
+                    Some((idx, generation, why)) => {
+                        self.carrier_died(idx, generation, why).await;
                         continue;
                     }
                     None => break,
@@ -1564,6 +1703,19 @@ impl Endpoint {
                 _ = tick.tick() => "tick",
             };
             let _ = woke;
+            // 0) S26 stranded-frame recovery: unacked frames whose tagged
+            //    carrier is no longer usable (parked by a death that found
+            //    no live carrier, or stranded when their carrier died
+            //    after the pick) are replayed onto a usable carrier. One
+            //    pass per tick, both ends — a parked frame rides the first
+            //    carrier that verifies after a respawn instead of ending
+            //    in the stall sweeper.
+            {
+                let sessions: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
+                for s in &sessions {
+                    self.replay_stranded(s).await;
+                }
+            }
             // 1) S14 rate sweep: difference every carrier's assigned /
             //    received counters into EWMA rates (the scheduler's input
             //    on this end) and snapshot the per-carrier inbound EWMA
@@ -1622,15 +1774,28 @@ impl Endpoint {
                 let Some(c) = self.carrier_of(idx) else {
                     continue;
                 };
-                if !c.alive() {
+                // S26: keepalive pings ride only USABLE carriers. An
+                // unverified client carrier is mid-verify — its own
+                // verify ping is in flight (the S11 probe) and the pong
+                // timeout guards the rest. The old `alive()`-only gate
+                // made `send_bytes` (which demands `usable()`) fail for
+                // every carrier whose pong was merely slow, and the
+                // resulting "ping send failed" death report killed
+                // healthy freshly respawned slots — the respawn thrash
+                // behind the runner flake (LEDGER: "no live bond carrier",
+                // S11–S25).
+                if !c.usable() {
                     continue;
                 }
                 let seq = self.next_ping_seq.fetch_add(1, Ordering::Relaxed);
                 let mut payload = now_millis().to_le_bytes().to_vec();
                 payload.extend_from_slice(&inbound_bps.to_le_bytes());
                 let ping = Frame::control(Kind::Ping, self.bond_id, seq, payload).encode_to_vec();
+                let pinged_generation = c.generation;
                 if self.send_bytes(c.idx, ping).await.is_err() {
-                    let _ = self.death_tx.send((c.idx, "ping send failed"));
+                    let _ = self
+                        .death_tx
+                        .send((c.idx, pinged_generation, "ping send failed"));
                 }
             }
             // 2) Carrier liveness: nothing received for PONG_TIMEOUT.
@@ -1647,7 +1812,7 @@ impl Endpoint {
                     && now.saturating_sub(c.last_rx_ms.load(Ordering::Relaxed))
                         > PONG_TIMEOUT.as_millis() as u64
                 {
-                    let _ = self.death_tx.send((c.idx, "pong timeout"));
+                    let _ = self.death_tx.send((c.idx, c.generation, "pong timeout"));
                 }
             }
             // 3) Session stall + backlog + pending-open sweeps.
@@ -2055,5 +2220,58 @@ mod scheduling_tests {
         // Unreported rate → the probe floor drains the queue: 32 KiB/s.
         let silent = cap_slot(1, 32_768, 10, 0.0, 0.0);
         assert!((ecf_completion_ms(&silent) - 1010.0).abs() < 1e-6);
+    }
+
+    /// S26 (R2): a carrier death landing BETWEEN the usable-set snapshot
+    /// and the carrier handoff used to surface as `None` from
+    /// `pick_carrier` while OTHER carriers were healthy — the "no live
+    /// bond carrier" runner flake (the mid-stream death test's second-half
+    /// write failing with the surviving carrier never picked). The
+    /// re-picking pick makes `None` reachable ONLY when a fresh snapshot
+    /// has no usable carrier: flip one carrier's alive flag from a live
+    /// thread while another stays usable, and pick continuously —
+    /// `None` is a bug, deterministically.
+    #[test]
+    fn pick_carrier_never_returns_none_while_a_usable_carrier_exists() {
+        let ep = Endpoint::server(7);
+        {
+            let mut cs = ep.carriers.write().expect("carrier lock");
+            for i in 0..2 {
+                let (tx, _rx) = mpsc::channel(4);
+                let c = Carrier::new(u64::try_from(i).unwrap_or(0) + 1, i, format!("c{i}"), tx);
+                c.verified.store(true, Ordering::Relaxed);
+                cs.push(c);
+            }
+        }
+        let flipper = ep.carrier_of(0).expect("carrier 0");
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let churn_target = Arc::clone(&flipper);
+        let churn = std::thread::spawn(move || {
+            while !stop_flag.load(Ordering::Relaxed) {
+                // Death-storm the first carrier's alive flag — exactly the
+                // atomic flips a concurrent carrier_died performs.
+                let now = !churn_target.alive.load(Ordering::Relaxed);
+                churn_target.alive.store(now, Ordering::Relaxed);
+            }
+        });
+        for (picks, _) in (0..100_000).enumerate() {
+            assert!(
+                ep.pick_carrier().is_some(),
+                "pick_carrier returned None while carrier 1 stayed usable \
+                 (pick {picks} — the torn-pick flake)"
+            );
+        }
+        stop.store(true, Ordering::Relaxed);
+        churn.join().expect("flipper thread");
+        // Sanity: with the churned carrier parked dead, picks keep flowing.
+        flipper.alive.store(false, Ordering::Relaxed);
+        assert!(ep.pick_carrier().is_some_and(|(i, c)| i == 1 && c.usable()));
+        // And a genuinely empty usable set is an honest None.
+        flipper.alive.store(false, Ordering::Relaxed);
+        if let Some(c1) = ep.carrier_of(1) {
+            c1.alive.store(false, Ordering::Relaxed);
+        }
+        assert!(ep.pick_carrier().is_none(), "all dead must be None");
     }
 }

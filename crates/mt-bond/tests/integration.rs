@@ -93,6 +93,49 @@ async fn spawn_echo() -> std::net::SocketAddr {
     addr
 }
 
+/// A frame-speaking fake merge daemon: answers every PING with a PONG
+/// after a deliberate `delay` (payload echoed verbatim, seq preserved —
+/// exactly what the real daemon's `handle_frame` does). HELLO is consumed
+/// for the bond id; everything else is ignored. Used to stretch a
+/// carrier's verify window across sweep tick boundaries (the runner
+/// conditions behind the documented mt-bond flake).
+async fn spawn_slow_pong_daemon(delay: Duration) -> std::net::SocketAddr {
+    use tokio::io::AsyncWriteExt as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((conn, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let (mut r, mut w) = conn.into_split();
+                // HELLO first (bond id); then answer every PING slowly.
+                loop {
+                    let Ok(frame) = mt_bond::read_frame(&mut r).await else {
+                        return;
+                    };
+                    if frame.kind == mt_bond::Kind::Ping {
+                        tokio::time::sleep(delay).await;
+                        let pong = mt_bond::Frame::control(
+                            mt_bond::Kind::Pong,
+                            frame.bond_id,
+                            frame.seq,
+                            frame.payload,
+                        )
+                        .encode_to_vec();
+                        if w.write_all(&pong).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
 fn merge_target(daemon: std::net::SocketAddr) -> TargetAddr {
     TargetAddr {
         host: Host::Ip(daemon.ip()),
@@ -321,6 +364,254 @@ async fn carrier_death_mid_stream_fails_over_without_data_loss() {
     })
     .await
     .expect("deadline: carrier_death wedged (documented runner flake — see LEDGER)");
+}
+
+/// S26 (R1 — the sweeper false-death): a merge daemon that answers pings
+/// SLOWER than one sweep tick stretches every carrier's verify window
+/// across tick boundaries — the runner conditions behind the documented
+/// "no live bond carrier" flake (slow I/O scheduling; never reproduced on
+/// a fast host). The keepalive ping loop must not demand `usable()` of a
+/// merely-not-yet-verified carrier: a healthy carrier mid-verify was
+/// death-reported ("ping send failed"), killing freshly respawned slots
+/// and forcing re-dial cycles. Observable: after ONE injected carrier
+/// death the slot recovers with EXACTLY one respawn dial and the healthy
+/// carrier is never re-dialed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_verify_pong_is_not_a_carrier_death() {
+    use std::net::Shutdown as StdShutdown;
+
+    struct HoldingLink {
+        name: &'static str,
+        daemon: std::net::SocketAddr,
+        dials: Arc<AtomicUsize>,
+        held: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Outbound for HoldingLink {
+        fn name(&self) -> &str {
+            self.name
+        }
+        async fn connect(&self, _target: &TargetAddr) -> anyhow::Result<ProxyStream> {
+            self.dials.fetch_add(1, Ordering::SeqCst);
+            let std_stream = std::net::TcpStream::connect(self.daemon)?;
+            let held_clone = std_stream.try_clone()?;
+            std_stream.set_nonblocking(true)?;
+            let stream = tokio::net::TcpStream::from_std(std_stream)?;
+            self.held.lock().unwrap().push(held_clone);
+            Ok(Box::new(stream))
+        }
+        async fn probe(&self, _target: &TargetAddr) -> anyhow::Result<Duration> {
+            let s = tokio::net::TcpStream::connect(self.daemon).await?;
+            drop(s);
+            Ok(Duration::from_millis(1))
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let daemon_addr = spawn_slow_pong_daemon(Duration::from_millis(1500)).await;
+        let held: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let wifi_dials = Arc::new(AtomicUsize::new(0));
+        let wifi: Arc<dyn Outbound> = Arc::new(HoldingLink {
+            name: "Wi-Fi",
+            daemon: daemon_addr,
+            dials: Arc::clone(&wifi_dials),
+            held: Arc::clone(&held),
+        });
+        let lte: Arc<dyn Outbound> = Arc::new(FakeEngineLink {
+            name: "LTE",
+            daemon: daemon_addr,
+            dials: Arc::new(AtomicUsize::new(0)),
+            fail_next: Arc::new(AtomicBool::new(false)),
+        });
+        let bond = BondOutbound::new(vec![wifi.clone(), lte], merge_target(daemon_addr));
+        // The slow pongs delay BOTH initial verifies — well inside the
+        // 5 s verify budget, so the bond establishes with both live.
+        let report = bond
+            .ensure_carriers(Duration::from_secs(10))
+            .await
+            .expect("a slow pong is not a carrier death");
+        assert_eq!(report.live, 2, "both slow-pong carriers must verify");
+        assert_eq!(
+            wifi_dials.load(Ordering::SeqCst),
+            1,
+            "no dial beyond the initial establish before any death"
+        );
+
+        // Inject ONE carrier death: kill the Wi-Fi socket. First wait
+        // for the death to be PROCESSED (the slot goes down), then for the
+        // respawn to re-verify — with the pong 1.5 s out, at least one
+        // sweep tick lands inside the verify window.
+        {
+            let mut sockets = held.lock().unwrap();
+            assert!(!sockets.is_empty(), "Wi-Fi carrier socket held");
+            for s in sockets.drain(..) {
+                let _ = s.shutdown(StdShutdown::Both);
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while bond
+            .carrier_snapshot()
+            .iter()
+            .find(|c| c.name == "Wi-Fi")
+            .is_some_and(|c| c.alive)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the injected Wi-Fi death never processed"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        loop {
+            let snap = bond.carrier_snapshot();
+            let wifi_up = snap
+                .iter()
+                .find(|c| c.name == "Wi-Fi")
+                .is_some_and(|c| c.alive);
+            if wifi_up {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the respawned carrier never re-verified — the keepalive \
+                 loop kept killing the healthy-but-slow carrier"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(
+            wifi_dials.load(Ordering::SeqCst),
+            2,
+            "exactly establish + one respawn dial; extra dials are \
+             false deaths of healthy carriers"
+        );
+        bond.shutdown();
+    })
+    .await
+    .expect("deadline: slow_verify_pong wedged");
+}
+
+/// S26 (R3 — parked replay frames): BOTH carriers die mid-stream while
+/// unacked frames are in flight. The death handler parks them (no usable
+/// carrier at that instant); once the respawns verify, the parked frames
+/// must be replayed onto the fresh carriers and the stream must complete
+/// with ZERO byte loss (the D17 recovery story: "a Wi-Fi blip must not
+/// kill the tunnel" — previously the parked frames could only end in the
+/// 10 s stall-close).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_carrier_death_recovers_in_flight_data() {
+    use std::net::Shutdown as StdShutdown;
+
+    struct HoldingLink {
+        name: &'static str,
+        daemon: std::net::SocketAddr,
+        dials: Arc<AtomicUsize>,
+        held: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Outbound for HoldingLink {
+        fn name(&self) -> &str {
+            self.name
+        }
+        async fn connect(&self, _target: &TargetAddr) -> anyhow::Result<ProxyStream> {
+            self.dials.fetch_add(1, Ordering::SeqCst);
+            let std_stream = std::net::TcpStream::connect(self.daemon)?;
+            let held_clone = std_stream.try_clone()?;
+            std_stream.set_nonblocking(true)?;
+            let stream = tokio::net::TcpStream::from_std(std_stream)?;
+            self.held.lock().unwrap().push(held_clone);
+            Ok(Box::new(stream))
+        }
+        async fn probe(&self, _target: &TargetAddr) -> anyhow::Result<Duration> {
+            let s = tokio::net::TcpStream::connect(self.daemon).await?;
+            drop(s);
+            Ok(Duration::from_millis(1))
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(90), async {
+        let (daemon_addr, _daemon) = spawn_daemon().await;
+        let echo = spawn_echo().await;
+        let held: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let wifi_dials = Arc::new(AtomicUsize::new(0));
+        let lte_dials = Arc::new(AtomicUsize::new(0));
+        let wifi: Arc<dyn Outbound> = Arc::new(HoldingLink {
+            name: "Wi-Fi",
+            daemon: daemon_addr,
+            dials: Arc::clone(&wifi_dials),
+            held: Arc::clone(&held),
+        });
+        let lte: Arc<dyn Outbound> = Arc::new(HoldingLink {
+            name: "LTE",
+            daemon: daemon_addr,
+            dials: Arc::clone(&lte_dials),
+            held: Arc::clone(&held),
+        });
+        let bond = BondOutbound::new(vec![wifi, lte], merge_target(daemon_addr));
+        bond.ensure_carriers(Duration::from_secs(5))
+            .await
+            .expect("carriers established");
+
+        let payload = blob(512 * 1024, 0xC3);
+        let mut stream = bond.connect(&tcp_target(echo)).await.expect("connect");
+        // write_all returns when frames are QUEUED, not acked — killing
+        // both sockets immediately leaves a deterministic pile of
+        // unacked frames stranded on both dying carriers.
+        let half = payload.len() / 2;
+        stream
+            .write_all(&payload[..half])
+            .await
+            .expect("first half");
+        {
+            let mut sockets = held.lock().unwrap();
+            assert!(sockets.len() >= 2, "both carrier sockets held");
+            for s in sockets.drain(..) {
+                let _ = s.shutdown(StdShutdown::Both);
+            }
+        }
+        // The deaths must process and both slots must come back usable
+        // via a respawn dial each (establish + one respawn per link).
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let snap = bond.carrier_snapshot();
+            assert_eq!(snap.len(), 2, "both slots stay present");
+            let respawns =
+                wifi_dials.load(Ordering::SeqCst) >= 2 && lte_dials.load(Ordering::SeqCst) >= 2;
+            if snap.iter().all(|c| c.alive) && respawns {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "carriers never recovered from the simultaneous death \
+                 (wifi dials {}, lte dials {})",
+                wifi_dials.load(Ordering::SeqCst),
+                lte_dials.load(Ordering::SeqCst)
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        // The parked first-half frames must ride the fresh carriers: the
+        // full payload echoes back byte-for-byte.
+        stream
+            .write_all(&payload[half..])
+            .await
+            .expect("second half");
+        stream.shutdown().await.expect("shutdown");
+        let mut received = Vec::with_capacity(payload.len());
+        let _ = stream.read_to_end(&mut received).await;
+        assert_eq!(
+            received.len(),
+            payload.len(),
+            "recovery must not lose parked bytes (got {}/{})",
+            received.len(),
+            payload.len()
+        );
+        assert_eq!(received, payload, "recovery integrity");
+        bond.shutdown();
+    })
+    .await
+    .expect("deadline: simultaneous death wedged (see LEDGER)");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
