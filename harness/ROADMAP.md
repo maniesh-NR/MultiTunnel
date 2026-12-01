@@ -354,4 +354,12 @@ detection; the follow-up hardens parsing, validation, and state handling.
   checks green on the merged head; the windows CI leg runs the real-netsh
   integration test (passed).
 - Delivery: PR #13 (merged b5bf3b0), which contains and supersedes PR #12
-  (closed as superseded — no duplicate changes merged).
+  (closed as superseded — no duplicate changes merged). Follow-up PR #14
+  (merged 183cd55, 2026-12-01): the dashed separator alone anchored the
+  table, so a bare `----------` dump — or arbitrary text above one — was
+  accepted as a successful empty scan. A separator now anchors only under
+  a structurally plausible column header (word labels in any Unicode
+  script, netsh's fixed-width column gaps — tab or 2+ spaces — which
+  single-spaced prose never has); headerless/malformed output is an
+  UNKNOWN exclusion state, localized output keeps parsing, and the
+  real-netsh integration test stayed green on the windows runner.
