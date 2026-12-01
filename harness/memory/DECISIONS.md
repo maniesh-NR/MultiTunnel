@@ -638,3 +638,55 @@ against the old pick), slow-pong daemon (R1 — pre-fix the slot never
 re-verifies and dials explode), simultaneous both-carrier death with
 in-flight data (R3+R4 — pre-fix 0/524288, post-fix full byte-for-byte
 recovery).
+
+## D32 — S26 follow-up: the underflow ACK, parked session writes, and the active close-flush window
+
+CI run 46655844863 still failed `simultaneous_carrier_death_recovers_in_
+flight_data` on Linux (24,576/524,288 bytes; earlier local runs 0 bytes)
+AFTER the D31 fixes — the carrier lifecycle was honest, the BOOKKEEPING
+was not. Root causes, reproduced with socket-boundary instrumentation
+(writer/reader/replay/ACK traces on both endpoints):
+
+1. **The underflow ACK (R5, the data-loss mechanism).** The cumulative
+   ACK is "received in order through `expected() - 1`"; with nothing
+   delivered yet, `0u64.saturating_sub(1)` yields 0 — a lie ("seq 0 was
+   received"). The sender's ACK handler deletes seq 0 from its replay
+   map although the receiver never saw it. The failure needs an
+   out-of-order FIRST frame (seq > 0 while seq 0 is stranded in the
+   blackout — exactly the recovery-test condition): the receiver then
+   holds the ENTIRE stream at the seq-0 gap while the sender believes
+   seq 0 acked; the gap is unrecoverable and the session ends in
+   truncation (the 24 KiB CI variant is the same defect with a partially
+   drained prefix). Evidence: the client received echo seqs 1..34 while
+   its spurious `Ack seq=0` was the only ack removal in the server's
+   flush window (`ACKR session=1 seq=0 34->33`). Fix: an empty reorder
+   stream (`expected() == 0`) sends NO cumulative ACK — silence is the
+   only honest cumulative ACK for "nothing received in order yet"; the
+   coalescer never parks the underflow value. Regression test:
+   `empty_reorder_stream_never_sends_a_spurious_ack` (deterministic:
+   fake peer sends Data seq=1 with no seq 0, pings every sweep; the
+   receiver must record ZERO Ack frames — against the bug it acks
+   `(session 1, seq 0)` within one flush window).
+2. **Session writes errored the session during a total blackout.**
+   `send_tracked_slice` returned "no live bond carrier" when no carrier
+   was usable; the daemon pump treats a send error as target EOF and
+   `close_session(Eof, notify_peer)` tears the tunnel down — orphaning
+   every unacked frame on BOTH ends (the peer destroys its unacked map
+   on the CLOSE). A transient blackout must not kill the session that
+   outlives it. Fix: with no usable carrier (or every pick stale) the
+   frame is PARKED under the sentinel tag and `Ok` is returned — the
+   replay map keeps ownership; the sweeper (and the close-flush window)
+   retransmits it once any carrier verifies. A bond that never recovers
+   is still bounded by the receiver's stall timeout and the bond idle-GC.
+3. **The close-flush window waited on an impossible drain.**
+   `close_session` removes the session from the map BEFORE spawning
+   `flush_then_close`, so the sweeper's stranded-frame pass (and
+   carrier_died's replay) can no longer reach that session's parked or
+   stranded frames — the flush loop just timed out and sent
+   `CLOSE(Eof)`, which the peer reads as a clean EOF: silent truncation
+   of everything still unacked. Fix: `flush_then_close` runs the same
+   stranded-frame replay on every 25 ms poll inside its window (the
+   session's replay map stays fully usable via the Arc), so unacked
+   frames are actively retransmitted until acked or the
+   `CLOSE_FLUSH_TIMEOUT` budget expires. CLOSE still never overtakes the
+   retransmission it precedes.

@@ -406,6 +406,19 @@ deterministically pre-fix this stage, all in `crates/mt-bond`):
   mid-stream lost the whole in-flight window (0/524288 bytes) despite
   full carrier recovery — the D17 recovery story ("a Wi-Fi blip must
   not kill the tunnel") lost exactly these bytes.
+- **R5 — the underflow ACK (the silent killer, found LAST — CI run
+  46655844863 still failed 24 KiB/0 B after R1–R4 were fixed):** the
+  cumulative ACK is "received in order through `expected() - 1`"; with
+  NOTHING delivered yet that underflows to 0 — which the sender reads as
+  "seq 0 was received" and deletes from its replay map. The failure
+  needs an out-of-order FIRST frame (seq > 0 arriving while seq 0 is
+  stranded in the blackout — exactly the recovery-test condition): the
+  receiver buffers the whole stream at the seq-0 gap, acks "through 0",
+  the sender drops the never-delivered seq 0, and the gap becomes
+  permanent. Reproduced with socket-boundary instrumentation: the client
+  received echo seqs 1..34 while its spurious `Ack seq=0` deleted echo
+  seq 0 server-side (`ACKR session=1 seq=0 34->33` with 34->33 the ONLY
+  ack removal in the flush window) — CLOSE then truncated 512 KiB to 0.
 
 Fixes (S26, `crates/mt-bond/src/endpoint.rs` only):
 
@@ -426,6 +439,23 @@ Fixes (S26, `crates/mt-bond/src/endpoint.rs` only):
   tag and retried each tick — a parked frame rides the first carrier
   that verifies after a respawn. The death handler delegates to the
   same generalized replay.
+- Session writes during a TOTAL blackout park the frame (sentinel tag)
+  instead of erroring the session: the daemon pump treats a send error
+  as target EOF and `close_session(Eof, notify_peer)` tears the tunnel
+  down — orphaning every unacked frame on BOTH ends (the peer destroys
+  its unacked map on the CLOSE). A transient blackout must never kill
+  the session that outlives it; a bond that never recovers is still
+  bounded by the receiver's stall timeout and the bond idle-GC.
+- `flush_then_close` is an ACTIVE retransmission window: `close_session`
+  removes the session from the map before spawning the flush task, so
+  the sweeper's stranded-frame pass can no longer see it — the flush
+  loop therefore runs the same replay every 25 ms poll until its unacked
+  map drains or the `CLOSE_FLUSH_TIMEOUT` budget expires. CLOSE is still
+  never sent before the flush budget; a CLOSE must never overtake the
+  retransmission it precedes.
+- An empty reorder stream sends NO cumulative ACK (`expected() == 0`
+  returns before the coalescer): silence is the only honest cumulative
+  ACK for "nothing received in order yet".
 
 Tests: pick-never-None concurrent-flip stress unit test (reproduces R2
 against the old pick — 100k picks under a flag-flipping thread);
@@ -435,7 +465,12 @@ dial — pre-fix it never re-verifies and dials explode);
 `simultaneous_carrier_death_recovers_in_flight_data` (R3+R4: both
 carriers die mid-stream with unacked frames in flight; after the
 respawns verify, the FULL payload echoes back byte-for-byte — pre-fix
-0/524288). All 6 pre-existing integration tests unchanged and green.
+0/524288); `empty_reorder_stream_never_sends_a_spurious_ack` (R5: a
+fake carrier peer delivers Data seq=1 with NO seq 0 ever, then pings
+every sweep — the receiver must stay silent across several coalesced-
+ACK flush windows; against the underflow it acks "(session 1, seq 0)"
+within one window). All 6 pre-existing integration tests unchanged and
+green.
 
 Acceptance: fmt clean; host + windows-gnu clippy -D warnings clean;
 workspace 558/0 (555 + 3 new); vendored iced 6/0; zigbuild PE32+ ×4 +
@@ -443,3 +478,12 @@ linux ELF; `gui --smoke` exit 0; mt-bond integration green 8
 consecutive runs incl. --test-threads=8 on the 2-core host; all four
 required CI checks green on the PR head. Status flips to [x] at stage
 close (backup ritual, post-merge).
+
+R5 follow-up acceptance (D32): fmt clean; host + windows-gnu clippy
+(zig 0.14.1 shims) -D warnings clean; workspace 559/0 (555 + 4 new);
+`git diff --check` clean; mt-bond integration after the fix: serial
+--test-threads=1 ×50 (one unrelated outer-deadline carrier-recovery
+wedge, zero data-loss failures), --test-threads=8 ×3, 16 concurrent
+processes ×2 — zero data-loss failures (pre-fix: ~60-80% of serial
+runs lost the payload); the new regression test verified to FAIL
+against the buggy code (spurious `(session 1, seq 0)` ack recorded).

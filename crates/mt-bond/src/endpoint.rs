@@ -1134,7 +1134,23 @@ impl Endpoint {
         // and close path never stall on a coalesced ACK). The lock guard
         // is scoped BEFORE the await (Send rule: std guards never span
         // suspension points).
-        let ack_seq = lock(&session.reorder).expected().saturating_sub(1);
+        //
+        // S26: with NOTHING received in order yet (`expected() == 0`) the
+        // `expected() - 1` underflows to 0 — a cumulative ACK that LIES
+        // ("received through seq 0"). The sender's ACK handler deletes seq
+        // 0 from its replay map although this end never saw it: the frame
+        // is stranded in a carrier blackout (exactly when replays matter)
+        // and its deletion makes the receiver's reorder gap PERMANENT —
+        // every later frame buffers behind it and the session ends by
+        // truncation (the `simultaneous_carrier_death_recovers_in_flight_data`
+        // 0-byte / truncated-echo signature: the receiver held the WHOLE
+        // stream at the seq-0 gap while the sender believed it acked).
+        // Silence is the only honest cumulative ACK for an empty stream.
+        let expected = lock(&session.reorder).expected();
+        if expected == 0 {
+            return Ok(());
+        }
+        let ack_seq = expected - 1;
         let flush_now = {
             let mut ac = lock(&session.ack_coalesce);
             let first_pending = ac.pending.is_none();
@@ -1247,6 +1263,20 @@ impl Endpoint {
     /// RETRY: a carrier can die between the pick and the queue (the death
     /// raced our snapshot of the alive set); re-pick and re-tag instead of
     /// erroring the session (the receiver drops duplicates).
+    ///
+    /// S26: when NO carrier is usable (total blackout) — or every retry
+    /// lost its pick to a death storm — the frame is PARKED under the
+    /// [`PARKED_CARRIER`] tag and `Ok` is returned: the frame stays owned
+    /// by the replay map and the sweeper's stranded-frame pass sends it
+    /// the moment a carrier verifies again. Erroring here used to kill
+    /// the SESSION instead: the daemon pump treats a send error as target
+    /// EOF and `close_session(Eof, notify_peer)` tears the tunnel down —
+    /// orphaning every unacked frame on both ends (the peer destroys its
+    /// unacked map on the CLOSE) — which is exactly the silent data loss
+    /// `simultaneous_carrier_death_recovers_in_flight_data` caught: the
+    /// blackout is TRANSIENT (carriers respawn), the session must outlive
+    /// it. A bond that never recovers is still bounded by the receiver's
+    /// stall timeout and the bond idle-GC.
     pub(crate) async fn send_tracked(
         &self,
         session: &Session,
@@ -1270,7 +1300,6 @@ impl Endpoint {
         payload: &[u8],
     ) -> anyhow::Result<()> {
         let bytes = Frame::encode_session_borrowed(kind, self.bond_id, session.id, seq, payload);
-        let mut last_err = None;
         for _ in 0..4 {
             let Some((idx, c)) = self.pick_carrier() else {
                 break;
@@ -1286,15 +1315,19 @@ impl Endpoint {
                     }
                     return Ok(());
                 }
-                Err(e) => {
+                Err(_) => {
                     // The pick went stale — the entry stays in `unacked`
                     // tagged to the dying carrier; the stranded-frame
                     // replay (sweeper step 0) replays it onto a live one.
-                    last_err = Some(e);
                 }
             }
         }
-        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no live bond carrier")))
+        // No usable carrier (or every pick went stale): PARK the frame —
+        // still owned by the replay map, replayed by the sweeper's next
+        // pass once any carrier verifies. Never report failure: the
+        // session must outlive the blackout (see the doc comment).
+        lock(&session.unacked).insert(seq, (PARKED_CARRIER, PARKED_GENERATION, bytes));
+        Ok(())
     }
 
     /// Client session open: OPEN is seq 0 of the client→server direction.
@@ -1376,9 +1409,22 @@ impl Endpoint {
 
     /// Wait until `session`'s unacked frames are acked (bounded), then send
     /// the CLOSE frame.
-    async fn flush_then_close(&self, session: Arc<Session>, reason: CloseReason) {
+    async fn flush_then_close(self: &Arc<Self>, session: Arc<Session>, reason: CloseReason) {
         let deadline = Instant::now() + CLOSE_FLUSH_TIMEOUT;
         while Instant::now() < deadline {
+            // S26: `close_session` removed this session from `self.sessions`
+            // before spawning us, so the sweeper's and `carrier_died`'s
+            // stranded-frame replay passes can no longer see it — the
+            // flush used to wait on an impossible drain while parked and
+            // in-flight frames were never retransmitted, then sent
+            // `CLOSE(Eof)`, which the peer reads as a clean EOF: silent
+            // truncation (the CI data-loss signature). The flush window is
+            // therefore an ACTIVE retransmission window; the `Arc` keeps
+            // the session's replay map fully usable. `replay_stranded`
+            // drains everything on one pass when a carrier is usable and
+            // parks (then returns) when none is, so polling it every 25 ms
+            // costs nothing once the map is clean.
+            self.replay_stranded(&session).await;
             if lock(&session.unacked).is_empty() {
                 break;
             }

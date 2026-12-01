@@ -614,6 +614,134 @@ async fn simultaneous_carrier_death_recovers_in_flight_data() {
     .expect("deadline: simultaneous death wedged (see LEDGER)");
 }
 
+/// S26 regression: a receiver whose reorder stream is still EMPTY must
+/// never emit a cumulative ACK.
+///
+/// The cumulative ACK is "received in order through seq", computed as
+/// `expected() - 1`. With nothing delivered yet that underflows to 0 —
+/// which the sender reads as "seq 0 was received" and deletes it from its
+/// replay map. The failure needs an out-of-order FIRST frame (seq > 0
+/// arriving while seq 0 is still stranded — exactly the carrier-blackout
+/// condition the recovery tests create): the receiver buffers seq 1 at
+/// the seq-0 gap, acks "through 0", the sender drops seq 0, and the gap
+/// becomes permanent — the receiver holds the ENTIRE stream behind a gap
+/// whose only copy was just un-acked (the 0-byte/24 KiB truncation
+/// signature of `simultaneous_carrier_death_recovers_in_flight_data`).
+///
+/// Deterministic probe: a fake carrier peer delivers `Data seq=1` with NO
+/// seq 0 ever, then pings every sweep (the ping arrival is what flushes a
+/// parked coalesced ACK in production). The receiver must stay SILENT —
+/// zero Ack frames for the session — across several flush windows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn empty_reorder_stream_never_sends_a_spurious_ack() {
+    use std::sync::Mutex as StdMutex;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let acks: Arc<StdMutex<Vec<(u32, u64)>>> = Arc::new(StdMutex::new(Vec::new()));
+    let peer_acks = Arc::clone(&acks);
+    tokio::spawn(async move {
+        loop {
+            let Ok((conn, _)) = listener.accept().await else {
+                break;
+            };
+            let peer_acks = Arc::clone(&peer_acks);
+            tokio::spawn(async move {
+                let (mut r, mut w) = conn.into_split();
+                // The real daemon pings every sweep; the receiver flushes
+                // its coalesced ACKs when a ping ARRIVES — the flush path
+                // the spurious ACK used to ride.
+                let mut ping_seq = 0u64;
+                let mut next_ping = tokio::time::Instant::now() + Duration::from_secs(1);
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(next_ping) => {
+                            let ping = mt_bond::Frame::control(
+                                mt_bond::Kind::Ping,
+                                0,
+                                ping_seq,
+                                0u64.to_le_bytes().to_vec(),
+                            )
+                            .encode_to_vec();
+                            if w.write_all(&ping).await.is_err() {
+                                return;
+                            }
+                            ping_seq += 1;
+                            next_ping += Duration::from_secs(1);
+                        }
+                        frame = mt_bond::read_frame(&mut r) => {
+                            let Ok(frame) = frame else {
+                                return;
+                            };
+                            match frame.kind {
+                                mt_bond::Kind::Ping => {
+                                    let pong = mt_bond::Frame::control(
+                                        mt_bond::Kind::Pong,
+                                        frame.bond_id,
+                                        frame.seq,
+                                        frame.payload,
+                                    )
+                                    .encode_to_vec();
+                                    if w.write_all(&pong).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                mt_bond::Kind::Open => {
+                                    // Out-of-order FIRST data frame: seq 1,
+                                    // with NO seq 0 ever sent. The receiver
+                                    // must buffer it at the gap and say
+                                    // NOTHING.
+                                    let data = mt_bond::Frame::session(
+                                        mt_bond::Kind::Data,
+                                        frame.bond_id,
+                                        frame.session,
+                                        1,
+                                        b"future-frame".to_vec(),
+                                    )
+                                    .encode_to_vec();
+                                    if w.write_all(&data).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                mt_bond::Kind::Ack => {
+                                    peer_acks.lock().unwrap().push((frame.session, frame.seq));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let link: Arc<dyn Outbound> = Arc::new(FakeEngineLink {
+            name: "Wi-Fi",
+            daemon: addr,
+            dials: Arc::new(AtomicUsize::new(0)),
+            fail_next: Arc::new(AtomicBool::new(false)),
+        });
+        let bond = BondOutbound::new(vec![link], merge_target(addr));
+        bond.ensure_carriers(Duration::from_secs(5))
+            .await
+            .expect("carriers established");
+        let mut stream = bond.connect(&tcp_target(addr)).await.expect("connect");
+        // Hold the window across several ping flushes (1 s cadence) — a
+        // parked underflow ACK would surface here within ~1 s.
+        tokio::time::sleep(Duration::from_millis(3500)).await;
+        let seen = acks.lock().unwrap().clone();
+        assert!(
+            seen.is_empty(),
+            "receiver acked data it never delivered (spurious cumulative ACK): {seen:?}"
+        );
+        let _ = stream.shutdown().await;
+        bond.shutdown();
+    })
+    .await
+    .expect("deadline: spurious-ack probe wedged");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn refused_target_surfaces_as_connection_reset() {
     let (daemon_addr, _daemon) = spawn_daemon().await;
