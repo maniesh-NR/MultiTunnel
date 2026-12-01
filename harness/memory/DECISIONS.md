@@ -687,9 +687,8 @@ was not. Root causes, reproduced with socket-boundary instrumentation
    of everything still unacked. Fix: `flush_then_close` runs the same
    stranded-frame replay on every 25 ms poll inside its window (the
    session's replay map stays fully usable via the Arc), so unacked
-   frames are actively retransmitted until acked or the
-   `CLOSE_FLUSH_TIMEOUT` budget expires. CLOSE still never overtakes the
-   retransmission it precedes.
+   frames are actively retransmitted until acked or the grace budget
+   expires. CLOSE still never overtakes the retransmission it precedes.
 4. **The CLOSE was fire-and-forget (the wedged-read liveness hole).**
    The final `let _ = schedule_bytes(close)` dropped the CLOSE when
    every carrier was momentarily unusable at flush end (a respawning
@@ -703,6 +702,20 @@ was not. Root causes, reproduced with socket-boundary instrumentation
    in-flight rule inside the flush task — it is re-sent whenever the
    carrier it was queued on no longer occupies its slot usable (the
    receiver's close is idempotent, duplicates are harmless), watched for
-   the same `CLOSE_FLUSH_TIMEOUT` budget; respawn verification
+   the same budget as the flush; respawn verification
    (PONG_TIMEOUT + the sweep) resolves inside it. A truly dead bond
    still ends by the receiver's stall timeout (gapped streams).
+5. **Both close-path windows were hard-boxed at 3 s (the surviving
+   wedge).** CI on the death-aware resend (20c59d6) turned windows GREEN
+   but ubuntu wedged `simultaneous_carrier_death` at its outer 90 s
+   deadline with the SAME all-data-assertions-pass signature (run
+   46684953967). Root cause PROVEN with a deterministic gated-blackout
+   test (`close_is_delivered_when_carrier_recovery_outlives_the_close_
+   budget`): full round-trip, both carriers killed, respawns gated
+   behind 4.5 s (> the whole old budget), shutdown INSIDE the blackout —
+   pre-fix both the flush window and the CLOSE window expired with the
+   CLOSE never queued (no EOF, peer hung to its 60 s outer deadline);
+   with the fix the test passes in ~4.7 s. Fix: one liveness-aware
+   `CLOSE_GRACE_TIMEOUT` (30 s — several full respawn + verify cycles)
+   bounds BOTH the flush window and the CLOSE delivery window; a healthy
+   close still proceeds immediately. `CLOSE_FLUSH_TIMEOUT` is retired.

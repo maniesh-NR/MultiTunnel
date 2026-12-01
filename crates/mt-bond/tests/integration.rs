@@ -614,6 +614,135 @@ async fn simultaneous_carrier_death_recovers_in_flight_data() {
     .expect("deadline: simultaneous death wedged (see LEDGER)");
 }
 
+/// S26 regression: the CLOSE must survive a carrier blackout LONGER than
+/// the old 3 s close-path budget.
+///
+/// The close path's two windows (unacked flush + CLOSE delivery) were
+/// hard-boxed at `CLOSE_FLUSH_TIMEOUT` (3 s). A blackout that outlives
+/// them — exactly what a slow runner's respawn + verify cycle costs —
+/// expired both windows with the CLOSE never queued: the session is
+/// fully caught up on BOTH ends (no reorder gap), so the peer's stall
+/// sweeper never fires and its `read_to_end` waits for an EOF that
+/// never comes (the alternating 90 s outer-deadline CI wedges on
+/// windows/ubuntu, every data assertion passing).
+///
+/// Deterministic probe: a full round-trip first (both directions fully
+/// acked — the no-gap precondition), kill BOTH carriers, gate the
+/// respawn dials behind a delay longer than the ENTIRE old budget,
+/// shutdown INSIDE the blackout, then release the gate. The peer must
+/// still observe EOF once a carrier returns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn close_is_delivered_when_carrier_recovery_outlives_the_close_budget() {
+    use std::net::Shutdown as StdShutdown;
+
+    struct GatedLink {
+        name: &'static str,
+        daemon: std::net::SocketAddr,
+        held: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>>,
+        gated: Arc<AtomicBool>,
+        gate_delay: Duration,
+    }
+
+    #[async_trait::async_trait]
+    impl Outbound for GatedLink {
+        fn name(&self) -> &str {
+            self.name
+        }
+        async fn connect(&self, _target: &TargetAddr) -> anyhow::Result<ProxyStream> {
+            if self.gated.load(Ordering::SeqCst) {
+                tokio::time::sleep(self.gate_delay).await;
+            }
+            let std_stream = std::net::TcpStream::connect(self.daemon)?;
+            let held_clone = std_stream.try_clone()?;
+            std_stream.set_nonblocking(true)?;
+            let stream = tokio::net::TcpStream::from_std(std_stream)?;
+            self.held.lock().unwrap().push(held_clone);
+            Ok(Box::new(stream))
+        }
+        async fn probe(&self, _target: &TargetAddr) -> anyhow::Result<Duration> {
+            let s = tokio::net::TcpStream::connect(self.daemon).await?;
+            drop(s);
+            Ok(Duration::from_millis(1))
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let (daemon_addr, _daemon) = spawn_daemon().await;
+        let echo = spawn_echo().await;
+        let held: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let gated = Arc::new(AtomicBool::new(false));
+        let links: Vec<Arc<dyn Outbound>> = vec![
+            Arc::new(GatedLink {
+                name: "Wi-Fi",
+                daemon: daemon_addr,
+                held: Arc::clone(&held),
+                gated: Arc::clone(&gated),
+                gate_delay: Duration::from_millis(4500),
+            }),
+            Arc::new(GatedLink {
+                name: "LTE",
+                daemon: daemon_addr,
+                held: Arc::clone(&held),
+                gated: Arc::clone(&gated),
+                gate_delay: Duration::from_millis(4500),
+            }),
+        ];
+        let bond = BondOutbound::new(links, merge_target(daemon_addr));
+        bond.ensure_carriers(Duration::from_secs(5))
+            .await
+            .expect("carriers established");
+
+        let payload = blob(64 * 1024, 0x77);
+        let mut stream = bond.connect(&tcp_target(echo)).await.expect("connect");
+        stream.write_all(&payload).await.expect("write");
+        // Full round-trip BEFORE the blackout: both directions fully
+        // acked, no reorder gap anywhere — the no-backstop precondition.
+        let mut echoed = vec![0u8; payload.len()];
+        stream.read_exact(&mut echoed).await.expect("echo");
+        assert_eq!(echoed, payload, "round-trip integrity before the blackout");
+
+        // Kill BOTH carriers and gate the respawn dials behind 4.5 s —
+        // longer than the whole old close-path budget (3 s flush + 3 s
+        // CLOSE window).
+        gated.store(true, Ordering::SeqCst);
+        {
+            let mut sockets = held.lock().unwrap();
+            assert!(sockets.len() >= 2, "both carrier sockets held");
+            for s in sockets.drain(..) {
+                let _ = s.shutdown(StdShutdown::Both);
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while bond.carrier_snapshot().iter().any(|c| c.alive) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the injected deaths never processed"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        // Shutdown INSIDE the blackout: the old time-boxed windows
+        // expired with the CLOSE never queued and the peer hung forever.
+        stream.shutdown().await.expect("shutdown in the blackout");
+        // Release the gate: the respawns dial, verify, the slots return —
+        // and the CLOSE must ride one of them.
+        gated.store(false, Ordering::SeqCst);
+        let mut tail = Vec::new();
+        stream
+            .read_to_end(&mut tail)
+            .await
+            .expect("post-recovery EOF");
+        assert!(
+            tail.is_empty(),
+            "no further data expected, the stream already round-tripped"
+        );
+        bond.shutdown();
+    })
+    .await
+    .expect("deadline: close-in-blackout wedged (see LEDGER)");
+}
+
 /// S26 regression: a receiver whose reorder stream is still EMPTY must
 /// never emit a cumulative ACK.
 ///

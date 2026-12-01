@@ -170,7 +170,10 @@ stream granularity:
   carrier can never kill its healthy replacement, and parked frames ride
   the first carrier that comes back; a session write during a total
   blackout parks instead of erroring, and the close flush actively
-  retransmits until every frame is acked). Cumulative ACKs bound
+  retransmits until every frame is acked — the closing side keeps
+  re-sending its CLOSE through carrier blackouts for a 30 s grace, so
+  the peer's EOF survives a blackout longer than a full respawn +
+  verify cycle). Cumulative ACKs bound
   the replay window — and a receiver that has delivered nothing sends
   none at all (an empty stream's "expected − 1" would underflow and
   falsely acknowledge seq 0); TCP-native backpressure provides flow

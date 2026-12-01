@@ -75,9 +75,16 @@ pub const MAX_SESSIONS_PER_BOND: usize = 4096;
 /// Server: a session whose OPEN never completes in order within this long
 /// is a zombie (e.g. late DATA for an already-closed id) — closed.
 pub const PENDING_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a closing side waits for its unacked frames to be acked
-/// before sending CLOSE anyway (overtaking protection, D17 §3).
-pub const CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
+/// S26: total grace the close path (the flush window AND the CLOSE
+/// delivery window) may spend waiting through a carrier blackout. Sized
+/// to cover several full respawn + verify cycles (dial budget +
+/// `VERIFY_PONG_TIMEOUT` + the sweep): both windows used to be hard-
+/// boxed at 3 s (`CLOSE_FLUSH_TIMEOUT`, retired by this constant), and a
+/// blackout that outlived them —
+/// exactly what a slow runner's respawn costs — left the CLOSE unqueued
+/// while a fully-caught-up peer (no reorder gap, so its stall sweeper
+/// never fires) waited for an EOF that never came.
+pub const CLOSE_GRACE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Client: carrier respawn attempts after a carrier dies.
 pub const CARRIER_RESPAWN_ATTEMPTS: u32 = 3;
 /// Client: backoff between respawn attempts.
@@ -1363,8 +1370,9 @@ impl Endpoint {
     /// Close a session: idempotent; removes it, delivers EOF locally, and
     /// (when `notify_peer`) sends CLOSE AFTER flushing unacked frames — a
     /// CLOSE must never overtake in-flight DATA on another carrier, so we
-    /// wait for the cumulative ACKs of everything we sent (bounded by
-    /// [`CLOSE_FLUSH_TIMEOUT`]).
+    /// wait for the cumulative ACKs of everything we sent (liveness-aware
+    /// through carrier blackouts, hard-bounded by
+    /// [`CLOSE_GRACE_TIMEOUT`]).
     pub(crate) async fn close_session(
         self: &Arc<Self>,
         session: &Arc<Session>,
@@ -1410,8 +1418,17 @@ impl Endpoint {
     /// Wait until `session`'s unacked frames are acked (bounded), then send
     /// the CLOSE frame.
     async fn flush_then_close(self: &Arc<Self>, session: Arc<Session>, reason: CloseReason) {
-        let deadline = Instant::now() + CLOSE_FLUSH_TIMEOUT;
+        // The flush window is liveness-aware, not hard-boxed: while unacked
+        // frames remain AND every carrier is blacked out, CLOSE must not
+        // fire (it would overtake recoverable data — silent truncation).
+        // [`CLOSE_GRACE_TIMEOUT`] bounds the wait through several full
+        // respawn + verify cycles; a healthy close drains on the first
+        // pass and proceeds immediately.
+        let deadline = Instant::now() + CLOSE_GRACE_TIMEOUT;
         while Instant::now() < deadline {
+            if self.is_shutting_down() {
+                return;
+            }
             // S26: `close_session` removed this session from `self.sessions`
             // before spawning us, so the sweeper's and `carrier_died`'s
             // stranded-frame replay passes can no longer see it — the
@@ -1443,31 +1460,33 @@ impl Endpoint {
         // runners hit). The in-flight rule applies: the CLOSE is delivered
         // when it sits on a carrier that still occupies its slot usable;
         // the moment that stops being true it is re-sent (the receiver's
-        // close is idempotent — duplicates are harmless). Bounded by
-        // `CLOSE_FLUSH_TIMEOUT` again — respawn verification (PONG_TIMEOUT
-        // + the sweep) resolves inside it; a truly dead bond still ends
-        // by the peer's stall timeout.
-        let deadline = Instant::now() + CLOSE_FLUSH_TIMEOUT;
+        // close is idempotent — duplicates are harmless). The delivery
+        // window spans [`CLOSE_GRACE_TIMEOUT`] — long enough to outwait
+        // full respawn + verify cycles on a slow runner; a truly dead
+        // bond still ends by the peer's stall timeout (gapped streams)
+        // or its application giving up.
+        let deadline = Instant::now() + CLOSE_GRACE_TIMEOUT;
         let mut in_flight: Option<(usize, u64)> = None;
         while Instant::now() < deadline {
             if self.is_shutting_down() {
                 return;
             }
-            let stranded = !in_flight.is_some_and(|(idx, gen)| {
+            let delivered = in_flight.is_some_and(|(idx, gen)| {
                 self.carrier_of(idx)
                     .is_some_and(|c| c.generation == gen && c.usable())
             });
-            if !stranded {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-                continue;
+            if delivered {
+                // The CLOSE sits on a carrier that stayed usable across
+                // the grace beat — the writer flushed it.
+                return;
             }
             match self.pick_carrier() {
                 Some((idx, c)) => {
                     in_flight = Some((idx, c.generation));
-                    if self.send_bytes(idx, close.clone()).await.is_err() {
-                        // The pick went stale mid-send — still tagged, the
-                        // next pass re-sends onto a live carrier.
-                    }
+                    // A failed send (stale pick) keeps the tag: the next
+                    // pass re-sends onto a live carrier.
+                    let _ = self.send_bytes(idx, close.clone()).await;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
                 }
                 None => tokio::time::sleep(Duration::from_millis(250)).await,
             }
