@@ -27,14 +27,20 @@ pub enum ExclusionParse {
 ///
 /// - header/explanatory text (lines containing non-numeric words) is never a
 ///   port range;
-/// - the dashed separator line is the REQUIRED table anchor: rows are only
-///   accepted BELOW it. Numeric lines above it are not netsh structure
-///   (real headers are text), so a bare numeric pair never becomes a range
-///   on its own — `"5357 5357"` without a table is unrecognized output, and
-///   a numeric pair sitting above the separator does not vouch for an
-///   otherwise-rowless dump either;
-/// - a separator with no valid rows below it means a successful scan that
-///   found no exclusions;
+/// - the table anchor is a dashed separator line sitting UNDER a
+///   structurally plausible column header (`is_plausible_header`): the
+///   header must precede the separator, and rows are accepted only BELOW
+///   the pair of them. The header is recognized by structure — word labels
+///   in any script, laid out in netsh's fixed column gaps — so a bare
+///   dashed line, arbitrary text, or a numeric pair in the header's seat
+///   never anchors a table, while localized headers do. Numeric lines
+///   above the anchor are not netsh structure (real headers are text), so
+///   a bare numeric pair never becomes a range on its own — `"5357 5357"`
+///   without a table is unrecognized output, and a numeric pair sitting
+///   above the separator does not vouch for an otherwise-rowless dump
+///   either;
+/// - an anchored separator with no valid rows below it means a successful
+///   scan that found no exclusions;
 /// - numeric-only lines below the separator that are not a valid
 ///   `start end` pair (a single number, three or more, values beyond u16,
 ///   or start > end) are corrupt rows: they never become ranges, and if NO
@@ -46,6 +52,10 @@ pub fn parse_excluded_tcp_port_ranges(output: &str) -> ExclusionParse {
     let mut rows: Vec<TcpPortRange> = Vec::new();
     let mut saw_separator = false;
     let mut saw_corrupt_row = false;
+    // The most recent text line above the separator — the only thing that
+    // can vouch that a dashed line is a real netsh table anchor rather
+    // than decoration in arbitrary output.
+    let mut header_candidate: Option<&str> = None;
 
     for line in output.lines() {
         let line = line.trim();
@@ -53,7 +63,13 @@ pub fn parse_excluded_tcp_port_ranges(output: &str) -> ExclusionParse {
             continue;
         }
         if line.chars().all(|c| c == '-' || c.is_ascii_whitespace()) {
-            saw_separator = true;
+            // A dashed line anchors the table only when a plausible column
+            // header sits above it. The candidate is spent either way, and a
+            // validated anchor holds for the rest of the dump.
+            if !saw_separator && header_candidate.is_some_and(is_plausible_header) {
+                saw_separator = true;
+            }
+            header_candidate = None;
             continue;
         }
         let mut digits: Vec<&str> = Vec::new();
@@ -69,6 +85,12 @@ pub fn parse_excluded_tcp_port_ranges(output: &str) -> ExclusionParse {
             }
         }
         if has_text {
+            // Text above the anchor is the pending header candidate — the
+            // nearest one to the separator wins, so the title line gives
+            // way to the column header. Below the anchor it is explanatory
+            // prose (netsh footnotes, trailing notes) and is skipped either
+            // way, never corrupting the scan.
+            header_candidate = Some(line);
             continue;
         }
         // Rows are only meaningful BELOW the dashed separator that anchors
@@ -102,6 +124,52 @@ pub fn parse_excluded_tcp_port_ranges(output: &str) -> ExclusionParse {
     } else {
         ExclusionParse::Unrecognized
     }
+}
+
+/// Does `line` contain the wide gap that separates the columns of a netsh
+/// table — a whitespace run holding a tab, or 2+ characters of padding?
+///
+/// netsh lays its tables out in fixed-width columns, so real header lines
+/// always have one; single-spaced prose (netsh error messages, notes, or
+/// arbitrary text) never does.
+fn has_wide_column_gap(line: &str) -> bool {
+    let mut run_len = 0usize;
+    let mut run_has_tab = false;
+    for c in line.chars() {
+        if c.is_whitespace() {
+            run_len += 1;
+            run_has_tab |= c == '\t';
+        } else {
+            if run_len >= 2 || run_has_tab {
+                return true;
+            }
+            run_len = 0;
+            run_has_tab = false;
+        }
+    }
+    run_len >= 2 || run_has_tab
+}
+
+/// Could `line` be the column header of a netsh port-range table?
+///
+/// Deliberately structural, not textual, so it stays independent of English
+/// labels, one Windows version, or one locale:
+///
+/// - at least two whitespace-separated word tokens — a lone word or a
+///   bare numeric pair can never pose as a header;
+/// - every token contains a letter (`char::is_alphabetic` is Unicode-aware,
+///   so labels in any script qualify) — column labels are words, never
+///   bare numbers, paths, or punctuation;
+/// - at least one wide column gap (`has_wide_column_gap`) — the fixed-width
+///   layout netsh renders its dashed-separator tables in and that prose
+///   sentences do not have.
+fn is_plausible_header(line: &str) -> bool {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    tokens.len() >= 2
+        && tokens
+            .iter()
+            .all(|token| token.chars().any(char::is_alphabetic))
+        && has_wide_column_gap(line)
 }
 
 /// One executed `netsh int ipv4 show excludedportrange protocol=tcp`
@@ -258,8 +326,12 @@ Start Port    End Port
 
     #[test]
     fn duplicates_are_removed_and_overlaps_are_both_kept() {
+        // The table carries its column header — since the anchor hardening,
+        // a dashed line alone no longer vouches for a dump.
         let output = "\
-----------
+Protocol tcp Port Exclusion Ranges
+Start Port    End Port
+----------    --------
      50000       50010
      50000       50010
      50000       50059
@@ -348,6 +420,184 @@ Start Port    End Port
         assert_eq!(
             parse_excluded_tcp_port_ranges("      5357        5357\n----------\n"),
             ExclusionParse::Unrecognized
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Table-anchor hardening (follow-up): a dashed separator anchors a
+    // table only when a plausible column header sits above it.
+    // ------------------------------------------------------------------
+
+    /// The defect this pins: a dashed line alone is NOT a table. With no
+    /// plausible column header above it, a separator-only dump is
+    /// malformed output — never a successful scan that found no
+    /// exclusions.
+    #[test]
+    fn separator_only_output_is_not_a_table() {
+        assert_eq!(
+            parse_excluded_tcp_port_ranges("----------\n"),
+            ExclusionParse::Unrecognized
+        );
+        assert_eq!(
+            parse_excluded_tcp_port_ranges("----------    --------\n"),
+            ExclusionParse::Unrecognized
+        );
+        assert_eq!(
+            parse_excluded_tcp_port_ranges("\r\n\n----------\n\n"),
+            ExclusionParse::Unrecognized
+        );
+        // End to end: a separator-only dump is never surfaced as "no TCP
+        // ports are excluded" — the exclusion state is unknown.
+        assert!(exclusion_ranges_from_netsh(ran("----------\n"))
+            .unwrap_err()
+            .contains("not recognized"));
+    }
+
+    /// Arbitrary text above a separator is not a table header. netsh
+    /// renders column labels as words laid out in fixed columns (a tab or
+    /// aligned padding between them); notes, error messages, and other
+    /// prose are single-spaced sentences and never anchor a table.
+    #[test]
+    fn arbitrary_text_above_a_separator_is_not_a_table() {
+        // netsh's own closing line, with a single- and a double-group
+        // separator below it.
+        assert_eq!(
+            parse_excluded_tcp_port_ranges("The command completed successfully.\n----------\n"),
+            ExclusionParse::Unrecognized
+        );
+        assert_eq!(
+            parse_excluded_tcp_port_ranges("some arbitrary text\n----------    --------\n"),
+            ExclusionParse::Unrecognized
+        );
+        // A title line is not the column header: output truncated before
+        // its header must not pass as a successful empty scan.
+        assert_eq!(
+            parse_excluded_tcp_port_ranges(
+                "Protocol tcp Port Exclusion Ranges\n----------    --------\n"
+            ),
+            ExclusionParse::Unrecognized
+        );
+        // Prose sneaking between a real header and the separator spoils
+        // the anchor too: the text nearest above the separator is what
+        // has to vouch for the table.
+        assert_eq!(
+            parse_excluded_tcp_port_ranges(
+                "Start Port    End Port\nsome prose line\n----------    --------\n     50000       50010\n"
+            ),
+            ExclusionParse::Unrecognized
+        );
+    }
+
+    /// Numbers never anchor a table: without a word column header above
+    /// it, the separator is meaningless, so rows below it stay rejected.
+    #[test]
+    fn numeric_pairs_without_a_header_never_anchor_a_table() {
+        // A marked pair above the separator, rows below: no header was
+        // ever seen, so nothing becomes a range and the dump — rowless or
+        // not — is unrecognized.
+        assert_eq!(
+            parse_excluded_tcp_port_ranges(
+                "      5357        5357  *\n----------    --------\n     50000       50010\n"
+            ),
+            ExclusionParse::Unrecognized
+        );
+        // Pair directly above the separator, no rows: same verdict.
+        assert_eq!(
+            parse_excluded_tcp_port_ranges(
+                "      5357        5357\n----------    --------\n     50000       50010\n"
+            ),
+            ExclusionParse::Unrecognized
+        );
+    }
+
+    /// Real netsh header layouts — tab-separated labels, the pinned-range
+    /// marker column, title/blank lines, a trailing footnote — all anchor
+    /// their tables, with and without exclusion rows.
+    #[test]
+    fn real_header_layouts_anchor_their_tables() {
+        // Tab-separated labels and separator (netsh's common rendering):
+        // rows parse, and a rowless tab table is a successful empty scan.
+        let tabs = "\
+Protocol tcp Port Exclusion Ranges
+
+Start Port\tEnd Port
+----------\t----------
+\t1030\t\t1131
+      50000      50059\t*
+";
+        assert_eq!(
+            parse_excluded_tcp_port_ranges(tabs),
+            ExclusionParse::Ranges(vec![range(1030, 1131), range(50000, 50059)])
+        );
+        assert_eq!(
+            parse_excluded_tcp_port_ranges("Start Port\tEnd Port\n----------\t----------\n"),
+            ExclusionParse::Ranges(Vec::new())
+        );
+
+        // Pinned-range layout: a leading marker column pads header and
+        // separator with tabs, and rows carry `*` markers on both sides.
+        let pinned =
+            "\r\n\t \tStart Port\tEnd Port\r\n\t\t----------\t----------\r\n\t*\t50000\t\t50059\t \t*\r\n";
+        assert_eq!(
+            parse_excluded_tcp_port_ranges(pinned),
+            ExclusionParse::Ranges(vec![range(50000, 50059)])
+        );
+
+        // The trailing footnote netsh prints when administered exclusions
+        // exist is prose BELOW the table: it never disturbs the rows.
+        let footnote = "\
+Protocol tcp Port Exclusion Ranges
+
+Start Port    End Port
+----------    --------
+      5357        5357
+     50000       50059     *
+* - Administered port exclusions.
+";
+        assert_eq!(
+            parse_excluded_tcp_port_ranges(footnote),
+            ExclusionParse::Ranges(vec![range(5357, 5357), range(50000, 50059)])
+        );
+    }
+
+    /// The header check is structural, so localized netsh output still
+    /// anchors its table: labels are words in the locale's script, laid
+    /// out in the same fixed columns. (The label text is representative,
+    /// not tied to one Windows version's translations — the parser must
+    /// not care what the words say.)
+    #[test]
+    fn localized_style_headers_still_anchor_their_tables() {
+        // Latin-script labels, tab-separated columns.
+        let latin = "Anfangsport\tEndport\n----------\t----------\n\t5357\t\t5357\n";
+        assert_eq!(
+            parse_excluded_tcp_port_ranges(latin),
+            ExclusionParse::Ranges(vec![range(5357, 5357)])
+        );
+
+        // Multi-word labels with the same layout.
+        let multiword = "Port de début\tPort de fin\n----------\t----------\n   2869  2869  *\n";
+        assert_eq!(
+            parse_excluded_tcp_port_ranges(multiword),
+            ExclusionParse::Ranges(vec![range(2869, 2869)])
+        );
+
+        // CJK labels (title line included): wide script, same structure.
+        let cjk = "\
+协议 tcp 端口排除范围
+
+起始端口\t终止端口
+----------\t----------
+1030\t1131
+";
+        assert_eq!(
+            parse_excluded_tcp_port_ranges(cjk),
+            ExclusionParse::Ranges(vec![range(1030, 1131)])
+        );
+
+        // A localized rowless table is still a successful empty scan.
+        assert_eq!(
+            parse_excluded_tcp_port_ranges("起始端口\t终止端口\n----------\t----------\n"),
+            ExclusionParse::Ranges(Vec::new())
         );
     }
 
