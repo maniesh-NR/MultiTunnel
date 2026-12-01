@@ -299,3 +299,39 @@ Design notes at stage open.
 > POSIX-dependent process tests. Mid-stage sandbox revert + scope-violation
 > incident fully remediated (see LEDGER 14:50–15:12Z). Full verdicts:
 > harness/memory/consensus/S1-consensus.md.
+
+## S25 — Windows local TCP port-exclusion detection + listener-port validation `[~]`
+
+User report 2026-11-30: "v0.17 does not start" — diagnostics showed the
+SOCKS listener's bind to 127.0.0.1:10808 failing with WSAEACCES (os error
+10013) across 20 retries; the 0.16.0 diagnostics from the same day failed
+identically, i.e. Windows had shifted its Hyper-V/WSL excluded-port ranges
+over previously-working listener ports. PR #12 added the Settings
+detection; the follow-up hardens parsing, validation, and state handling.
+
+- **Detection**: Settings card runs `netsh int ipv4 show excludedportrange
+  protocol=tcp` (5 s budget) and parses the range table structurally
+  (locale-independent): headers/explanatory text and `*` markers are never
+  ranges; rows are sorted, de-duplicated, and overlaps kept.
+- **Honest failure**: an empty dump, a localized/unknown format, corrupt or
+  reversed-only rows, a non-zero netsh exit, or a timeout are ALL surfaced
+  as "exclusion information unavailable" — never silently as a successful
+  scan with no excluded ports.
+- **Scope**: only the TWO local listener ports (SOCKS/HTTP) are checked;
+  the remote merge-daemon port is a server-side port and is never treated
+  as a local listener (regression-tested).
+- **Replacement flow**: when a listener port is excluded, the card offers
+  candidates outside every excluded range. Applying a replacement ALWAYS
+  re-runs the exclusion scan fresh (ranges shift across reboots — a stale
+  scan must not vouch for a port), validates against exclusions + the
+  other listener, best-effort probes whether another process already
+  listens on the port (non-disruptive loopback CONNECT; the real bind
+  stays the final authority), then persists via `set_settings`.
+- **State consistency**: the in-memory listener port only moves when
+  persistence succeeds; a failed save is reported and the previous port
+  remains in force.
+- Acceptance: parser tests (valid/empty/malformed/unexpected/duplicate/
+  overlap/boundary/whitespace/real-netsh on Windows), validation tests
+  (excluded/collision/occupied/rescan-failure/persistence-failure), merge-
+  port regression test; fmt + clippy `-D warnings` + `cargo check
+  --workspace` green; windows CI runs the real-netsh integration test.

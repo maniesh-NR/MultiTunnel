@@ -7,15 +7,16 @@
 //! Adapters screen).
 
 use iced::widget::{
-    button, canvas, checkbox, column, container, horizontal_space, image, mouse_area, pick_list,
-    row, scrollable, stack, text, text_input, toggler, vertical_space, Canvas,
+    button, canvas, checkbox, column, combo_box, container, horizontal_space, image, mouse_area,
+    pick_list, row, scrollable, stack, text, text_input, toggler, vertical_space, Canvas,
 };
 use iced::{Length, Padding};
 use mt_service::{ProfileView, ServiceState, ThemeMode};
 
 use crate::app::{
-    App, EditField, LatencyState, LogFilter, Message, RuleRow, Screen, TitleMenuItem, BOND_MODES,
-    LOG_LEVELS, MERGE_POLICIES, RATE_HISTORY_LEN, RULE_ACTIONS, RULE_KINDS,
+    App, EditField, LatencyState, LocalPortKind, LogFilter, Message, RuleRow, Screen,
+    TitleMenuItem, BOND_MODES, LOG_LEVELS, MERGE_POLICIES, RATE_HISTORY_LEN, RULE_ACTIONS,
+    RULE_KINDS,
 };
 use crate::graph::{RateGraph, RateGraphStyle};
 use crate::theme as t3;
@@ -2271,6 +2272,136 @@ pub fn settings(app: &App) -> Element<'_> {
         .spacing(10)
         .align_y(iced::Alignment::Center)
     }
+    let mut port_exclusion_card = column![
+        row![
+            text("local TCP port reservations")
+                .size(ts.body_m.size)
+                .color(s.on_surface_variant)
+                .width(Length::Fixed(210.0)),
+            m3_button(
+                if app.checking_tcp_port_ranges {
+                    "Checking…"
+                } else if app.port_replacement_in_flight {
+                    "Applying…"
+                } else {
+                    "Check reserved ports"
+                },
+                !app.checking_tcp_port_ranges && !app.port_replacement_in_flight,
+                ButtonKind::Outlined,
+                Message::CheckExcludedTcpPorts,
+                app
+            ),
+        ]
+        .spacing(10)
+        .align_y(iced::Alignment::Center),
+        text(app.port_exclusion_status.as_deref().unwrap_or(
+            "Checks the local Windows SOCKS and HTTP listener ports against TCP ranges reserved by Windows. Applying a replacement re-checks exclusions, the other listener, and whether something already listens on the port before saving.",
+        ))
+        .size(ts.body_s.size)
+        .color(s.on_surface_variant),
+    ]
+    .spacing(8);
+    if let Some(Ok(ranges)) = app.excluded_tcp_port_ranges.as_ref() {
+        let range_summary = if ranges.is_empty() {
+            "Windows reported no excluded TCP port ranges.".to_string()
+        } else {
+            format!(
+                "Excluded TCP ranges: {}",
+                ranges
+                    .iter()
+                    .map(|range| {
+                        if range.start == range.end {
+                            range.start.to_string()
+                        } else {
+                            format!("{}-{}", range.start, range.end)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        port_exclusion_card = port_exclusion_card.push(
+            text(range_summary)
+                .size(ts.body_s.size)
+                .color(s.on_surface_variant),
+        );
+        for (kind, label, port, combo, input) in [
+            (
+                LocalPortKind::Socks,
+                "SOCKS",
+                app.settings.socks_port,
+                &app.socks_port_combo,
+                &app.socks_port_replacement,
+            ),
+            (
+                LocalPortKind::Http,
+                "HTTP",
+                app.settings.http_port,
+                &app.http_port_combo,
+                &app.http_port_replacement,
+            ),
+        ] {
+            let blocked = port != 0 && ranges.iter().any(|range| range.contains(port));
+            port_exclusion_card = port_exclusion_card.push(
+                text(format!(
+                    "{label} listener port {port}: {}",
+                    if blocked {
+                        "blocked by Windows"
+                    } else {
+                        "not in an excluded range"
+                    }
+                ))
+                .size(ts.body_s.size)
+                .color(if blocked {
+                    s.error
+                } else {
+                    s.on_surface_variant
+                }),
+            );
+            if blocked {
+                let on_input = move |value| Message::PortReplacementChanged(kind, value);
+                let options = combo_box::ComboBox::new(
+                    combo,
+                    "Choose or type an unexcluded port",
+                    None,
+                    move |value| Message::PortReplacementChanged(kind, value),
+                )
+                .on_input(on_input)
+                .padding(6)
+                .width(Length::Fixed(250.0));
+                port_exclusion_card = port_exclusion_card.push(
+                    row![
+                        text(format!("Replace {label} port"))
+                            .size(ts.body_m.size)
+                            .color(s.on_surface_variant)
+                            .width(Length::Fixed(210.0)),
+                        options,
+                        m3_button(
+                            if app.checking_tcp_port_ranges || app.port_replacement_in_flight {
+                                "Applying…"
+                            } else {
+                                "Apply"
+                            },
+                            !input.trim().is_empty()
+                                && !app.checking_tcp_port_ranges
+                                && !app.port_replacement_in_flight,
+                            ButtonKind::Filled,
+                            Message::ApplyPortReplacement(kind),
+                            app,
+                        ),
+                    ]
+                    .spacing(10)
+                    .align_y(iced::Alignment::Center),
+                );
+            }
+        }
+    } else if let Some(Err(error)) = app.excluded_tcp_port_ranges.as_ref() {
+        port_exclusion_card = port_exclusion_card.push(
+            text(format!("Excluded TCP ranges could not be read: {error}"))
+                .size(ts.body_s.size)
+                .color(s.error),
+        );
+    }
     let bond_mode_row = row![
         text("bonding mode")
             .size(ts.body_m.size)
@@ -2308,6 +2439,7 @@ pub fn settings(app: &App) -> Element<'_> {
             .color(s.on_surface_variant),
         port_field(s, &ts, "SOCKS port (0 = ephemeral)", app.settings.socks_port, Message::SocksPortChanged),
         port_field(s, &ts, "HTTP port (0 = ephemeral)", app.settings.http_port, Message::HttpPortChanged),
+        port_exclusion_card,
         port_field(s, &ts, "server merge port (stream mode)", app.settings.merge_port, Message::MergePortChanged),
         bond_mode_row,
         text(

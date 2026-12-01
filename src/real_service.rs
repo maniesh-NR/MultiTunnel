@@ -1988,6 +1988,62 @@ impl MtService for RealService {
         SettingsFile::load(&self.core.paths.settings_file()).settings
     }
 
+    async fn excluded_tcp_port_ranges(&self) -> Result<Vec<mt_service::TcpPortRange>, String> {
+        #[cfg(windows)]
+        {
+            // One executed netsh attempt, mapped by the platform-independent
+            // pipeline (`exclusion_ranges_from_netsh`) — the attempt shape is
+            // injected there, so every failure mode (timeout, spawn failure,
+            // non-zero exit, unrecognized output) is unit-tested without
+            // Windows; only the execution itself is Windows-specific.
+            let attempt = match tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::process::Command::new("netsh")
+                    .args(["int", "ipv4", "show", "excludedportrange", "protocol=tcp"])
+                    .output(),
+            )
+            .await
+            {
+                Err(_) => crate::port_exclusions::NetshScan::Failed(
+                    "netsh TCP port-exclusion check timed out".to_string(),
+                ),
+                Ok(Err(e)) => crate::port_exclusions::NetshScan::Failed(format!(
+                    "could not run netsh TCP port-exclusion check: {e}"
+                )),
+                Ok(Ok(output)) => crate::port_exclusions::NetshScan::Ran {
+                    success: output.status.success(),
+                    status: output.status.to_string(),
+                    stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                },
+            };
+            crate::port_exclusions::exclusion_ranges_from_netsh(attempt)
+        }
+        #[cfg(not(windows))]
+        {
+            Err("TCP port-exclusion checks are available on Windows only".to_string())
+        }
+    }
+
+    async fn listener_port_occupied(&self, port: u16) -> bool {
+        // Best-effort CONNECT probe against the loopback: a completed TCP
+        // connect proves SOMETHING accepts connections on that port, while
+        // any failure (refused, filtered, timeout) just means "probably
+        // free". It never binds, so it cannot disturb an existing listener
+        // (MultiTunnel's own included). The real listener bind in the data
+        // path stays the final authority — a port that probes free can be
+        // bound by another process a moment later.
+        if port == 0 {
+            return false;
+        }
+        let probe = tokio::time::timeout(
+            Duration::from_millis(500),
+            tokio::net::TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await;
+        matches!(probe, Ok(Ok(_)))
+    }
+
     async fn set_settings(&self, settings: SettingsView) -> Result<(), String> {
         let mut file = SettingsFile::load(&self.core.paths.settings_file());
         let autostart_changed = file.settings.autostart != settings.autostart;
