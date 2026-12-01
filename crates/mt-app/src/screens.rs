@@ -2281,10 +2281,12 @@ pub fn settings(app: &App) -> Element<'_> {
             m3_button(
                 if app.checking_tcp_port_ranges {
                     "Checking…"
+                } else if app.port_replacement_in_flight {
+                    "Applying…"
                 } else {
                     "Check reserved ports"
                 },
-                !app.checking_tcp_port_ranges,
+                !app.checking_tcp_port_ranges && !app.port_replacement_in_flight,
                 ButtonKind::Outlined,
                 Message::CheckExcludedTcpPorts,
                 app
@@ -2375,8 +2377,14 @@ pub fn settings(app: &App) -> Element<'_> {
                             .width(Length::Fixed(210.0)),
                         options,
                         m3_button(
-                            "Apply",
-                            !input.trim().is_empty(),
+                            if app.checking_tcp_port_ranges || app.port_replacement_in_flight {
+                                "Applying…"
+                            } else {
+                                "Apply"
+                            },
+                            !input.trim().is_empty()
+                                && !app.checking_tcp_port_ranges
+                                && !app.port_replacement_in_flight,
                             ButtonKind::Filled,
                             Message::ApplyPortReplacement(kind),
                             app,

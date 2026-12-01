@@ -1991,35 +1991,33 @@ impl MtService for RealService {
     async fn excluded_tcp_port_ranges(&self) -> Result<Vec<mt_service::TcpPortRange>, String> {
         #[cfg(windows)]
         {
-            let output = tokio::time::timeout(
+            // One executed netsh attempt, mapped by the platform-independent
+            // pipeline (`exclusion_ranges_from_netsh`) — the attempt shape is
+            // injected there, so every failure mode (timeout, spawn failure,
+            // non-zero exit, unrecognized output) is unit-tested without
+            // Windows; only the execution itself is Windows-specific.
+            let attempt = match tokio::time::timeout(
                 Duration::from_secs(5),
                 tokio::process::Command::new("netsh")
                     .args(["int", "ipv4", "show", "excludedportrange", "protocol=tcp"])
                     .output(),
             )
             .await
-            .map_err(|_| "netsh TCP port-exclusion check timed out".to_string())?
-            .map_err(|e| format!("could not run netsh TCP port-exclusion check: {e}"))?;
-            if !output.status.success() {
-                let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                return Err(if detail.is_empty() {
-                    format!(
-                        "netsh TCP port-exclusion check failed with {}",
-                        output.status
-                    )
-                } else {
-                    format!("netsh TCP port-exclusion check failed: {detail}")
-                });
-            }
-            match crate::port_exclusions::parse_excluded_tcp_port_ranges(
-                &String::from_utf8_lossy(&output.stdout),
-            ) {
-                crate::port_exclusions::ExclusionParse::Ranges(ranges) => Ok(ranges),
-                crate::port_exclusions::ExclusionParse::Unrecognized => Err(
-                    "netsh output was not recognized as a TCP port-exclusion table — exclusion state is UNKNOWN"
-                        .to_string(),
+            {
+                Err(_) => crate::port_exclusions::NetshScan::Failed(
+                    "netsh TCP port-exclusion check timed out".to_string(),
                 ),
-            }
+                Ok(Err(e)) => crate::port_exclusions::NetshScan::Failed(format!(
+                    "could not run netsh TCP port-exclusion check: {e}"
+                )),
+                Ok(Ok(output)) => crate::port_exclusions::NetshScan::Ran {
+                    success: output.status.success(),
+                    status: output.status.to_string(),
+                    stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                },
+            };
+            crate::port_exclusions::exclusion_ranges_from_netsh(attempt)
         }
         #[cfg(not(windows))]
         {

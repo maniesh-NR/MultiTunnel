@@ -680,6 +680,14 @@ pub struct App {
     pub excluded_tcp_port_ranges: Option<Result<Vec<TcpPortRange>, String>>,
     /// A Windows TCP exclusion scan is currently running.
     pub checking_tcp_port_ranges: bool,
+    /// A replacement-port Apply is in flight END TO END (its re-scan,
+    /// validation, occupied-probe and persistence — until the save
+    /// confirmation or a terminal failure). While set, a second Apply
+    /// (double-click, the other listener, an edited value) and a fresh
+    /// Check are dropped: two concurrent persists would race their
+    /// settings snapshots and could land them out of order. The disabled
+    /// Apply/Check buttons make the drop visible instead of silent.
+    pub port_replacement_in_flight: bool,
     /// Replacement port text for each local listener.
     pub socks_port_replacement: String,
     pub http_port_replacement: String,
@@ -836,6 +844,7 @@ impl App {
             settings_status: None,
             excluded_tcp_port_ranges: None,
             checking_tcp_port_ranges: false,
+            port_replacement_in_flight: false,
             socks_port_replacement: String::new(),
             http_port_replacement: String::new(),
             socks_port_combo: iced::widget::combo_box::State::new(Vec::new()),
@@ -1686,6 +1695,9 @@ impl App {
                 }
             },
             Message::PortReplacementSaved(kind, port, result) => {
+                // The whole Apply operation is over (persisted or failed) —
+                // a new Apply/Check may start.
+                self.port_replacement_in_flight = false;
                 let label = match kind {
                     LocalPortKind::Socks => "SOCKS",
                     LocalPortKind::Http => "HTTP",
@@ -1711,7 +1723,7 @@ impl App {
                 }
             }
             Message::CheckExcludedTcpPorts => {
-                if self.checking_tcp_port_ranges {
+                if self.checking_tcp_port_ranges || self.port_replacement_in_flight {
                     return iced::Task::none();
                 }
                 self.checking_tcp_port_ranges = true;
@@ -1747,10 +1759,15 @@ impl App {
                 // Never trust the cached scan: exclusion ranges shift across
                 // reboots, so EVERY apply re-runs the scan first. A failure
                 // here must NOT fall through to saving the replacement.
-                if self.checking_tcp_port_ranges {
+                // One Apply runs at a time, END TO END: a second Apply (or a
+                // Check) while this one is still between its re-scan and the
+                // save confirmation is dropped — two concurrent persists
+                // would race their settings snapshots.
+                if self.checking_tcp_port_ranges || self.port_replacement_in_flight {
                     return iced::Task::none();
                 }
                 self.checking_tcp_port_ranges = true;
+                self.port_replacement_in_flight = true;
                 self.port_exclusion_status =
                     Some("Re-checking Windows TCP port exclusions…".into());
                 let svc = Arc::clone(&self.service);
@@ -1776,6 +1793,7 @@ impl App {
                         self.port_exclusion_status = Some(format!(
                             "Could not re-check exclusions — {label} port NOT changed: {error}"
                         ));
+                        self.port_replacement_in_flight = false;
                         return iced::Task::none();
                     }
                 };
@@ -1795,6 +1813,7 @@ impl App {
                     Ok(port) => port,
                     Err(message) => {
                         self.port_exclusion_status = Some(message);
+                        self.port_replacement_in_flight = false;
                         return iced::Task::none();
                     }
                 };
@@ -3161,6 +3180,142 @@ mod tests {
             .port_exclusion_status
             .as_deref()
             .is_some_and(|status| status.contains("checked")));
+    }
+
+    /// One Apply at a time, END TO END: while an Apply is between its
+    /// re-scan and the save confirmation, a second Apply (double-click,
+    /// other listener, edited value) and a fresh Check are dropped —
+    /// no second scan is started and no state is mutated. A Check is
+    /// also dropped while the persist phase runs (not just the scan).
+    #[test]
+    fn concurrent_apply_and_check_are_ignored_while_an_apply_is_in_flight() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::new(service, Flags::default());
+        app.socks_port_replacement = "8080".into();
+
+        // First Apply: scan phase starts; the produced task is dropped
+        // (the mock scan never completes in this synchronous test).
+        drop(app.update(Message::ApplyPortReplacement(LocalPortKind::Socks)));
+        assert!(app.checking_tcp_port_ranges);
+        assert!(app.port_replacement_in_flight);
+        assert!(app
+            .port_exclusion_status
+            .as_deref()
+            .is_some_and(|s| s.contains("Re-checking")));
+        drop(crate::screens::settings(&app)); // in-flight render is safe
+
+        // Second Apply (same listener, edited value): dropped.
+        drop(app.update(Message::PortReplacementChanged(
+            LocalPortKind::Socks,
+            "9090".into(),
+        )));
+        drop(app.update(Message::ApplyPortReplacement(LocalPortKind::Socks)));
+        assert!(app.checking_tcp_port_ranges);
+        assert!(app.port_replacement_in_flight);
+        assert!(app
+            .port_exclusion_status
+            .as_deref()
+            .is_some_and(|s| s.contains("Re-checking")));
+
+        // Apply for the OTHER listener: also dropped.
+        drop(app.update(Message::ApplyPortReplacement(LocalPortKind::Http)));
+        assert!(app.port_replacement_in_flight);
+
+        // A fresh Check while the Apply is resolving: dropped too.
+        drop(app.update(Message::CheckExcludedTcpPorts));
+        assert!(app.checking_tcp_port_ranges);
+        assert!(app
+            .port_exclusion_status
+            .as_deref()
+            .is_some_and(|s| s.contains("Re-checking")));
+
+        // The in-flight Apply resolves: validation reads the CURRENT draft
+        // ("9090"), the persist task is dropped at the persist phase…
+        drop(app.update(Message::PortReplacementValidated(
+            LocalPortKind::Socks,
+            Ok(vec![TcpPortRange {
+                start: 10808,
+                end: 10808,
+            }]),
+        )));
+        assert!(!app.checking_tcp_port_ranges); // scan phase over
+        assert!(app.port_replacement_in_flight); // …but the op is not
+        assert!(app
+            .port_exclusion_status
+            .as_deref()
+            .is_some_and(|s| s.contains("saving")));
+
+        // …so a Check and an Apply are STILL dropped during the persist.
+        drop(app.update(Message::CheckExcludedTcpPorts));
+        drop(app.update(Message::ApplyPortReplacement(LocalPortKind::Socks)));
+        assert!(app.port_replacement_in_flight);
+        drop(crate::screens::settings(&app)); // saving render is safe
+
+        // The save confirmation ends the operation: the port moves and a
+        // new Apply/Check becomes possible again.
+        drop(app.update(Message::PortReplacementSaved(
+            LocalPortKind::Socks,
+            9090,
+            Ok(()),
+        )));
+        assert!(!app.port_replacement_in_flight);
+        assert!(!app.checking_tcp_port_ranges);
+        assert_eq!(app.settings.socks_port, 9090);
+
+        drop(app.update(Message::CheckExcludedTcpPorts));
+        assert!(app.checking_tcp_port_ranges);
+        assert!(app
+            .port_exclusion_status
+            .as_deref()
+            .is_some_and(|s| s.contains("Checking")));
+    }
+
+    /// Every TERMINAL failure of an Apply clears the in-flight guard, so a
+    /// failed apply never wedges the card: the user can immediately retry.
+    #[test]
+    fn failed_apply_terminal_paths_release_the_in_flight_guard() {
+        // (a) the re-scan itself failed.
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::new(service, Flags::default());
+        app.port_replacement_in_flight = true;
+        drop(app.update(Message::PortReplacementValidated(
+            LocalPortKind::Socks,
+            Err("netsh TCP port-exclusion check timed out".to_string()),
+        )));
+        assert!(!app.port_replacement_in_flight);
+
+        // (b) the fresh scan succeeded but validation rejected the value.
+        let mut app = App::new(Arc::new(crate::mock::MockService::new()), Flags::default());
+        app.port_replacement_in_flight = true;
+        drop(app.update(Message::PortReplacementValidated(
+            LocalPortKind::Socks,
+            Ok(vec![TcpPortRange {
+                start: 10808,
+                end: 10808,
+            }]),
+        )));
+        assert!(!app.port_replacement_in_flight); // validation rejected the value
+
+        // (c) the persist step failed.
+        let mut app = App::new(Arc::new(crate::mock::MockService::new()), Flags::default());
+        app.port_replacement_in_flight = true;
+        drop(app.update(Message::PortReplacementSaved(
+            LocalPortKind::Socks,
+            8080,
+            Err("settings file is not writable".to_string()),
+        )));
+        assert!(!app.port_replacement_in_flight);
+
+        // After any of them, a new Apply actually starts.
+        let mut app = App::new(Arc::new(crate::mock::MockService::new()), Flags::default());
+        app.port_replacement_in_flight = true;
+        drop(app.update(Message::PortReplacementSaved(
+            LocalPortKind::Socks,
+            8080,
+            Err("x".to_string()),
+        )));
+        drop(app.update(Message::ApplyPortReplacement(LocalPortKind::Socks)));
+        assert!(app.port_replacement_in_flight);
     }
 
     /// `--smoke` flag parsing.
