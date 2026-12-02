@@ -363,3 +363,154 @@ detection; the follow-up hardens parsing, validation, and state handling.
   single-spaced prose never has); headerless/malformed output is an
   UNKNOWN exclusion state, localized output keeps parsing, and the
   real-netsh integration test stayed green on the windows runner.
+
+> RELEASE TRACKING: S25 (b5bf3b0) and its header-validation follow-up
+> (183cd55) are merged AFTER the v0.18.0 tag — neither is in a tagged
+> release yet. Both ride the NEXT appropriate tagged release together
+> with S26 below; no premature version bump.
+
+## S26 — mt-bond carrier-lifecycle race: the documented "no live bond carrier" flake `[~]`
+
+The PROJECT_MEMORY top backlog (recorded at S19, recurred at S11/S16/
+S17/S18/S19/S21/S25×2): `carrier_death_mid_stream`'s second-half write
+(and `echo_roundtrip_1mib`'s write) failed with "bond send failed: no
+live bond carrier" on GitHub runners while another carrier was healthy
+— never reproduced locally. Root causes (all reproduced
+deterministically pre-fix this stage, all in `crates/mt-bond`):
+
+- **R1 — sweeper false death (the thrash generator):** the keepalive
+  ping loop gated on `alive()` but sent via `send_bytes`, which demands
+  `usable()` (alive AND verified). A respawned client carrier is
+  alive-but-unverified until its verify-pong returns, so any 1 s sweep
+  tick landing in that window death-reported the HEALTHY carrier
+  ("ping send failed"), killing freshly respawned slots and forcing
+  re-dial cycles (reproduced: a daemon answering pongs 1.5 s late —
+  slower than one tick — kept the slot from EVER re-verifying).
+- **R2 — torn pick (the observed error):** `pick_carrier` snapshotted
+  the usable set, picked a carrier, then RE-READ the table and returned
+  None if the pick died in between — while OTHER carriers were healthy.
+  Callers surfaced that as "no live bond carrier", failing session
+  writes (client) and breaking the daemon's echo pump (server).
+  Reproduced: a flag-flipping stress harness against the old pick.
+- **R4 — stale death reports (the storm):** a respawn REPLACES a slot's
+  carrier, but death reports from the replaced carrier's tasks carried
+  only the slot index — arriving after the replacement they flipped
+  the FRESH occupant's alive flag, killing healthy replacement carriers
+  and cascading into a respawn storm (the instrumentation trail that
+  explained the runner-only character: slow I/O stretches report
+  processing across replacement boundaries).
+- **R3 — parked replay frames (the loss amplifier):** when a death
+  found no usable carrier, the death handler PARKED the unacked frames
+  — and nothing ever replayed them once carriers returned: they could
+  only end in the 10 s stall-close. Reproduced: both carriers dying
+  mid-stream lost the whole in-flight window (0/524288 bytes) despite
+  full carrier recovery — the D17 recovery story ("a Wi-Fi blip must
+  not kill the tunnel") lost exactly these bytes.
+- **R5 — the underflow ACK (the silent killer, found LAST — CI run
+  46655844863 still failed 24 KiB/0 B after R1–R4 were fixed):** the
+  cumulative ACK is "received in order through `expected() - 1`"; with
+  NOTHING delivered yet that underflows to 0 — which the sender reads as
+  "seq 0 was received" and deletes from its replay map. The failure
+  needs an out-of-order FIRST frame (seq > 0 arriving while seq 0 is
+  stranded in the blackout — exactly the recovery-test condition): the
+  receiver buffers the whole stream at the seq-0 gap, acks "through 0",
+  the sender drops the never-delivered seq 0, and the gap becomes
+  permanent. Reproduced with socket-boundary instrumentation: the client
+  received echo seqs 1..34 while its spurious `Ack seq=0` deleted echo
+  seq 0 server-side (`ACKR session=1 seq=0 34->33` with 34->33 the ONLY
+  ack removal in the flush window) — CLOSE then truncated 512 KiB to 0.
+
+Fixes (S26, `crates/mt-bond/src/endpoint.rs` only):
+
+- Carriers carry a GENERATION (monotonic, endpoint-scoped). Death
+  reports and unacked-frame tags carry it; `carrier_died` ignores
+  reports whose generation does not match the current occupant (a
+  replaced carrier's tasks can never kill its replacement), and a
+  frame is only "in flight" while its tagged carrier object still
+  occupies the slot AND is usable.
+- The keepalive ping loop pings only USABLE carriers (an unverified
+  carrier's own verify ping — the S11 probe — is already in flight;
+  the pong timeout guards the rest).
+- `pick_carrier` RE-SNAPSHOTS on a torn pick (bounded budget): None is
+  returned only when a fresh snapshot is genuinely empty.
+- The sweeper runs a stranded-frame recovery pass every tick: unacked
+  frames whose tagged carrier is gone (replaced or dead) are re-tagged
+  onto a usable carrier; with none, they are PARKED under a sentinel
+  tag and retried each tick — a parked frame rides the first carrier
+  that verifies after a respawn. The death handler delegates to the
+  same generalized replay.
+- Session writes during a TOTAL blackout park the frame (sentinel tag)
+  instead of erroring the session: the daemon pump treats a send error
+  as target EOF and `close_session(Eof, notify_peer)` tears the tunnel
+  down — orphaning every unacked frame on BOTH ends (the peer destroys
+  its unacked map on the CLOSE). A transient blackout must never kill
+  the session that outlives it; a bond that never recovers is still
+  bounded by the receiver's stall timeout and the bond idle-GC.
+- `flush_then_close` is an ACTIVE retransmission window: `close_session`
+  removes the session from the map before spawning the flush task, so
+  the sweeper's stranded-frame pass can no longer see it — the flush
+  loop therefore runs the same replay every 25 ms poll until its unacked
+  map drains. CLOSE is still never sent before the flush window ends; a
+  CLOSE must never overtake the retransmission it precedes.
+- An empty reorder stream sends NO cumulative ACK (`expected() == 0`
+  returns before the coalescer): silence is the only honest cumulative
+  ACK for "nothing received in order yet".
+- The close-flush's final CLOSE send is no longer fire-and-forget: the
+  CLOSE is re-sent whenever the carrier it was queued on stops being
+  usable (the receiver's close is idempotent — duplicates harmless),
+  and BOTH close-path windows (flush + CLOSE delivery) are
+  liveness-aware under a single `CLOSE_GRACE_TIMEOUT` (30 s — several
+  full respawn + verify cycles) instead of a hard 3 s box: a blackout
+  that outlived the old budget expired both windows with the CLOSE
+  never queued, and a fully-caught-up peer (no reorder gap, so its
+  stall sweeper never fires) waited for an EOF that never came — the
+  alternating 90 s outer-deadline CI wedges with every data assertion
+  passing.
+
+Tests: pick-never-None concurrent-flip stress unit test (reproduces R2
+against the old pick — 100k picks under a flag-flipping thread);
+`slow_verify_pong_is_not_a_carrier_death` (R1: a frame-speaking daemon
+that pongs 1.5 s late; the slot must recover with exactly one respawn
+dial — pre-fix it never re-verifies and dials explode);
+`simultaneous_carrier_death_recovers_in_flight_data` (R3+R4: both
+carriers die mid-stream with unacked frames in flight; after the
+respawns verify, the FULL payload echoes back byte-for-byte — pre-fix
+0/524288); `empty_reorder_stream_never_sends_a_spurious_ack` (R5: a
+fake carrier peer delivers Data seq=1 with NO seq 0 ever, then pings
+every sweep — the receiver must stay silent across several coalesced-
+ACK flush windows; against the underflow it acks "(session 1, seq 0)"
+within one window). All 6 pre-existing integration tests unchanged and
+green.
+
+Acceptance: fmt clean; host + windows-gnu clippy -D warnings clean;
+workspace 558/0 (555 + 3 new); vendored iced 6/0; zigbuild PE32+ ×4 +
+linux ELF; `gui --smoke` exit 0; mt-bond integration green 8
+consecutive runs incl. --test-threads=8 on the 2-core host; all four
+required CI checks green on the PR head. Status flips to [x] at stage
+close (backup ritual, post-merge).
+
+R5 follow-up acceptance (D32): fmt clean; host + windows-gnu clippy
+(zig 0.14.1 shims) -D warnings clean; workspace 559/0 (555 + 4 new);
+`git diff --check` clean; mt-bond integration after the fix: serial
+--test-threads=1 ×50 (one unrelated outer-deadline carrier-recovery
+wedge, zero data-loss failures), --test-threads=8 ×3, 16 concurrent
+processes ×2 — zero data-loss failures (pre-fix: ~60-80% of serial
+runs lost the payload); the new regression test verified to FAIL
+against the buggy code (spurious `(session 1, seq 0)` ack recorded).
+CI on 449dd68: lint + cross-check + test (ubuntu) GREEN — the Linux
+data-loss leg is fixed; test (windows) hit the outer 90 s deadline
+with every data assertion passing (the fire-and-forget CLOSE liveness
+hole above) — the CLOSE hardening + a fresh run turned windows GREEN.
+CI on the first CLOSE-retry attempt (run 46682340080): windows GREEN;
+ubuntu wedged `carrier_death_mid_stream` the same way (the retry did
+not cover a CLOSE queued onto a carrier that died before flushing —
+the death-aware resend above closes that hole). CI on 20c59d6 (death-
+aware resend): windows GREEN again; ubuntu then wedged
+`simultaneous_carrier_death` at its outer 90 s deadline with the SAME
+all-data-assertions-pass signature — root cause PROVEN with a
+deterministic gated-blackout test: a full round-trip, both carriers
+killed, respawns gated behind 4.5 s (> the whole old 3 s budget),
+shutdown inside the blackout — pre-fix the CLOSE was never queued and
+the peer hung to the 60 s outer deadline; with the grace windows the
+test passes in ~4.7 s (`close_is_delivered_when_carrier_recovery_
+outlives_the_close_budget`).
