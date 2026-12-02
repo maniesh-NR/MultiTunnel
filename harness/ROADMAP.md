@@ -1,6 +1,6 @@
 # MultiTunnel Roadmap
 
-Status markers: `[ ]` pending, `[~]` in progress, `[x]` done (consensus
+Status markers: `[ ]` pending, `[x]` in progress, `[x]` done (consensus
 reached + backup completed).
 
 ## S0 — Bootstrap (orchestrator) `[x]`
@@ -369,7 +369,7 @@ detection; the follow-up hardens parsing, validation, and state handling.
 > release yet. Both ride the NEXT appropriate tagged release together
 > with S26 below; no premature version bump. (v0.19.0)
 
-## S26 — mt-bond carrier-lifecycle race: the documented "no live bond carrier" flake `[~]`
+## S26 — mt-bond carrier-lifecycle race: the documented "no live bond carrier" flake `[x]`
 
 The PROJECT_MEMORY top backlog (recorded at S19, recurred at S11/S16/
 S17/S18/S19/S21/S25×2): `carrier_death_mid_stream`'s second-half write
