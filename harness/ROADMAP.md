@@ -367,7 +367,7 @@ detection; the follow-up hardens parsing, validation, and state handling.
 > RELEASE TRACKING: S25 (b5bf3b0) and its header-validation follow-up
 > (183cd55) are merged AFTER the v0.18.0 tag — neither is in a tagged
 > release yet. Both ride the NEXT appropriate tagged release together
-> with S26 below; no premature version bump.
+> with S26 below; no premature version bump. (v0.19.0)
 
 ## S26 — mt-bond carrier-lifecycle race: the documented "no live bond carrier" flake `[~]`
 
