@@ -930,6 +930,59 @@ async fn domain_targets_dial_through_the_daemon() {
     .expect("deadline: domain_targets wedged (documented runner flake — see LEDGER)");
 }
 
+/// S26 follow-up (D.6 regression): a HEALTHY close must not burn the close
+/// grace. The old close path removed the session from the session map
+/// BEFORE flushing its unacked tail — the tail ACKs (coalesced, flushed by
+/// the peer's 1 s heartbeat) arrived for a session nobody could look up
+/// anymore, were dropped, and the flush waited out the ENTIRE 30 s
+/// `CLOSE_GRACE_TIMEOUT` before sending the CLOSE. Every
+/// `write → shutdown → read_to_end` exchange took ~30 s on BOTH platforms
+/// (measured: `domain_targets_dial_through_the_daemon` and
+/// `one_dead_link_still_yields_a_working_bond` at exactly 30 s each; the
+/// residual 60 s/90 s outer-deadline CI failures were this burn plus
+/// runner load — not a platform flake). With the fix the flush drains on
+/// the peer's next heartbeat ACK (~1 s) and the CLOSE follows at once.
+/// The small tail (< 8 frames, below the ACK coalescing threshold) is
+/// exactly the shape whose ACK is coalesced — the discriminator.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn healthy_close_completes_well_inside_the_grace_period() {
+    tokio::time::timeout(Duration::from_secs(25), async {
+        let (daemon_addr, _daemon) = spawn_daemon().await;
+        let echo = spawn_echo().await;
+        let (links, _a, _b) = bond_links(daemon_addr);
+        let bond = BondOutbound::new(links, merge_target(daemon_addr));
+        bond.ensure_carriers(Duration::from_secs(5))
+            .await
+            .expect("carriers established");
+
+        let payload = blob(4 * 1024, 0x6D);
+        let mut stream = bond.connect(&tcp_target(echo)).await.expect("connect");
+        stream.write_all(&payload).await.expect("write");
+        stream.shutdown().await.expect("shutdown write side");
+
+        // The close path this measures: the daemon-side flush of the
+        // reverse tail (the frame that used to burn the full grace).
+        let t0 = std::time::Instant::now();
+        let mut received = Vec::with_capacity(payload.len());
+        stream
+            .read_to_end(&mut received)
+            .await
+            .expect("read to end");
+        let close_latency = t0.elapsed();
+        assert_eq!(received.len(), payload.len(), "echo length matches");
+        assert_eq!(received, payload, "echo content matches");
+        assert!(
+            close_latency < Duration::from_secs(12),
+            "healthy close burned {close_latency:?} — the tail ACK is \
+             dropped for the closing session again (D.6: the old burn \
+             was the full 30 s CLOSE_GRACE_TIMEOUT)"
+        );
+        bond.shutdown();
+    })
+    .await
+    .expect("deadline: healthy-close probe wedged");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_dead_link_still_yields_a_working_bond() {
     let (daemon_addr, _daemon) = spawn_daemon().await;

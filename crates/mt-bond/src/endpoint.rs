@@ -118,6 +118,20 @@ const PARKED_CARRIER: usize = usize::MAX;
 /// S26: generation paired with [`PARKED_CARRIER`] (never matches a live
 /// carrier's generation).
 const PARKED_GENERATION: u64 = u64::MAX;
+/// S26 follow-up (D.7): per-session cap on PARKED frames — frames parked
+/// in a total blackout bypass the bounded writer-channel backpressure
+/// (`WRITER_QUEUE` only throttles frames actually queued onto a carrier),
+/// so an app that keeps writing into a dead bond parked without bound.
+/// A healthy bond NEVER parks (a park needs `pick_carrier() == None`,
+/// i.e. no usable carrier at that instant), so this cap cannot trip on a
+/// legitimate large transfer. At [`frame::MAX_PAYLOAD`] per frame the cap
+/// bounds the parked backlog at ≈ 16 MiB per session — the same budget as
+/// [`REORDER_CAP`] and [`APP_BACKLOG_CAP`] on the receiving side. When the
+/// cap trips the session is FAILED with `CloseReason::Error` and the
+/// write surfaces an error to the app — a clearly defined failure, never
+/// a silent discard (the parked frames that made it in are still flushed
+/// when a carrier returns).
+const PARKED_FRAME_CAP: usize = 1024;
 
 /// S26: a carrier-death report — the dying carrier's slot index plus
 /// GENERATION (a respawn REPLACES the slot, so the index alone cannot say
@@ -1293,9 +1307,16 @@ impl Endpoint {
     /// blackout is TRANSIENT (carriers respawn), the session must outlive
     /// it. A bond that never recovers is still bounded by the receiver's
     /// stall timeout and the bond idle-GC.
+    ///
+    /// S26 follow-up (D.7): the one exception is the parked backlog cap
+    /// (see [`PARKED_FRAME_CAP`]) — a write that would park the session's
+    /// [`PARKED_FRAME_CAP`]+1st frame fails the session instead of
+    /// buffering it without bound (an unbounded park silently bypasses
+    /// the writer-channel backpressure); that is a defined failure, not
+    /// a silent discard.
     pub(crate) async fn send_tracked(
-        &self,
-        session: &Session,
+        self: &Arc<Self>,
+        session: &Arc<Session>,
         kind: Kind,
         seq: u64,
         payload: Vec<u8>,
@@ -1309,8 +1330,8 @@ impl Endpoint {
     /// bytes are cloned once for the replay map (`unacked` needs its own
     /// copy for carrier-death replay; the queue consumes the original).
     pub(crate) async fn send_tracked_slice(
-        &self,
-        session: &Session,
+        self: &Arc<Self>,
+        session: &Arc<Session>,
         kind: Kind,
         seq: u64,
         payload: &[u8],
@@ -1340,16 +1361,45 @@ impl Endpoint {
         }
         // No usable carrier (or every pick went stale): PARK the frame —
         // still owned by the replay map, replayed by the sweeper's next
-        // pass once any carrier verifies. Never report failure: the
-        // session must outlive the blackout (see the doc comment).
+        // pass once any carrier verifies. Report failure only when the
+        // parked cap below trips: otherwise the session must outlive the
+        // blackout (see the doc comment).
+        //
+        // D.7: a blackout must not turn into unbounded parking — the
+        // writer-channel backpressure is bypassed here, so an app that
+        // keeps writing into a dead bond would buffer without bound.
+        // Cap the parked backlog per session (PARKED frames only —
+        // in-flight frames are already bounded by the writer queues):
+        // the LAST frame over the cap fails the session with a defined
+        // Error (surfaced to the app's write AND read side, and to the
+        // peer when a carrier returns) instead of growing `unacked`
+        // forever. The check lives in the park path only — a healthy
+        // bond never parks, so a legitimate large transfer cannot trip
+        // it, and frames already parked below the cap keep their
+        // recover-on-respawn semantics.
+        {
+            let over_cap = {
+                let un = lock(&session.unacked);
+                un.values().filter(|(c, _, _)| *c == PARKED_CARRIER).count() >= PARKED_FRAME_CAP
+            };
+            if over_cap {
+                self.close_session(session, CloseReason::Error, true).await;
+                return Err(anyhow::anyhow!(
+                    "bond parked-frame cap exceeded ({} frames ≈ {} MiB) — \
+                     no usable carrier for the whole write window",
+                    PARKED_FRAME_CAP,
+                    PARKED_FRAME_CAP * frame::MAX_PAYLOAD / (1024 * 1024)
+                ));
+            }
+        }
         lock(&session.unacked).insert(seq, (PARKED_CARRIER, PARKED_GENERATION, bytes));
         Ok(())
     }
 
     /// Client session open: OPEN is seq 0 of the client→server direction.
     pub(crate) async fn open_remote(
-        &self,
-        session: &Session,
+        self: &Arc<Self>,
+        session: &Arc<Session>,
         target: &mt_net::TargetAddr,
     ) -> anyhow::Result<()> {
         let seq = session.next_seq.fetch_add(1, Ordering::Relaxed);
@@ -1359,7 +1409,11 @@ impl Endpoint {
     }
 
     /// Split `bytes` into ≤MAX_PAYLOAD DATA frames and send them.
-    pub(crate) async fn send_data(&self, session: &Session, bytes: &[u8]) -> anyhow::Result<()> {
+    pub(crate) async fn send_data(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        bytes: &[u8],
+    ) -> anyhow::Result<()> {
         if bytes.is_empty() || session.closed() {
             return Ok(());
         }
@@ -1376,12 +1430,27 @@ impl Endpoint {
         Ok(())
     }
 
-    /// Close a session: idempotent; removes it, delivers EOF locally, and
-    /// (when `notify_peer`) sends CLOSE AFTER flushing unacked frames — a
-    /// CLOSE must never overtake in-flight DATA on another carrier, so we
-    /// wait for the cumulative ACKs of everything we sent (liveness-aware
+    /// Close a session: idempotent; delivers EOF locally, and (when
+    /// `notify_peer`) sends CLOSE AFTER flushing unacked frames — a CLOSE
+    /// must never overtake in-flight DATA on another carrier, so we wait
+    /// for the cumulative ACKs of everything we sent (liveness-aware
     /// through carrier blackouts, hard-bounded by
     /// [`CLOSE_GRACE_TIMEOUT`]).
+    ///
+    /// S26 follow-up (D.6): the session stays IN the session map while the
+    /// flush runs and is reaped by [`Endpoint::flush_then_close`] at the
+    /// end of its flush window. The old code removed it HERE — and the ACK
+    /// handler looks sessions up through that map, so the tail ACKs of a
+    /// healthy close arrived AFTER the removal and were dropped: the
+    /// flush then waited on an impossible drain and burned the WHOLE
+    /// 30 s grace on every small-tail close (measured: every
+    /// `write → shutdown → read_to_end` integration test took ~30 s on
+    /// BOTH platforms — the residual 60 s/90 s outer-deadline CI failures
+    /// were this burn plus runner load, not a platform flake). A closing
+    /// session is still `closed()` — inbound DATA is dropped for it and
+    /// the sweeper's stall/backlog passes no-op on the swap guard — only
+    /// ACK processing (and the stranded-frame replay, which the flush
+    /// loop also runs itself) stays reachable.
     pub(crate) async fn close_session(
         self: &Arc<Self>,
         session: &Arc<Session>,
@@ -1391,24 +1460,37 @@ impl Endpoint {
         if session.closed.swap(true, Ordering::Relaxed) {
             return;
         }
-        lock(&self.sessions).remove(&session.id);
         let _ = session.inbound_tx.send(Inbound::Eof(reason));
         if notify_peer {
             let session = Arc::clone(session);
             let this = Arc::clone(self);
-            // Detached: the flush may legitimately take a moment.
+            // Detached: the flush may legitimately take a moment. The
+            // session is reaped at the END of the flush window (see the
+            // D.6 note above); the half-close variant never reaps (the
+            // session keeps reading).
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
-                    this.flush_then_close(session, reason).await;
+                    this.flush_then_close(session, reason, true).await;
                 });
+            } else {
+                // No runtime to run the flush in: nothing will reap it —
+                // degrade to the old immediate removal.
+                lock(&self.sessions).remove(&session.id);
             }
+        } else {
+            // No flush toward the peer (peer-initiated close / pre-dial
+            // failures): nobody else will remove it.
+            lock(&self.sessions).remove(&session.id);
         }
     }
 
     /// Client write-close: no more DATA will be sent on this session, but
     /// the read side keeps flowing until the daemon's final CLOSE. The
     /// CLOSE frame is sent only after our forward data is fully acked
-    /// (overtaking protection — CLOSE is not sequenced).
+    /// (overtaking protection — CLOSE is not sequenced). The session
+    /// STAYS in the session map (it is still reading; the daemon's final
+    /// CLOSE reaps it), so ACKs for its forward tail remain processed —
+    /// the flush drains on the peer's next heartbeat ACK.
     pub(crate) fn half_close_session(self: &Arc<Self>, session: &Arc<Session>) {
         if session.closed.load(Ordering::Relaxed)
             || session.write_closed.swap(true, Ordering::Relaxed)
@@ -1419,14 +1501,31 @@ impl Endpoint {
         let this = Arc::clone(self);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
-                this.flush_then_close(session, CloseReason::Eof).await;
+                this.flush_then_close(session, CloseReason::Eof, false)
+                    .await;
             });
         }
     }
 
     /// Wait until `session`'s unacked frames are acked (bounded), then send
     /// the CLOSE frame.
-    async fn flush_then_close(self: &Arc<Self>, session: Arc<Session>, reason: CloseReason) {
+    ///
+    /// S26 follow-up (D.6): `reap` moves the session's removal out of
+    /// `close_session` to the END of the flush window. The old code removed
+    /// the session before spawning the flush, which made the tail ACKs of a
+    /// HEALTHY close unreachable (the ACK handler routes through the
+    /// session map) — the flush then drained nothing and burned the whole
+    /// 30 s grace on every small-tail close. With `reap`, the session stays
+    /// ACK-reachable through the flush (a healthy close drains on the
+    /// peer's next heartbeat ACK, ~1 s) and is removed the moment the
+    /// window ends. The half-close variant passes `reap = false`: its
+    /// session is still reading — the daemon's final CLOSE reaps it.
+    async fn flush_then_close(
+        self: &Arc<Self>,
+        session: Arc<Session>,
+        reason: CloseReason,
+        reap: bool,
+    ) {
         // The flush window is liveness-aware, not hard-boxed: while unacked
         // frames remain AND every carrier is blacked out, CLOSE must not
         // fire (it would overtake recoverable data — silent truncation).
@@ -1438,31 +1537,42 @@ impl Endpoint {
             if self.is_shutting_down() {
                 return;
             }
-            // S26: `close_session` removed this session from `self.sessions`
-            // before spawning us, so the sweeper's and `carrier_died`'s
-            // stranded-frame replay passes can no longer see it — the
-            // flush used to wait on an impossible drain while parked and
-            // in-flight frames were never retransmitted, then sent
-            // `CLOSE(Eof)`, which the peer reads as a clean EOF: silent
-            // truncation (the CI data-loss signature). The flush window is
-            // therefore an ACTIVE retransmission window; the `Arc` keeps
-            // the session's replay map fully usable. `replay_stranded`
+            // S26: the flush window is an ACTIVE retransmission window —
+            // the loop replays stranded frames every 25 ms poll itself (a
+            // parked frame retransmits onto the first carrier that
+            // verifies after a respawn), so the unacked map actually drains
+            // instead of waiting on frames nobody will retransmit. Since
+            // the D.6 fix the sweeper's and `carrier_died`'s replay passes
+            // can ALSO see a closing session (it stays in the session map
+            // through this window) — a concurrent replay is harmless: the
+            // receiver drops duplicates by design (D17). `replay_stranded`
             // drains everything on one pass when a carrier is usable and
-            // parks (then returns) when none is, so polling it every 25 ms
-            // costs nothing once the map is clean.
+            // parks (then returns) when none is, so polling it costs
+            // nothing once the map is clean.
             self.replay_stranded(&session).await;
             if lock(&session.unacked).is_empty() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+        if reap {
+            // End of the flush window — drained, or the grace expired
+            // (nothing more will be retransmitted for this session:
+            // free the replay bytes, then take the session out of the
+            // map so nothing can look it up anymore). Late ACKs from
+            // here on are moot: the unacked map is empty or abandoned.
+            if !lock(&session.unacked).is_empty() {
+                lock(&session.unacked).clear();
+            }
+            lock(&self.sessions).remove(&session.id);
+        }
         let close = Frame::session(Kind::Close, self.bond_id, session.id, 0, vec![reason as u8])
             .encode_to_vec();
         // S26: the CLOSE is the peer's ONLY EOF signal on this session,
-        // and this session is no longer in `self.sessions` — no sweeper
-        // replay, no `carrier_died` pass can re-send it. A CLOSE that was
-        // never queued (no usable carrier at this instant) or was queued
-        // onto a carrier that died BEFORE its writer flushed the frame
+        // and the flush task is its ONLY sender — the sweeper's replay and
+        // `carrier_died`'s passes only retransmit DATA, never this CLOSE. A
+        // CLOSE that was never queued (no usable carrier at this instant)
+        // or was queued onto a carrier that died BEFORE its writer flushed
         // used to hang a fully-caught-up peer FOREVER: its reorder has no
         // gap, so the stall sweeper never fires and its read waits for an
         // EOF that never comes (the 90 s outer-deadline wedges the CI
@@ -2505,6 +2615,157 @@ mod writer_accounting_tests {
             new_carrier.bytes_up.load(Ordering::Relaxed),
             2048,
             "the replacement writer must credit its own carrier"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// S26 follow-up: close-flush ACK liveness (D.6) + parked-frame cap (D.7)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod close_flush_tests {
+    use super::*;
+
+    /// D.6 regression: the tail ACK of a closing session must stay
+    /// reachable. The old `close_session` removed the session from the
+    /// session map BEFORE spawning the flush, and the ACK handler routes
+    /// through that map — the delayed tail ACK of a healthy close was
+    /// dropped, the flush waited on an impossible drain, and the CLOSE
+    /// went out only after the WHOLE 30 s grace burned (measured: every
+    /// small-tail `write → shutdown → read_to_end` integration test took
+    /// ~30 s on both platforms; the residual CI outer-deadline failures
+    /// were that burn plus runner load).
+    ///
+    /// Deterministic probe: one real TCP carrier, one tracked tail frame
+    /// (unacked), a close with notify_peer, and the tail ACK written by
+    /// the peer AFTER the close began. The CLOSE must arrive on the
+    /// carrier within the 5 s window — against the pre-fix removal the
+    /// ACK is dropped and the CLOSE only exists at t+30 s, so this
+    /// deadline is loud.
+    #[tokio::test]
+    async fn delayed_ack_after_close_still_drains_and_closes() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let ep = Endpoint::server(7);
+
+        // A real loopback socket pair as the carrier: the endpoint's
+        // writer flushes frames to `peer`, and the peer's injected ACK is
+        // processed by the endpoint's reader task (the production path).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let carrier_conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut peer = listener.accept().await.unwrap().0;
+        let carrier_stream: ProxyStream = Box::new(carrier_conn);
+        ep.attach_carrier(carrier_stream, "peer-0".into(), None)
+            .await
+            .expect("carrier attached");
+
+        // A remote session with one unacked tail frame (server→client).
+        let s = ep.create_remote_session(7);
+        ep.send_tracked_slice(&s, Kind::Data, 0, b"tail")
+            .await
+            .expect("tracked tail send");
+
+        // Close toward the peer: the flush window starts with seq 0
+        // unacked and the session still ACK-reachable.
+        ep.close_session(&s, CloseReason::Eof, true).await;
+        assert!(s.closed(), "close_session marks the session closed");
+        assert_eq!(
+            ep.session_count(),
+            1,
+            "still in the map while flushing (D.6)"
+        );
+
+        // The tail ACK arrives AFTER the close began — the coalescer's
+        // heartbeat flush is exactly this shape in production (≤1 s late).
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let ack = Frame::session(Kind::Ack, 7, 7, 0, Vec::new()).encode_to_vec();
+        peer.write_all(&ack).await.unwrap();
+
+        // The CLOSE must ride the carrier promptly. Frames arrive in
+        // write order (HELLO, the tail DATA, then CLOSE) — CLOSE never
+        // overtakes DATA, so seeing DATA before CLOSE also pins the
+        // ordering invariant on the record.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut saw_data = false;
+        let mut saw_close = false;
+        while !saw_close {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the CLOSE never arrived — the delayed tail ACK was dropped \
+                 for the closing session and the flush burned the grace (D.6)"
+            );
+            let read = tokio::time::timeout(
+                Duration::from_millis(250),
+                crate::frame::read_frame(&mut peer),
+            )
+            .await;
+            match read {
+                Ok(Ok(f)) => match f.kind {
+                    Kind::Data => {
+                        assert_eq!(f.seq, 0, "the tail DATA precedes the CLOSE");
+                        saw_data = true;
+                    }
+                    Kind::Close => saw_close = true,
+                    _ => {} // HELLO / PING / PONG traffic
+                },
+                Ok(Err(_)) | Err(_) => {
+                    // EOF would be a defect (the carrier is alive); a
+                    // per-read timeout just loops the deadline poll.
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        }
+        assert!(saw_data, "the CLOSE must never overtake the unacked DATA");
+
+        // The flush window ended → the session was reaped (D.6): nothing
+        // can look it up anymore, so the map is clean.
+        let reap_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while ep.session_count() != 0 {
+            assert!(
+                std::time::Instant::now() < reap_deadline,
+                "the closing session was never reaped after its flush"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// D.7 regression: parking bypasses the bounded writer-channel
+    /// backpressure, so an app that keeps writing into a total blackout
+    /// used to buffer without bound. The parked-frame cap fails the
+    /// session with a defined Error instead — never a silent discard (the
+    /// write surfaces the error; the session is closed for both sides).
+    #[tokio::test]
+    async fn parked_frame_cap_fails_the_session_instead_of_growing_unbounded() {
+        let ep = Endpoint::server(9);
+        // No carrier attached at all: every pick is None, every frame parks.
+        let s = ep.create_remote_session(1);
+        let mut last = Ok(());
+        for seq in 0..=(PARKED_FRAME_CAP as u64) {
+            last = ep
+                .send_tracked_slice(&s, Kind::Data, seq, &[0xA5u8; 1024])
+                .await;
+            if last.is_err() {
+                break;
+            }
+        }
+        let err = last.expect_err("the parked-frame cap must trip");
+        assert!(
+            err.to_string().contains("parked-frame cap exceeded"),
+            "a defined cap failure was expected, got: {err}"
+        );
+        assert!(s.closed(), "the capped session is failed, not parked");
+        assert_eq!(
+            lock(&s.unacked).len(),
+            PARKED_FRAME_CAP,
+            "the parked backlog stays bounded at exactly the cap"
+        );
+        assert!(
+            lock(&s.unacked)
+                .values()
+                .all(|(c, _, _)| *c == PARKED_CARRIER),
+            "the bounded backlog is parked (replayable once a carrier returns)"
         );
     }
 }
