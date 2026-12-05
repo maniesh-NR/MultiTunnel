@@ -40,10 +40,14 @@
    wedge (simultaneous_death #168 windows; domain_targets #169 ubuntu —
    code-identical sibling runs green, the S19-documented flake
    pattern; NOT the D.6 burn, which is verified gone). Suspected
-   ping/ACK-flush starvation under runner load; the integration tests
-   carry no tracing subscriber — init one (env-gated), catch a wedge on
-   a runner, correlate the trace. ~1-in-3 runs on 2026-12-05; costs an
-   empty-commit retrigger each time.
+   ping/ACK-flush starvation under runner load. S28 instrumented the
+   diagnosis path: mt-bond `ci-trace` feature (default off),
+   bond→test registry + env-gated (`MT_BOND_TRACE=1`) subscriber, all
+   11 integration tests registered, independent `diag-trace` CI job
+   (ubuntu+windows) uploads the trace artifact on every outcome.
+   Next move: catch a wedge in a diag-trace run, read the captured
+   trace, and only then claim a root cause. ~1-in-3 runs on
+   2026-12-05; costs an empty-commit retrigger each time.
 
 ## Watch items (updated)
 - ANOTHER sandbox recycle hit after the closeout docs branch was

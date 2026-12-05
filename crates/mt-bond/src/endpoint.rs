@@ -1025,6 +1025,15 @@ impl Endpoint {
                 }
             }
             Kind::Pong => {
+                // S28: pong receipts at trace level — paired with "ping
+                // sent" they prove the heartbeat path was alive (or not)
+                // through a wedge window.
+                tracing::trace!(
+                    bond = self.bond_id,
+                    carrier = _carrier_idx,
+                    seq = frame.seq,
+                    "pong received"
+                );
                 // S14: payloads are >= 8 bytes (16 since the S14 rate
                 // report; older peers echoed exactly 8).
                 if frame.payload.len() >= 8 {
@@ -1224,8 +1233,23 @@ impl Endpoint {
         };
         let ack =
             Frame::session(Kind::Ack, self.bond_id, session.id, seq, Vec::new()).encode_to_vec();
-        if let Err(e) = self.schedule_bytes(ack).await {
-            tracing::debug!(session = session.id, error = %e, "coalesced ack flush failed");
+        match self.schedule_bytes(ack).await {
+            Ok(()) => {
+                // S28: the suspected residual-wedge mechanism is a coalesced
+                // ACK that never leaves (spec: "ping/ACK-flush starvation").
+                // Render every flush that actually happens so a captured
+                // wedge trace shows the LAST ack sent and its wall-clock
+                // gap to the stall.
+                tracing::debug!(
+                    bond = self.bond_id,
+                    session = session.id,
+                    seq,
+                    "coalesced ack flushed"
+                );
+            }
+            Err(e) => {
+                tracing::debug!(session = session.id, error = %e, "coalesced ack flush failed");
+            }
         }
     }
 
@@ -1562,6 +1586,18 @@ impl Endpoint {
             // map so nothing can look it up anymore). Late ACKs from
             // here on are moot: the unacked map is empty or abandoned.
             if !lock(&session.unacked).is_empty() {
+                // S28: a flush window that runs to its FULL budget with
+                // frames still unacked is the wedge signature — without
+                // this line a wedged runner log shows only the test's
+                // outer deadline. Instrumentation only: nothing here
+                // changes the close semantics.
+                let stranded = lock(&session.unacked).len();
+                tracing::warn!(
+                    bond = self.bond_id,
+                    session = session.id,
+                    stranded,
+                    "bond close: flush window expired with frames unacked"
+                );
                 lock(&session.unacked).clear();
             }
             lock(&self.sessions).remove(&session.id);
@@ -1601,7 +1637,19 @@ impl Endpoint {
             }
             match self.pick_carrier() {
                 Some((idx, c)) => {
+                    let first_send = in_flight.is_none();
                     in_flight = Some((idx, c.generation));
+                    // S28: the peer's ONLY EOF signal — render its first
+                    // send so a wedge trace can measure the CLOSE's
+                    // actual delivery latency.
+                    if first_send {
+                        tracing::debug!(
+                            bond = self.bond_id,
+                            session = session.id,
+                            carrier = idx,
+                            "bond close: CLOSE sent (in flight)"
+                        );
+                    }
                     // A failed send (stale pick) keeps the tag: the next
                     // pass re-sends onto a live carrier.
                     let _ = self.send_bytes(idx, close.clone()).await;
@@ -1610,6 +1658,15 @@ impl Endpoint {
                 None => tokio::time::sleep(Duration::from_millis(250)).await,
             }
         }
+        // S28: the delivery window expired without the CLOSE ever sitting
+        // on a usable carrier for a grace beat — the peer's EOF now
+        // depends on its own stall/application timeouts. Instrumentation
+        // only: no close semantics changed.
+        tracing::warn!(
+            bond = self.bond_id,
+            session = session.id,
+            "bond close: CLOSE delivery window expired without confirmed delivery"
+        );
     }
 
     /// Pick a live VERIFIED carrier under the endpoint's scheduling
@@ -1753,7 +1810,10 @@ impl Endpoint {
         if !carrier.alive.swap(false, Ordering::Relaxed) {
             return; // already handled
         }
-        tracing::info!(carrier = idx, why, "bond carrier down");
+        // S28: `bond` renders the line attributable in the diag-trace
+        // CI job even when the event fires after the owning test's
+        // registration guard has dropped.
+        tracing::info!(bond = self.bond_id, carrier = idx, why, "bond carrier down");
         // Replay the dead carrier's unacked frames (S26: the generalized
         // stranded-frame replay — the dead carrier is now !usable, so
         // exactly its frames are stranded; frames tagged to healthy
@@ -1878,7 +1938,12 @@ impl Endpoint {
                     {
                         let verified = self.await_verified(&[idx], VERIFY_PONG_TIMEOUT).await;
                         if !verified.is_empty() {
-                            tracing::info!(carrier = idx, attempt, "bond carrier respawned");
+                            tracing::info!(
+                                bond = self.bond_id,
+                                carrier = idx,
+                                attempt,
+                                "bond carrier respawned"
+                            );
                             return;
                         }
                         tracing::warn!(
@@ -1891,11 +1956,21 @@ impl Endpoint {
                     }
                 }
                 Err(e) => {
-                    tracing::warn!(carrier = idx, attempt, error = %e, "bond carrier respawn dial failed");
+                    tracing::warn!(
+                        bond = self.bond_id,
+                        carrier = idx,
+                        attempt,
+                        error = %e,
+                        "bond carrier respawn dial failed"
+                    );
                 }
             }
         }
-        tracing::warn!(carrier = idx, "bond carrier respawn budget exhausted");
+        tracing::warn!(
+            bond = self.bond_id,
+            carrier = idx,
+            "bond carrier respawn budget exhausted"
+        );
     }
 
     /// Periodic maintenance: carrier-death reports, pings, liveness,
@@ -2015,6 +2090,11 @@ impl Endpoint {
                 payload.extend_from_slice(&inbound_bps.to_le_bytes());
                 let ping = Frame::control(Kind::Ping, self.bond_id, seq, payload).encode_to_vec();
                 let pinged_generation = c.generation;
+                // S28: heartbeat ping sends at trace level — a gap in
+                // this stream in a captured trace localizes sweep
+                // starvation (the sweeper drives pings AND stranded-frame
+                // replays AND ACK flushes).
+                tracing::trace!(bond = self.bond_id, carrier = c.idx, seq, "ping sent");
                 if self.send_bytes(c.idx, ping).await.is_err() {
                     let _ = self
                         .death_tx

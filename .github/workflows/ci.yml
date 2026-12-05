@@ -55,6 +55,49 @@ jobs:
           export AR_x86_64_pc_windows_gnu=/tmp/shims/zig-ar
           cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
 
+  # S28: the residual CI wedge observability job. INDEPENDENT of the `test`
+  # job (no `needs:`) — it runs even when the ordinary workspace test job
+  # fails or times out, which is exactly when the captured trace matters:
+  # the backlog spec (PROJECT_MEMORY "Residual CI wedge") calls for initing
+  # a tracing subscriber in the integration tests and correlating a wedge
+  # on a runner. Same OS matrix as `test`; the bonded integration suite
+  # runs serially with the `ci-trace` feature and `MT_BOND_TRACE=1`, and
+  # the rendered trace is uploaded as an artifact on EVERY outcome.
+  # Failures are NOT suppressed: a diagnostic failure fails this job.
+  diag-trace:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The registry + subscriber unit tests (concurrency, cleanup,
+      # collisions, init/disabled/foreign-subscriber, event limit,
+      # privacy, parallel attribution).
+      - name: trace unit tests
+        run: cargo test -p mt-bond --features ci-trace --lib
+      # The bonded integration suite, serial (attribution is per-bond;
+      # serial runs are primary), trace rendered to stderr and tee'd to
+      # the artifact. `shell: bash` gives `-eo pipefail`, so a test
+      # failure still fails the step through the tee.
+      - name: bonded integration suite with trace
+        shell: bash
+        env:
+          MT_BOND_TRACE: "1"
+          MT_BOND_TRACE_MAX_EVENTS: "30000"
+        run: |
+          cargo test -p mt-bond --features ci-trace --test integration -- --test-threads=1 --nocapture 2>&1 | tee trace.log
+      - name: upload trace artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-trace-${{ matrix.os }}
+          path: trace.log
+          if-no-files-found: warn
+
   cross-check:
     runs-on: ubuntu-latest
     steps:

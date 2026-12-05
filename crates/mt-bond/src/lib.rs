@@ -28,6 +28,10 @@ mod endpoint;
 mod frame;
 mod outbound;
 mod reorder;
+// S28: CI wedge observability — bond→test correlation registry + env-gated
+// trace subscriber. Feature-gated: production builds compile none of it.
+#[cfg(feature = "ci-trace")]
+pub mod trace_registry;
 
 pub use daemon::{serve, BOND_IDLE_GC};
 pub use endpoint::{
