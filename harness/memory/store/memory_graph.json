@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "as_of": "334017e 2026-12-05T16:41:09+06:30",
+  "as_of": "5f9ec21 2026-12-05T20:38:45+06:30",
   "sources": [
     "PROJECT_MEMORY.md",
     "harness/memory/STATE.md",
@@ -11,7 +11,7 @@
     "git (tags + full log)",
     "harness/memory/curated/"
   ],
-  "node_count": 378,
+  "node_count": 381,
   "edge_count": 344,
   "nodes": [
     {
@@ -448,6 +448,26 @@
         {
           "text": "The S25 parser anchored the exclusion table on any dashed separator line alone. A bare '----------' dump — or arbitrary text followed by one — was accepted as a successful scan that found no exclusions, so malformed/truncated netsh output could masquerade as an empty exclusion table (the exact false-safe direction S25 exists to prevent).",
           "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "commit:11f084a",
+      "type": "commit",
+      "title": "docs: release #30 verified (assets digest+identity checked, notes patched), v0.19.0 confirmed unchanged; STATE next-actions updated",
+      "tags": [
+        "2026-12-05"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "11f084a"
+        }
+      ],
+      "passages": [
+        {
+          "text": "docs: release #30 verified (assets digest+identity checked, notes patched), v0.19.0 confirmed unchanged; STATE next-actions updated",
+          "kind": "title"
         }
       ]
     },
@@ -1552,6 +1572,30 @@
       ]
     },
     {
+      "id": "commit:54d5bd2",
+      "type": "commit",
+      "title": "docs: S26 closeout — D.6/D.7 records (D33/D34), ledger completion, v0.19.1 release tracking, memory refresh",
+      "tags": [
+        "2026-12-05"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "54d5bd2"
+        }
+      ],
+      "passages": [
+        {
+          "text": "docs: S26 closeout — D.6/D.7 records (D33/D34), ledger completion, v0.19.1 release tracking, memory refresh",
+          "kind": "title"
+        },
+        {
+          "text": "Completes the missing S26 closeout documentation:",
+          "kind": "body"
+        }
+      ]
+    },
+    {
       "id": "commit:56340a5",
       "type": "commit",
       "title": "backup(s4-implementation): 2026-11-13T07:54:37Z",
@@ -1692,6 +1736,30 @@
         {
           "text": "backup(s6-wave2-gui): 2026-11-17T16:34:36Z",
           "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:5f9ec21",
+      "type": "commit",
+      "title": "Merge pull request #18 from maniesh-NR/s26-closeout-docs",
+      "tags": [
+        "2026-12-05"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "5f9ec21"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Merge pull request #18 from maniesh-NR/s26-closeout-docs",
+          "kind": "title"
+        },
+        {
+          "text": "Docs-only closeout: ROADMAP S26 CLOSEOUT section, DECISIONS D33/D34, LEDGER completion (runs #159-#171, v0.19.0 mismatch, v0.19.1 release + verification), PROJECT_MEMORY compaction + backlog retirement, STATE rewrite, memory-graph nodes. All four required checks green on 11f084a.",
+          "kind": "body"
         }
       ]
     },
@@ -6798,6 +6866,10 @@
         {
           "text": "2026-12-05T10:11Z | RELEASE CORRECTION: PR #17 (release-correction-v0.19.1) bumped [workspace.package] 0.18.0→0.19.1 + the two Cargo.lock workspace entries (mt-app, multitunnel — exactly the v0.18.0 bump convention; no dependency moves). Compiled identity verified post-bump: `multitunnel version` → \"multitunnel 0.19.1\", CLI banner \"MultiTunnel 0.19.1\", mt-app embeds 0.19.1 with ZERO 0.18.0 strings, `mt-app --smoke` exit 0. CI #169 (704a0d7) failed UBUNTU on domain_targets at its 60 s deadline — the S19-documented runner flake (wedged 3× since 2026-11-21 on both OS legs, green in sibling runs of the same commit; #167/#168 passed it in ~1 s) — the S19 hard-deadline guards did their job (loud 60 s failure, not an hour hang); the pre-fix systematic D.6 burn is NOT the mechanism anymore (the other 10 tests ran ≤4.4 s). Empty-commit retrigger 7a28b36 (the f84249e precedent — GitHub's rerun-failed-jobs mechanism stays unused per repo convention): CI #170 4/4 GREEN. MERGED as 334017e; main CI #171 4/4 GREEN on the merge commit. v0.19.1 TAGGED on 334017e (annotated) and pushed; release run #30 (id 47508379867) triggered by the tag.",
           "kind": "body"
+        },
+        {
+          "text": "2026-12-05T12:40Z | RELEASE VERIFICATION + CLOSEOUT DOCS (fresh sandbox after a recycle mid-session — phantom mode-flip working tree restored via `git restore .`, zero content diffs). Release run #30 (47508379867, v0.19.1 → 334017e) verified SUCCESS both legs; the 3 assets download-verified: multitunnel.exe PE32+ x64 identifies as 0.19.1 (7 strings, e.g. \"MultiTunnel 0.19.1 diagnostics\") with ZERO 0.18.0 strings, tray PE32+ x64 (no embedded version string, the v0.17.0-verified tray convention), both merge-server ELFs digest-verified against the release API (aarch64 d098830b…, x86_64 7c8d0119…, zip cd42c105…); release notes hand-patched via the API (4708 chars, the v0.18.0 notes format). v0.19.0 re-audited UNCHANGED (tag → 8f51e58, 3 assets, digests match the 2026-12-02 record: zip 903a6154…, x86_64 9e300757…, aarch64 36c21a3b…). This closeout-docs branch (ROADMAP S26 CLOSEOUT section, DECISIONS D33/D34, LEDGER completion, PROJECT_MEMORY compaction to protocol, STATE rewrite, memory-graph D33/D34 nodes + v0.19.1 release node — test_graph.py 18/18) rides as the final docs PR.",
+          "kind": "body"
         }
       ]
     },
@@ -9981,15 +10053,15 @@
           "kind": "title"
         },
         {
-          "text": "## Current position - Stage: S26 CLOSED (PR #15 → 8f51e58) + the one-session closeout complete: residual CI root cause fixed (D.6 close-flush ACK liveness, PR #16 → cb5b880), parked-frame memory growth capped (D.7, same PR), v0.19.0 version mismatch corrected as v0.19.1 (PR #17 → 334017e, tag v0.19.1 on 334017e). Main HEAD 334017e; main CI #171 4/4 green; release run #30 triggered by the tag. - v0.19.1 content: everything since v0.18.0 — S25 (b5bf3b0 + 183cd55), S26 (R1–R5 + stale-writer D33) + D.6/D.7 closeout (D34). Compiled identity verified pre-tag: `multitunnel version` → \"multitunnel 0.19.1\", CLI banner 0.19.1, mt-app embeds 0.19.1 with zero 0.18.0 strings, `mt-app --smoke` exit 0. - Workspace 564/0; fmt + clippy --workspace -D warnings clean; mt-bond integration 11/11 ×5 (3 serial ~18 s + 2 parallel ~11 s — was 90.9 s before D.6: the systematic 30 s close-flush grace burn is GONE, both OS runners now finish the suite in ≤8 s). - v0.19.0, its tag, release and assets are UNTOUCHED (owner decision); the mismatch is documented (tag cut from a tree whose manifest still said 0.18.0 — the bump-before-tag convention was missed in the S26 rush; every previous release bumped first: v0.17.0→cae3f87, v0.18.0→f12e013).",
+          "text": "## Current position - Stage: S26 CLOSED (PR #15 → 8f51e58) + the one-session closeout complete: residual CI root cause fixed (D.6 close-flush ACK liveness, PR #16 → cb5b880), parked-frame memory growth capped (D.7, same PR), v0.19.0 version mismatch corrected as v0.19.1 (PR #17 → 334017e, tag v0.19.1 on 334017e). Main HEAD 334017e; main CI #171 4/4 green; release run #30 triggered by the tag. - v0.19.1 content: everything since v0.18.0 — S25 (b5bf3b0 + 183cd55), S26 (R1–R5 + stale-writer D33) + D.6/D.7 closeout (D34). Compiled identity verified pre-tag: `multitunnel version` → \"multitunnel 0.19.1\", CLI banner 0.19.1, mt-app embeds 0.19.1 with zero 0.18.0 strings, `mt-app --smoke` exit 0. - Workspace 564/0; fmt + clippy --workspace -D warnings clean; mt-bond integration 11/11 ×5 (3 serial ~18 s + 2 parallel ~11 s — was 90.9 s before D.6: the systematic 30 s close-flush grace burn is GONE, both OS runners now finish the suite in ≤8 s). - v0.19.0, its tag, release and assets are UNTOUCHED (owner decision); the mismatch is documented (tag cut from a tree whose manifest still said 0.18.0 — the bump-before-tag convention was missed in the S26 rush; every previous release bumped first: v0.17.0→cae3f87, v0.18.0→f12e013). - RELEASE VERIFIED (2026-12-05, post-tag audit in a fresh sandbox): run #30 (47508379867, tag v0.19.1 → 334017e) SUCCESS, both legs; 3 assets download-verified — multitunnel.exe PE32+ x64 identifies as 0.19.1 (7 strings, e.g.",
           "kind": "title"
         },
         {
-          "text": "## Next actions 1. Verify release run #30 (the v0.19.1 tag push): both legs green, release published with 3 assets; download-verify the zip (exes must identify as 0.19.1 — \"MultiTunnel 0.19.1\" strings, PE32+ x64) and the two merge-daemon ELFs; hand-patch release notes via the API; confirm v0.19.0 unchanged. 2. Backlog (top): root-cause the RARE residual one-test outer-deadline wedge (simultaneous_death #168 windows; domain_targets #169 ubuntu — code-identical sibling runs green, the S19-documented flake pattern; NOT the D.6 burn, which is verified gone). Suspected ping/ACK-flush starvation under runner load; the integration tests carry no tracing subscriber — init one (env-gated), catch a wedge on a runner, correlate the trace. ~1-in-3 runs on 2026-12-05; costs an empty-commit retrigger each time. 3. Backup ritual (harness/backup.sh s26-closeout) + push after the docs PR merges; update_memory.py at session close.",
+          "text": "## Next actions 1. Merge this docs closeout PR (branch s26-closeout-docs) once all four required CI checks are green; then harness/backup.sh s26-closeout and push; update_memory.py at session close. 2. Backlog (top): root-cause the RARE residual one-test outer-deadline wedge (simultaneous_death #168 windows; domain_targets #169 ubuntu — code-identical sibling runs green, the S19-documented flake pattern; NOT the D.6 burn, which is verified gone). Suspected ping/ACK-flush starvation under runner load; the integration tests carry no tracing subscriber — init one (env-gated), catch a wedge on a runner, correlate the trace. ~1-in-3 runs on 2026-12-05; costs an empty-commit retrigger each time.",
           "kind": "title"
         },
         {
-          "text": "## Watch items (updated) - Disk: 9.9G rootfs — target/ debug tree ~6.6G; clean target/debug/incremental before big rebuilds (hit ENOSPC during the version-verify builds; CARGO_INCREMENTAL=0 helps). - Sandbox recycles: this session reinstalled rustup 1.100.1 at ~/.cargo (PATH export needed per shell); job logs downloadable via the run-level logs endpoint with the embedded token (the job-level endpoint 401s); background jobs die between tool calls — run long builds in the foreground. - The CI retrigger convention: empty commit on the branch (GitHub's rerun-failed-jobs stays unused — repo rule since S26). - rig coordinate discipline unchanged; z-ai CLI quirks unchanged.",
+          "text": "## Watch items (updated) - ANOTHER sandbox recycle hit after the closeout docs branch was pushed (the release-notes patch + asset download-verify ran in the fresh sandbox): rustup gone again, ~/.cargo and mt_env.sh gone again — reinstall rustup 1.100.1 + the zig 0.14.1 cross toolchain before any local cargo gates; working tree may show phantom mode flips (100644→100755, zero content diff) after a recycle — `git restore .` first, never commit them. - Disk: 9.9G rootfs — the fresh sandbox starts at ~1.9G used (target/ gone with the recycle); clean target/debug/incremental before big rebuilds (ENOSPC history); CARGO_INCREMENTAL=0 helps. - job logs downloadable via the run-level logs endpoint with the embedded token (the job-level endpoint 401s); background jobs die between tool calls — run long builds in the foreground. - The CI retrigger convention: empty commit on the branch (GitHub's rerun-failed-jobs stays unused — repo rule since S26). - rig coordinate discipline unchanged; z-ai CLI quirks unchanged.",
           "kind": "title"
         },
         {
