@@ -21,13 +21,21 @@
   said 0.18.0 — the bump-before-tag convention was missed in the S26
   rush; every previous release bumped first: v0.17.0→cae3f87,
   v0.18.0→f12e013).
+- RELEASE VERIFIED (2026-12-05, post-tag audit in a fresh sandbox):
+  run #30 (47508379867, tag v0.19.1 → 334017e) SUCCESS, both legs; 3
+  assets download-verified — multitunnel.exe PE32+ x64 identifies as
+  0.19.1 (7 strings, e.g. "MultiTunnel 0.19.1 diagnostics"), ZERO
+  0.18.0 strings, tray PE32+ x64, both merge-server ELFs
+  digest-verified (aarch64 d098830b…, x86_64 7c8d0119…, zip cd42c105…
+  — match the release API digests); release notes hand-patched via the
+  API (4708 chars, the v0.18.0 notes format). v0.19.0 re-audited
+  UNCHANGED: tag → 8f51e58, 3 assets, digests match the 2026-12-02
+  LEDGER record (zip 903a6154…, x86_64 9e300757…, aarch64 36c21a3b…).
 
 ## Next actions
-1. Verify release run #30 (the v0.19.1 tag push): both legs green,
-   release published with 3 assets; download-verify the zip (exes must
-   identify as 0.19.1 — "MultiTunnel 0.19.1" strings, PE32+ x64) and
-   the two merge-daemon ELFs; hand-patch release notes via the API;
-   confirm v0.19.0 unchanged.
+1. Merge this docs closeout PR (branch s26-closeout-docs) once all four
+   required CI checks are green; then harness/backup.sh s26-closeout
+   and push; update_memory.py at session close.
 2. Backlog (top): root-cause the RARE residual one-test outer-deadline
    wedge (simultaneous_death #168 windows; domain_targets #169 ubuntu —
    code-identical sibling runs green, the S19-documented flake
@@ -36,18 +44,21 @@
    carry no tracing subscriber — init one (env-gated), catch a wedge on
    a runner, correlate the trace. ~1-in-3 runs on 2026-12-05; costs an
    empty-commit retrigger each time.
-3. Backup ritual (harness/backup.sh s26-closeout) + push after the
-   docs PR merges; update_memory.py at session close.
 
 ## Watch items (updated)
-- Disk: 9.9G rootfs — target/ debug tree ~6.6G; clean
-  target/debug/incremental before big rebuilds (hit ENOSPC during the
-  version-verify builds; CARGO_INCREMENTAL=0 helps).
-- Sandbox recycles: this session reinstalled rustup 1.100.1 at
-  ~/.cargo (PATH export needed per shell); job logs downloadable via
-  the run-level logs endpoint with the embedded token (the job-level
-  endpoint 401s); background jobs die between tool calls — run long
-  builds in the foreground.
+- ANOTHER sandbox recycle hit after the closeout docs branch was
+  pushed (the release-notes patch + asset download-verify ran in the
+  fresh sandbox): rustup gone again, ~/.cargo and mt_env.sh gone
+  again — reinstall rustup 1.100.1 + the zig 0.14.1 cross toolchain
+  before any local cargo gates; working tree may show phantom mode
+  flips (100644→100755, zero content diff) after a recycle — `git
+  restore .` first, never commit them.
+- Disk: 9.9G rootfs — the fresh sandbox starts at ~1.9G used (target/
+  gone with the recycle); clean target/debug/incremental before big
+  rebuilds (ENOSPC history); CARGO_INCREMENTAL=0 helps.
+- job logs downloadable via the run-level logs endpoint with the
+  embedded token (the job-level endpoint 401s); background jobs die
+  between tool calls — run long builds in the foreground.
 - The CI retrigger convention: empty commit on the branch (GitHub's
   rerun-failed-jobs stays unused — repo rule since S26).
 - rig coordinate discipline unchanged; z-ai CLI quirks unchanged.
