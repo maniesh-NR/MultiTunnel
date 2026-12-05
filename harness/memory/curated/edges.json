@@ -73,6 +73,36 @@
       "evidence": "agent-curated"
     },
     {
+      "src": "decision:D33",
+      "dst": "decision:D31",
+      "rel": "relates_to",
+      "evidence": "D33 fixes writer accounting for the generation-tagged carriers D31 introduced"
+    },
+    {
+      "src": "decision:D33",
+      "dst": "v0.19.1",
+      "rel": "released_in",
+      "evidence": "424c0d2 (PR #15 branch) is an ancestor of the v0.19.1 tag"
+    },
+    {
+      "src": "decision:D34",
+      "dst": "decision:D31",
+      "rel": "relates_to",
+      "evidence": "D34 works on the close path of the D31 generation-tagged carrier lifecycle"
+    },
+    {
+      "src": "decision:D34",
+      "dst": "decision:D32",
+      "rel": "relates_to",
+      "evidence": "D34 item 1 (D.6) root-causes the residual close-path wedge D32 items 4-5 left behind"
+    },
+    {
+      "src": "decision:D34",
+      "dst": "v0.19.1",
+      "rel": "released_in",
+      "evidence": "cb5b880 (PR #16) and 334017e (PR #17) are both ancestors of the v0.19.1 tag"
+    },
+    {
       "src": "protocol:memory-graph",
       "dst": "protocol:pstack",
       "rel": "implements",

@@ -719,3 +719,91 @@ was not. Root causes, reproduced with socket-boundary instrumentation
    `CLOSE_GRACE_TIMEOUT` (30 s — several full respawn + verify cycles)
    bounds BOTH the flush window and the CLOSE delivery window; a healthy
    close still proceeds immediately. `CLOSE_FLUSH_TIMEOUT` is retired.
+
+## D33 — S26 stale-writer accounting: charge the batch to the carrier object that owns the queue (2026-12-01)
+
+`writer_task()`'s post-batch accounting looked the carrier up by SLOT
+INDEX (`carrier_of(idx)`) after each completed socket write. A respawn
+REPLACES the slot's carrier (death → respawn → attach can all fit
+inside one slow socket write), so a batch finishing after the
+replacement `fetch_sub`'d the old queue's bytes from the REPLACEMENT's
+zeroed `queued` counter (unsigned underflow of `pick_carrier`'s
+backlog input — the scheduler then bypassed the healthy carrier) and
+credited the old bytes to the new carrier's `bytes_up`. Fix (424c0d2):
+`attach_carrier` clones the `Arc<Carrier>` into its own writer task, and
+the accounting lands on the EXACT carrier object whose writer owns the
+queue — a replaced slot's counters are never touched by its
+predecessor's tasks. No other path changed. Regression:
+`stale_writer_accounts_to_its_own_carrier_not_the_replacement` (unit,
+`writer_accounting_tests`): the batch is queued on the old carrier, the
+slot is replaced mid-write, and the old carrier's own `queued` draining
+to zero is the sync point — against the slot-lookup code the deadline
+assert fires (the batch was charged to the replacement) and the
+replacement's counters are proven untouched.
+
+## D34 — S26 closeout: closing sessions stay ACK-reachable through the flush; parked blackout writes are capped (2026-12-05)
+
+The post-audit D.6/D.7 concerns, both CONFIRMED against d951159 and
+fixed in PR #16 (merged cb5b880):
+
+1. **Close-flush ACK liveness (D.6 — the residual CI-wedge root
+   cause).** `close_session` removed the session from the session map
+   BEFORE spawning `flush_then_close`, and the ACK handler routes
+   through that map. A healthy close's tail ACKs are COALESCED (S21 P1:
+   flushed by the peer's 1 s heartbeat), so they arrive AFTER the
+   daemon pump observes the target EOF and removes the session — and
+   are dropped. The flush then waited on an impossible drain and burned
+   the ENTIRE `CLOSE_GRACE_TIMEOUT` (30 s) before sending the CLOSE.
+   Every `write → shutdown → read_to_end` exchange took ~30 s on BOTH
+   platforms (measured pre-fix: domain_targets/one_dead_link at
+   exactly 30 s locally; green CI run #166 showed the same burns
+   30.1 s/60.2 s on ubuntu — runs #163/#164 were this systematic burn
+   plus runner load crossing the 60 s/90 s outer deadlines, NOT a
+   platform flake). Fix: the session stays IN the session map through
+   the flush window — ACKs and the sweeper's/`carrier_died`'s
+   stranded-frame replay passes stay reachable for the closing session
+   (a closing session is `closed()`, so inbound DATA still drops and
+   the stall/backlog sweeps no-op on the swap guard) — and is REAPED at
+   the END of the flush window, where a grace-expired `unacked` map is
+   also CLEARED (those frames will never be retransmitted; the bytes
+   are freed). The half-close variant keeps its session (it is still
+   reading; the daemon's final CLOSE reaps it); the `notify_peer=false`
+   paths remove immediately as before. A healthy close now drains on
+   the peer's next heartbeat ACK (~1 s); the integration suite went
+   90.9 s → 10.1 s local and 38–62 s → 7.7 s on the windows runner.
+2. **Parked-frame cap (D.7).** Parking (S26's blackout write path)
+   bypasses the bounded writer-channel backpressure — `WRITER_QUEUE`
+   only throttles frames actually queued onto a carrier — so an app
+   that keeps writing into a prolonged total blackout parked without
+   bound (`tokio::io::copy` from a fast local source can buffer
+   hundreds of MiB in seconds). `PARKED_FRAME_CAP` (1024 frames ≈
+   16 MiB at `MAX_PAYLOAD` — the same budget as `REORDER_CAP` and
+   `APP_BACKLOG_CAP` on the receiving side): the frame that would park
+   the session's 1025th parked frame FAILS the session with a defined
+   `CloseReason::Error` surfaced to the app's write AND read side (and
+   `CLOSE(Error)` to the peer when a carrier returns) — a defined
+   failure, never a silent discard. A healthy bond never parks (a park
+   needs `pick_carrier() == None`), so a legitimate large transfer
+   cannot trip it; frames parked below the cap keep their
+   recover-on-respawn semantics.
+
+Tests: `delayed_ack_after_close_still_drains_and_closes` (unit — the
+tail ACK injected AFTER the close began must still drain the flush and
+deliver the CLOSE ≤5 s; against the old removal the CLOSE only exists
+at t+30 s), `parked_frame_cap_fails_the_session_instead_of_growing_
+unbounded` (unit), `healthy_close_completes_well_inside_the_grace_
+period` (integration — verified to FAIL against d951159 at the 25 s
+outer deadline, passes ~2 s fixed). All six prior S26 regression tests
+unchanged and green; wire format unchanged (behavior only).
+
+Residual (explicit, unresolved): the rare ONE-TEST outer-deadline
+wedges (simultaneous_death on #168, domain_targets on #169 — both
+code-identical-green in sibling runs) survive: the systematic D.6 burn
+is gone (the other ten tests finish ≤8 s in every run since), but a
+rare stall remains — suspected ping/ACK-flush starvation under runner
+load (a two-burn close ≈60 s matches the signatures); the integration
+tests initialize no tracing subscriber, so CI logs carry no
+observability. Follow-up: init tracing in the tests and correlate one
+wedge. A stall-CLOSE dropped by a blackout outliving both grace
+windows still leaves a no-gap peer's read hanging until its app gives
+up (D32 item 4, unchanged).

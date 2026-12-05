@@ -514,3 +514,59 @@ shutdown inside the blackout — pre-fix the CLOSE was never queued and
 the peer hung to the 60 s outer deadline; with the grace windows the
 test passes in ~4.7 s (`close_is_delivered_when_carrier_recovery_
 outlives_the_close_budget`).
+
+S26 CLOSEOUT (2026-12-05, follow-up session): the audit's two residual
+concerns were CONFIRMED against d951159 and fixed (PR #16, merged
+cb5b880; DECISIONS D34):
+
+- **D.6 — close-flush ACK liveness (the residual CI-wedge root
+  cause).** `close_session` removed the session from the session map
+  before spawning the flush, and the ACK handler routes through that
+  map — the healthy close's COALESCED tail ACKs (peer-heartbeat
+  flushed, arriving after the pump's target-EOF close) were dropped,
+  so the flush burned the whole 30 s `CLOSE_GRACE_TIMEOUT` before the
+  CLOSE. Measured pre-fix: every `write → shutdown → read_to_end`
+  test ~30 s on BOTH platforms (green run #166: 30.1 s/60.2 s on
+  ubuntu); runs #163/#164 were that systematic burn plus runner load
+  crossing the outer deadlines — not a platform flake. Fix: closing
+  sessions stay in the map through the flush window (ACKs + the
+  sweeper's replay passes stay reachable; inbound DATA still drops on
+  `closed()`) and are reaped at the END of the flush window, where a
+  grace-expired unacked map is cleared. Healthy closes now drain in
+  ~1 s; the integration suite went 90.9 s → 10.1 s local, 38–62 s →
+  7.7 s on the windows runner.
+- **D.7 — parked-frame cap.** Blackout parking bypassed the
+  `WRITER_QUEUE` backpressure (unbounded buffering for an app that
+  keeps writing into a dead bond). `PARKED_FRAME_CAP` = 1024 frames
+  (≈16 MiB at MAX_PAYLOAD, the receive-side budget): the 1025th parked
+  frame fails the session with a defined `CloseReason::Error` (write
+  and read side both surfaced, CLOSE(Error) to the peer when a carrier
+  returns — never a silent discard; healthy bonds never park).
+
+Tests +3 (delayed-ACK-after-close unit; parked-cap unit;
+healthy-close-in-grace integration — the last verified to FAIL against
+d951159); all six prior S26 regression tests unchanged and green; the
+wire format is unchanged. CI: #167 (PR) 4/4 green; post-merge main
+#168 failed ONE test (simultaneous_death at its 90 s outer deadline —
+the exact run-#159 signature, code-identical #167 green; the other ten
+tests ≤8 s: the burn is gone). The residual rare one-test wedge
+(simultaneous_death #168, domain_targets #169 — S19-documented flake
+pattern) is UNRESOLVED: suspected ping/ACK-flush starvation under
+runner load; the integration tests carry no tracing subscriber, so CI
+logs have no observability. Do NOT claim it is eliminated.
+
+RELEASE TRACKING UPDATE: v0.19.0 (tagged 8f51e58, 2026-12-02) shipped
+with the workspace version still at 0.18.0 — its binaries' titlebar /
+tray / doctor / CLI / update user-agent all identified as 0.18.0
+(previous releases bumped the version before tagging; the convention
+was missed in the S26 rush). Per the owner decision the tag, release
+and assets were left IMMUTABLE and the correction shipped as v0.19.1:
+PR #17 (workspace 0.18.0 → 0.19.1 + the two Cargo.lock entries, the
+exact v0.18.0 bump convention; compiled identity verified:
+`multitunnel version` → 0.19.1, mt-app embeds 0.19.1, zero 0.18.0
+strings) merged as 334017e; main CI #171 4/4 green; v0.19.1 tagged on
+334017e. v0.19.1 therefore carries: S25 + S26 (R1–R5 + stale-writer
+D33) + the D.6/D.7 closeout (D34). The run #169 domain_targets wedge
+(S19-documented flake) was retriggered by the established empty-commit
+ritual (7a28b36 — GitHub's rerun-failed-jobs stays unused per repo
+convention); #170 4/4 green.

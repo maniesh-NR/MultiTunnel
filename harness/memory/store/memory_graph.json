@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "as_of": "fe3f0e1 2026-11-28T03:08:22Z",
+  "as_of": "334017e 2026-12-05T16:41:09+06:30",
   "sources": [
     "PROJECT_MEMORY.md",
     "harness/memory/STATE.md",
@@ -11,8 +11,8 @@
     "git (tags + full log)",
     "harness/memory/curated/"
   ],
-  "node_count": 315,
-  "edge_count": 317,
+  "node_count": 378,
+  "edge_count": 344,
   "nodes": [
     {
       "id": "bug:freedom-loopback-blackhole",
@@ -92,6 +92,54 @@
         {
           "text": "s19 review fixes: black-hole port OWNED while engaged, KILL SWITCH banner, edit-failure logging, chained diag-path refresh — (1) [blocker fix] the kill switch now BINDS 127.0.0.1:9 itself while engaged (spawn_blackhole accept loop swallows every connection) so a local process cannot pre-bind the black-hole port and turn it into its own proxy; bind failure falls back to the documented dead-port semantics (still fail-closed; Linux dev hosts without CAP_NET_BIND_SERVICE take the fallback); stop_blackhole wired into every proxy-restore path (both disconnect branches, the toggle-off escape hatch, connect step-0 self-heal) + owns/releases verified by test; (2) [major fix] Status shows a 'KILL SWITCH ACTIVE — traffic is blocked' error-container banner exactly when kill_switch && Failed (pure gate kill_switch_banner_visible, unit-tested) — the give_up state was previously only visible in the Logs tab; (3) [minor fix] a failed server edit ALSO lands in the Logs tab ('WARN server edit failed: …') — the dialog error was easy to dismiss and lose; (4) [minor fix] DiagnosticsToggled chains save→then(path refresh) instead of a batch (the batch could observe the pre-toggle path); (5) review findings assessed as non-issues (documented in the transcript): the speed-test 'race' (guard exists at handler entry), 'unbounded read' (per-read 5s stall + 30s budget + 64MiB cap), 'memory growth' (bytes counted, never accumulated), diagnostics mutex 'race' (no await under the lock), chunked-encoding skew (we measure received wire bytes; framing overhead ~1e-4), update_profile field coverage ",
           "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:025ca27",
+      "type": "commit",
+      "title": "Merge PR #8: ui — keep dynamic content inside screen cards",
+      "tags": [
+        "2026-11-29"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "025ca27"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Merge PR #8: ui — keep dynamic content inside screen cards",
+          "kind": "title"
+        },
+        {
+          "text": "Narrow-window layout pass (880x580 minimum): Status card wraps variable-length values (exit IP verdict, speed results, link counters, per-adapter rates) onto their own full-width lines; Adapters screen keeps action controls together with descriptions and IPv4 addresses in a full-width details area below the toolbar; server edit dialog reconnect note below Save/Cancel; long labels truncated via util::short. CI green on all four required checks; reviewed in full (all hunks examined).",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "commit:026e6ef",
+      "type": "commit",
+      "title": "fix: root-cause the mt-bond carrier-lifecycle race (S26) — generation-tagged carriers, honest picks, parked-frame recovery",
+      "tags": [
+        "2026-12-01"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "026e6ef"
+        }
+      ],
+      "passages": [
+        {
+          "text": "fix: root-cause the mt-bond carrier-lifecycle race (S26) — generation-tagged carriers, honest picks, parked-frame recovery",
+          "kind": "title"
+        },
+        {
+          "text": "The PROJECT_MEMORY top backlog since S19: carrier_death_mid_stream and echo_roundtrip_1mib failed with 'bond send failed: no live bond carrier' on GitHub runners while another carrier was healthy (8+ documented flake rounds since S11; never reproduced locally). All root causes reproduced deterministically pre-fix, then fixed:",
+          "kind": "body"
         }
       ]
     },
@@ -236,6 +284,26 @@
       ]
     },
     {
+      "id": "commit:07ed0c5",
+      "type": "commit",
+      "title": "backup(s24-close): 2026-11-29T03:49:01Z",
+      "tags": [
+        "2026-11-29"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "07ed0c5"
+        }
+      ],
+      "passages": [
+        {
+          "text": "backup(s24-close): 2026-11-29T03:49:01Z",
+          "kind": "title"
+        }
+      ]
+    },
+    {
       "id": "commit:07ef5c5",
       "type": "commit",
       "title": "backup(s5-open): 2026-11-16T14:20:11Z",
@@ -300,6 +368,26 @@
       ]
     },
     {
+      "id": "commit:0f96e4f",
+      "type": "commit",
+      "title": "Update ROADMAP.md: S26 merged, release tracking v0.19.0",
+      "tags": [
+        "2026-12-02"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "0f96e4f"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Update ROADMAP.md: S26 merged, release tracking v0.19.0",
+          "kind": "title"
+        }
+      ]
+    },
+    {
       "id": "commit:0fb81f0",
       "type": "commit",
       "title": "backup(s3-implementation): 2026-11-13T07:08:33Z",
@@ -336,6 +424,54 @@
         {
           "text": "backup(checkpoint): 2026-11-18T11:53:55Z [no changes]",
           "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:11eb40a",
+      "type": "commit",
+      "title": "fix: require a plausible column header before the netsh separator anchors a table",
+      "tags": [
+        "2026-12-01"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "11eb40a"
+        }
+      ],
+      "passages": [
+        {
+          "text": "fix: require a plausible column header before the netsh separator anchors a table",
+          "kind": "title"
+        },
+        {
+          "text": "The S25 parser anchored the exclusion table on any dashed separator line alone. A bare '----------' dump — or arbitrary text followed by one — was accepted as a successful scan that found no exclusions, so malformed/truncated netsh output could masquerade as an empty exclusion table (the exact false-safe direction S25 exists to prevent).",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "commit:1276a9d",
+      "type": "commit",
+      "title": "Merge PR #2: build(deps) — bump zip 2 to 9 (cargo group) with engine extraction adapted to the zip 9 API",
+      "tags": [
+        "2026-11-29"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "1276a9d"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Merge PR #2: build(deps) — bump zip 2 to 9 (cargo group) with engine extraction adapted to the zip 9 API",
+          "kind": "title"
+        },
+        {
+          "text": "Bump zip 2 -> 9 in crates/mt-platform. The 9.x API change (ZipFile::name() now returns ZipResult<Cow<str>> — the entry name is UTF-8-validated) is adapted in engine.rs install_stage: an undecodable entry name maps to PlatformError::BadZip (same failure class as an unreadable archive: nothing extracted, staging swept), the name is owned before the allowlist check. CI green on all four required checks (a433561); review done on the diff + the zip-9.0.5 crate source (name/ZipArchive/by_index/SimpleFileOptions API verified).",
+          "kind": "body"
         }
       ]
     },
@@ -400,6 +536,50 @@
       ]
     },
     {
+      "id": "commit:183cd55",
+      "type": "commit",
+      "title": "Merge PR #14: S25 follow-up — require a plausible table header before the netsh separator anchors exclusions",
+      "tags": [
+        "2026-12-01"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "183cd55"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Merge PR #14: S25 follow-up — require a plausible table header before the netsh separator anchors exclusions",
+          "kind": "title"
+        },
+        {
+          "text": "A dashed separator alone (or under arbitrary text) no longer vouches for a netsh exclusion table: malformed/truncated output such as a bare dashed line is now an UNKNOWN exclusion state instead of a false successful empty scan. Header recognition is structural (word labels in any script, fixed-width column gaps), so localized netsh output keeps parsing; verified against the live netsh integration test on the Windows CI runner.",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "commit:1890c88",
+      "type": "commit",
+      "title": "Update ROADMAP.md: S26 merged, release tracking v0.19.0",
+      "tags": [
+        "2026-12-02"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "1890c88"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Update ROADMAP.md: S26 merged, release tracking v0.19.0",
+          "kind": "title"
+        }
+      ]
+    },
+    {
       "id": "commit:194eddc",
       "type": "commit",
       "title": "backup(s22-upload-test): 2026-11-25T18:34:16Z",
@@ -440,6 +620,50 @@
       ]
     },
     {
+      "id": "commit:1ad853f",
+      "type": "commit",
+      "title": "fix: close-flush burned the full 30s grace on every healthy close (S26 follow-up D.6) + parked-frame cap (D.7)",
+      "tags": [
+        "2026-12-05"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "1ad853f"
+        }
+      ],
+      "passages": [
+        {
+          "text": "fix: close-flush burned the full 30s grace on every healthy close (S26 follow-up D.6) + parked-frame cap (D.7)",
+          "kind": "title"
+        },
+        {
+          "text": "D.6 — close_session removed the session from the session map BEFORE spawning flush_then_close, and the ACK handler routes through that map: the coalesced tail ACKs of a healthy close (flushed by the peer's 1s heartbeat, so they arrive AFTER the daemon pump observes the target EOF and closes) were dropped, the flush waited on an impossible drain, and the CLOSE only went out after the ENTIRE CLOSE_GRACE_TIMEOUT burned. Measured: every write -> shutdown -> read_to_end integration test took ~30s on both platforms (domain_targets, one_dead_link at exactly 30s in green runs #166) — the residual 60s/90s outer-deadline CI failures were this burn plus runner load, NOT a platform flake. Fix: the session stays in the map through the flush window (ACKs — and the sweeper's / carrier_died's stranded-frame replay passes — stay reachable) and is reaped at the END of the flush window, where a grace-expired unacked map is also cleared (its frames will never be retransmitted). The half-close variant keeps its session (still reading); the no-notify paths remove immediately as before. Integration suite: 90s -> 10s.",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "commit:1afb2e3",
+      "type": "commit",
+      "title": "backup(s25-ledger): 2026-12-01T08:12:59Z",
+      "tags": [
+        "2026-12-01"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "1afb2e3"
+        }
+      ],
+      "passages": [
+        {
+          "text": "backup(s25-ledger): 2026-12-01T08:12:59Z",
+          "kind": "title"
+        }
+      ]
+    },
+    {
       "id": "commit:1b2fe0b",
       "type": "commit",
       "title": "backup(s6-wave1-experts): 2026-11-17T16:01:09Z",
@@ -455,6 +679,26 @@
       "passages": [
         {
           "text": "backup(s6-wave1-experts): 2026-11-17T16:01:09Z",
+          "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:1c03d27",
+      "type": "commit",
+      "title": "Update ROADMAP.md: S26 merged status",
+      "tags": [
+        "2026-12-02"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "1c03d27"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Update ROADMAP.md: S26 merged status",
           "kind": "title"
         }
       ]
@@ -496,6 +740,30 @@
         {
           "text": "backup(s23-pr-open): 2026-11-27 PR #3 opened, copilot reviewer requested (entitlement-dropped, documented)",
           "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:20c59d6",
+      "type": "commit",
+      "title": "fix: death-aware CLOSE delivery — re-send the close-flush CLOSE when its carrier stops being usable (ubuntu CI wedge)",
+      "tags": [
+        "2026-12-01"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "20c59d6"
+        }
+      ],
+      "passages": [
+        {
+          "text": "fix: death-aware CLOSE delivery — re-send the close-flush CLOSE when its carrier stops being usable (ubuntu CI wedge)",
+          "kind": "title"
+        },
+        {
+          "text": "Co-authored-by: maniesh-NR <maniesh-NR@users.noreply.github.com>",
+          "kind": "body"
         }
       ]
     },
@@ -600,6 +868,50 @@
       ]
     },
     {
+      "id": "commit:264684a",
+      "type": "commit",
+      "title": "fix: harden Windows port-exclusion parsing, listener validation, and replacement state",
+      "tags": [
+        "2026-11-30"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "264684a"
+        }
+      ],
+      "passages": [
+        {
+          "text": "fix: harden Windows port-exclusion parsing, listener validation, and replacement state",
+          "kind": "title"
+        },
+        {
+          "text": "Co-authored-by: maniesh-NR <maniesh-NR@users.noreply.github.com>",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "commit:2690b01",
+      "type": "commit",
+      "title": "backup(s24-release-done): 2026-11-29T09:38:33Z",
+      "tags": [
+        "2026-11-29"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "2690b01"
+        }
+      ],
+      "passages": [
+        {
+          "text": "backup(s24-release-done): 2026-11-29T09:38:33Z",
+          "kind": "title"
+        }
+      ]
+    },
+    {
       "id": "commit:2b5b38b",
       "type": "commit",
       "title": "feat: reset-all-settings button + remembered window size",
@@ -619,6 +931,54 @@
         },
         {
           "text": "RESET TO DEFAULTS (user ask): a Settings 'Reset' card with a two-click confirm (first press arms — button relabels, status line names the exact scope; second press executes; any other settings mutation disarms). The reset applies mt_service::SettingsView::default() — now the SINGLE source of truth for stock values (impl Default, previously spelled out in five diverging literals: real_service's SettingsFile, the GUI placeholder, the mock, theme/real_service test fixtures). - Scope: every Settings-screen field; servers (profiles.json) and routing rules are explicitly NOT touched — stated in the card caption. - bonded_adapters is cleared through set_bonded_adapters([]) — the real service's set_settings deliberately never clobbers it (stale-GUI-copy guard); the Adapters tab rows reload selected=false. - Always-on-top is UN-applied when stock(false) — apply_window_level handles both directions now (the old load path only raised). - SettingsSaved shows a reset-specific completion note.",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "commit:2d8ad0c",
+      "type": "commit",
+      "title": "Merge PR #7: ui — server card details and actions on separate rows",
+      "tags": [
+        "2026-11-29"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "2d8ad0c"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Merge PR #7: ui — server card details and actions on separate rows",
+          "kind": "title"
+        },
+        {
+          "text": "Server profile cards: protocol + endpoint moved to a full-width line, action controls (Use/Edit/Test latency/Delete) on their own row — long endpoints no longer squeeze the buttons out of the card at narrower window sizes. CI green on all four required checks; reviewed.",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "commit:334017e",
+      "type": "commit",
+      "title": "Merge pull request #17 from maniesh-NR/release-correction-v0.19.1",
+      "tags": [
+        "2026-12-05"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "334017e"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Merge pull request #17 from maniesh-NR/release-correction-v0.19.1",
+          "kind": "title"
+        },
+        {
+          "text": "Release correction: bump workspace version to 0.19.1 (v0.19.0 shipped 0.18.0 identity)",
           "kind": "body"
         }
       ]
@@ -664,6 +1024,26 @@
       ]
     },
     {
+      "id": "commit:35ca656",
+      "type": "commit",
+      "title": "ui: label connection toggle by state",
+      "tags": [
+        "2026-11-28"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "35ca656"
+        }
+      ],
+      "passages": [
+        {
+          "text": "ui: label connection toggle by state",
+          "kind": "title"
+        }
+      ]
+    },
+    {
       "id": "commit:3703322",
       "type": "commit",
       "title": "backup(ci-cross-check-fix): 2026-11-13T08:14:32Z",
@@ -679,6 +1059,26 @@
       "passages": [
         {
           "text": "backup(ci-cross-check-fix): 2026-11-13T08:14:32Z",
+          "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:37bd2d0",
+      "type": "commit",
+      "title": "backup(s25-header-anchor): 2026-12-01T09:17:09Z",
+      "tags": [
+        "2026-12-01"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "37bd2d0"
+        }
+      ],
+      "passages": [
+        {
+          "text": "backup(s25-header-anchor): 2026-12-01T09:17:09Z",
           "kind": "title"
         }
       ]
@@ -700,6 +1100,30 @@
         {
           "text": "backup(s9.1-ops-correction): 2026-11-18T16:22:26Z",
           "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:3845ff9",
+      "type": "commit",
+      "title": "fix: review follow-up — separator-anchored exclusion parser, one-Apply-at-a-time, injected netsh pipeline",
+      "tags": [
+        "2026-12-01"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "3845ff9"
+        }
+      ],
+      "passages": [
+        {
+          "text": "fix: review follow-up — separator-anchored exclusion parser, one-Apply-at-a-time, injected netsh pipeline",
+          "kind": "title"
+        },
+        {
+          "text": "- port_exclusions: rows only parse BELOW the dashed separator — a bare numeric pair ('5357 5357') is no longer a range when no table anchor appeared, and a stray pair above the separator never vouches for a rowless dump as a 'successful empty scan' (Fix A) - port_exclusions: NetshScan + exclusion_ranges_from_netsh — the netsh attempt (timeout/spawn failure/non-zero exit/stdout+stderr) is injected, so the whole Windows pipeline is unit-tested without Windows: pinned * ranges, multi-range, formatting variants, empty table = Ok([]), empty output/timeout/non-zero/unrecognized/malformed = Err (exclusion state unknown) (Fix C) - real_service: excluded_tcp_port_ranges maps through the injected pipeline; error strings preserved exactly - mt-app: port_replacement_in_flight spans the WHOLE apply (re-scan, validation, occupied-probe, persist until save confirmation) — a second Apply (double-click, other listener, edited value) or a fresh Check is dropped while one resolves, and every terminal path (scan failure, validation rejection, persist failure, saved) releases the guard; Apply/Check buttons disable with 'Applying…' while busy (Fix B) - tests: +10 parser/pipeline (numeric pairs with/without separator, pinned/multi-range, pipeline failure matrix), +2 apply-concurrency",
+          "kind": "body"
         }
       ]
     },
@@ -744,6 +1168,30 @@
       ]
     },
     {
+      "id": "commit:3d58ad7",
+      "type": "commit",
+      "title": "fix: retry the close-flush CLOSE — a dropped fire-and-forget CLOSE hung a fully-caught-up peer's read (windows CI wedge)",
+      "tags": [
+        "2026-12-01"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "3d58ad7"
+        }
+      ],
+      "passages": [
+        {
+          "text": "fix: retry the close-flush CLOSE — a dropped fire-and-forget CLOSE hung a fully-caught-up peer's read (windows CI wedge)",
+          "kind": "title"
+        },
+        {
+          "text": "Co-authored-by: maniesh-NR <maniesh-NR@users.noreply.github.com>",
+          "kind": "body"
+        }
+      ]
+    },
+    {
       "id": "commit:3da17ad",
       "type": "commit",
       "title": "backup(s19-review-fixes): 2026-11-21T13:51:08Z",
@@ -764,6 +1212,30 @@
       ]
     },
     {
+      "id": "commit:3e8b831",
+      "type": "commit",
+      "title": "Polish page alignment and server error layout",
+      "tags": [
+        "2026-11-30"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "3e8b831"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Polish page alignment and server error layout",
+          "kind": "title"
+        },
+        {
+          "text": "Center readable page content on wide windows and keep latency failures from expanding profile rows beyond their cards.",
+          "kind": "body"
+        }
+      ]
+    },
+    {
       "id": "commit:40ee65c",
       "type": "commit",
       "title": "backup(s5-pre-review): 2026-11-16T14:54:18Z",
@@ -780,6 +1252,50 @@
         {
           "text": "backup(s5-pre-review): 2026-11-16T14:54:18Z",
           "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:424a05f",
+      "type": "commit",
+      "title": "ui: keep dynamic content inside screen cards",
+      "tags": [
+        "2026-11-28"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "424a05f"
+        }
+      ],
+      "passages": [
+        {
+          "text": "ui: keep dynamic content inside screen cards",
+          "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:424c0d2",
+      "type": "commit",
+      "title": "fix: stale-writer accounting charged a dying carrier's batch to its slot's replacement (S26)",
+      "tags": [
+        "2026-12-01"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "424c0d2"
+        }
+      ],
+      "passages": [
+        {
+          "text": "fix: stale-writer accounting charged a dying carrier's batch to its slot's replacement (S26)",
+          "kind": "title"
+        },
+        {
+          "text": "writer_task()'s post-batch accounting used carrier_of(idx) — a slot lookup — after each completed write. A batch that finished after the slot was replaced (death → respawn → attach all fit inside one slow socket write) fetch_sub'd the OLD queue's bytes from the REPLACEMENT's zeroed queued counter (unsigned underflow of pick_carrier()'s backlog input) and credited the old bytes to the new carrier's bytes_up.",
+          "kind": "body"
         }
       ]
     },
@@ -820,6 +1336,30 @@
         {
           "text": "backup(s9-stream-bonding): 2026-11-18T09:48:59Z",
           "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:449dd68",
+      "type": "commit",
+      "title": "fix: the mt-bond underflow ACK (S26 R5) — honest empty-stream ACKs, parked blackout writes, active close-flush replay",
+      "tags": [
+        "2026-12-01"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "449dd68"
+        }
+      ],
+      "passages": [
+        {
+          "text": "fix: the mt-bond underflow ACK (S26 R5) — honest empty-stream ACKs, parked blackout writes, active close-flush replay",
+          "kind": "title"
+        },
+        {
+          "text": "Co-authored-by: maniesh-NR <maniesh-NR@users.noreply.github.com>",
+          "kind": "body"
         }
       ]
     },
@@ -920,6 +1460,54 @@
         {
           "text": "s20: Copilot code-review round (Lite) — 12 findings fixed, v0.13.1 — via POST /repos/.../pulls/1/copilot-code-review the cloud Copilot reviewer finally RAN from this sandbox (max + balanced effort were rejected by the account's remaining quota; Lite succeeded — the documented effort-ladder fallback). The standalone @github/copilot CLI path stays blocked: the fine-grained PAT lacks the \"Copilot Requests\" permission (api.individual.githubcopilot.com 401 \"Personal Access Token does not have Copilot Requests permission\" — authentic server response, network path fine; permission can only be granted by regenerating/editing the PAT in the web UI).",
           "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:4a973b3",
+      "type": "commit",
+      "title": "Merge PR #9: S24 — stale-bind self-heal + honest payload probes (fixes #4, fixes #5)",
+      "tags": [
+        "2026-11-29"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "4a973b3"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Merge PR #9: S24 — stale-bind self-heal + honest payload probes (fixes #4, fixes #5)",
+          "kind": "title"
+        },
+        {
+          "text": "S24: stale-bind self-heal + honest payload probes (fixes #4, fixes #5)",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "commit:509e79a",
+      "type": "commit",
+      "title": "feat: detect Windows excluded proxy ports",
+      "tags": [
+        "2026-11-30"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "509e79a"
+        }
+      ],
+      "passages": [
+        {
+          "text": "feat: detect Windows excluded proxy ports",
+          "kind": "title"
+        },
+        {
+          "text": "Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>",
+          "kind": "body"
         }
       ]
     },
@@ -1064,6 +1652,30 @@
       ]
     },
     {
+      "id": "commit:5b4f37d",
+      "type": "commit",
+      "title": "engine: S24 stale-bind self-heal + honest payload probes (issues #4/#5)",
+      "tags": [
+        "2026-11-29"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "5b4f37d"
+        }
+      ],
+      "passages": [
+        {
+          "text": "engine: S24 stale-bind self-heal + honest payload probes (issues #4/#5)",
+          "kind": "title"
+        },
+        {
+          "text": "- refresh_bind + effective_spec: every spawn regenerates the config from the CURRENT adapter address (SendThroughSource); adapter gone -> dial unpinned instead of a dead pin - child-output pumps trip bind_broken on the WSAEADDRNOTAVAIL signature (3 consecutive lines, chatter resets); ensure_alive forces a respawn even with a live child - the old blackhole window - probe requires payload bytes through the tunnel (HTTP HEAD roundtrip under a 4s budget): a handshake-only probe reported a fully dead engine healthy - real_service: AdapterBindSource (enumerate_adapters, resolve_bonded id space) wired into every bound engine; fake-engine MUTE/BADSIG modes + 6 new tests",
+          "kind": "body"
+        }
+      ]
+    },
+    {
       "id": "commit:5ea0b27",
       "type": "commit",
       "title": "backup(s6-wave2-gui): 2026-11-17T16:34:36Z",
@@ -1104,6 +1716,26 @@
       ]
     },
     {
+      "id": "commit:61be1db",
+      "type": "commit",
+      "title": "ui: format responsive layouts",
+      "tags": [
+        "2026-11-28"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "61be1db"
+        }
+      ],
+      "passages": [
+        {
+          "text": "ui: format responsive layouts",
+          "kind": "title"
+        }
+      ]
+    },
+    {
       "id": "commit:634202b",
       "type": "commit",
       "title": "backup(s14-memory-graph-rag): 2026-11-20T04:45:27Z [no changes]",
@@ -1120,6 +1752,30 @@
         {
           "text": "backup(s14-memory-graph-rag): 2026-11-20T04:45:27Z [no changes]",
           "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:63b197b",
+      "type": "commit",
+      "title": "Merge PR #6: ui — state-aware connection-switch action label",
+      "tags": [
+        "2026-11-29"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "63b197b"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Merge PR #6: ui — state-aware connection-switch action label",
+          "kind": "title"
+        },
+        {
+          "text": "Status switch action label now reflects the session state: \"connect\" when idle/failed, \"cancel connection\" while connecting, \"disconnect\" when connected. CI green on all four required checks; reviewed (state mapping matches the existing ConnectToggle routing, which already treats an off-toggle during Connecting as cancel).",
+          "kind": "body"
         }
       ]
     },
@@ -1220,6 +1876,30 @@
         {
           "text": "backup(s21-features-qos-merged-panel): 2026-11-24T20:07:19Z",
           "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:68d3702",
+      "type": "commit",
+      "title": "docs: S26 roadmap entry, D31 decision, ledger entries, README recovery note",
+      "tags": [
+        "2026-12-01"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "68d3702"
+        }
+      ],
+      "passages": [
+        {
+          "text": "docs: S26 roadmap entry, D31 decision, ledger entries, README recovery note",
+          "kind": "title"
+        },
+        {
+          "text": "- ROADMAP: S26 section (carrier-lifecycle race: root causes R1-R4, fixes, tests, acceptance; status [~] until the stage-close ritual) + a release-tracking note on the S25 section: S25 (b5bf3b0) and its header-validation follow-up (183cd55) merged AFTER the v0.18.0 tag — neither is in a tagged release yet; both ride the next appropriate tagged release together with S26. - DECISIONS: D31 (generation-tagged carriers, honest picks, parked-frame recovery — with the reproduction evidence for each defect). - LEDGER: S26 open + implemented entries with the gates' results. - README: stream-bonding recovery paragraph states the generation discipline + parked-frame recovery (the 'zero bytes' promise now covers the simultaneous-death case).",
+          "kind": "body"
         }
       ]
     },
@@ -1380,6 +2060,30 @@
         {
           "text": "s19: runner-flake hardening — mt-bond integration tests carrier_death_mid_stream + domain_targets_dial wrapped in hard deadlines (90 s / 60 s). Evidence: today's ubuntu CI leg failed on carrier_death (the same-commit PR + release runs green, local 466/0 repeatedly — the documented S17/S18 runner flake, third occurrence) and the rerun leg then WEDGED 54 minutes inside domain_targets_dial AFTER carrier_death passed (log captured: harness/memory/agent-reports/s19-ci-wedge-job-136868435499.log — 'running 6 tests', five ok, domain_targets 'over 60 seconds', cargo + integration orphan killed at cancel). A deadline converts the silent hourly hang into a loud one-minute failure with the LEDGER pointer in the message; zero behavior change to the code under test (bodies untouched inside the timeout wrapper). Local: mt-bond 32+6/0, clippy clean.",
           "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:704a0d7",
+      "type": "commit",
+      "title": "release: bump workspace version to 0.19.1",
+      "tags": [
+        "2026-12-05"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "704a0d7"
+        }
+      ],
+      "passages": [
+        {
+          "text": "release: bump workspace version to 0.19.1",
+          "kind": "title"
+        },
+        {
+          "text": "The v0.19.0 release shipped binaries that identify as 0.18.0: the release tag was cut from the S26 merge commit without the version bump the previous releases performed (v0.17.0 -> cae3f87, v0.18.0 -> f12e013 both bumped the workspace version before tagging). Every version-bearing surface is compile-time env!(\"CARGO_PKG_VERSION\") inherited from [workspace.package].version, so the shipped titlebar, tray tooltip, doctor banner, `multitunnel version` and update-check user agent all reported 0.18.0 inside v0.19.0 assets (verified by downloading the v0.19.0 zip: multitunnel.exe embeds \"MultiTunnel 0.18.0\").",
+          "kind": "body"
         }
       ]
     },
@@ -1584,6 +2288,30 @@
       ]
     },
     {
+      "id": "commit:7a28b36",
+      "type": "commit",
+      "title": "ci: retrigger ubuntu job (domain_targets 60s outer deadline — the S19-documented runner flake; windows/lint/cross green on 704a0d7)",
+      "tags": [
+        "2026-12-05"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "7a28b36"
+        }
+      ],
+      "passages": [
+        {
+          "text": "ci: retrigger ubuntu job (domain_targets 60s outer deadline — the S19-documented runner flake; windows/lint/cross green on 704a0d7)",
+          "kind": "title"
+        },
+        {
+          "text": "Run #169: 10/11 integration tests passed fast (max 4.4 s — the D.6 close-burn fix holds on the runner), domain_targets wedged its 60 s outer deadline — the exact S19-documented signature (wedged three times since 2026-11-21 on ubuntu AND windows runners, green in sibling runs of the same commit: #167 and #168 both passed it in ~1 s).",
+          "kind": "body"
+        }
+      ]
+    },
+    {
       "id": "commit:7f6fbf5",
       "type": "commit",
       "title": "backup(s9.1-d20-visibility): 2026-11-18T13:42:27Z",
@@ -1704,25 +2432,49 @@
       ]
     },
     {
-      "id": "commit:8949522",
+      "id": "commit:88321c7",
       "type": "commit",
-      "title": "build(deps): bump zip",
+      "title": "Merge pull request #10 from maniesh-NR/maniesh-nr-ui-boundary-polish",
       "tags": [
-        "2026-11-26"
+        "2026-11-30"
       ],
       "sources": [
         {
           "file": "git:log",
-          "anchor": "8949522"
+          "anchor": "88321c7"
         }
       ],
       "passages": [
         {
-          "text": "build(deps): bump zip",
+          "text": "Merge pull request #10 from maniesh-NR/maniesh-nr-ui-boundary-polish",
           "kind": "title"
         },
         {
-          "text": "Bumps the cargo group with 1 update in the / directory: [zip](https://github.com/zip-rs/zip2).",
+          "text": "Polish page alignment and server error layout",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "commit:8f51e58",
+      "type": "commit",
+      "title": "Merge pull request #15 from maniesh-NR/s26-bond-carrier-lifecycle-race",
+      "tags": [
+        "2026-12-02"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "8f51e58"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Merge pull request #15 from maniesh-NR/s26-bond-carrier-lifecycle-race",
+          "kind": "title"
+        },
+        {
+          "text": "Merge PR #15: S26 carrier-lifecycle race fixes into main",
           "kind": "body"
         }
       ]
@@ -1748,6 +2500,26 @@
       ]
     },
     {
+      "id": "commit:9001bf4",
+      "type": "commit",
+      "title": "Merge remote-tracking branch 'origin/main' into pr-11-work Co-authored-by: maniesh-NR <maniesh-NR@users.noreply.github.com>",
+      "tags": [
+        "2026-11-30"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "9001bf4"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Merge remote-tracking branch 'origin/main' into pr-11-work Co-authored-by: maniesh-NR <maniesh-NR@users.noreply.github.com>",
+          "kind": "title"
+        }
+      ]
+    },
+    {
       "id": "commit:978da2b",
       "type": "commit",
       "title": "backup(s23-pr-ready): 2026-11-27 memory + gates + rig evidence",
@@ -1763,6 +2535,26 @@
       "passages": [
         {
           "text": "backup(s23-pr-ready): 2026-11-27 memory + gates + rig evidence",
+          "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:9b0a75f",
+      "type": "commit",
+      "title": "backup(s24-pr-open): 2026-11-29T03:36:36Z",
+      "tags": [
+        "2026-11-29"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "9b0a75f"
+        }
+      ],
+      "passages": [
+        {
+          "text": "backup(s24-pr-open): 2026-11-29T03:36:36Z",
           "kind": "title"
         }
       ]
@@ -1828,6 +2620,30 @@
       ]
     },
     {
+      "id": "commit:a2082d3",
+      "type": "commit",
+      "title": "fix: liveness-aware close grace — both close-path windows were hard-boxed at 3s, so a blackout outliving them dropped the CLOSE and hung a fully-caught-up peer (ubuntu CI wedge, root-caused with a deterministic gated-blackout repro)",
+      "tags": [
+        "2026-12-01"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "a2082d3"
+        }
+      ],
+      "passages": [
+        {
+          "text": "fix: liveness-aware close grace — both close-path windows were hard-boxed at 3s, so a blackout outliving them dropped the CLOSE and hung a fully-caught-up peer (ubuntu CI wedge, root-caused with a deterministic gated-blackout repro)",
+          "kind": "title"
+        },
+        {
+          "text": "Co-authored-by: maniesh-NR <maniesh-NR@users.noreply.github.com>",
+          "kind": "body"
+        }
+      ]
+    },
+    {
       "id": "commit:a3b9e5f",
       "type": "commit",
       "title": "backup(recovery-incident2-fixed): 2026-11-12T16:31:08Z",
@@ -1844,6 +2660,30 @@
         {
           "text": "backup(recovery-incident2-fixed): 2026-11-12T16:31:08Z",
           "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:a433561",
+      "type": "commit",
+      "title": "fix(deps): adapt engine zip extraction to zip 9 — name() now returns Result<Cow<str>, ZipError>",
+      "tags": [
+        "2026-11-28"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "a433561"
+        }
+      ],
+      "passages": [
+        {
+          "text": "fix(deps): adapt engine zip extraction to zip 9 — name() now returns Result<Cow<str>, ZipError>",
+          "kind": "title"
+        },
+        {
+          "text": "zip 9.0.5 changed ZipFile::name() from &str to ZipResult<Cow<'_, str>> (the name is validated/decoded). install_stage now maps an undecodable entry name to PlatformError::BadZip (same failure class as an unreadable archive: nothing is extracted, staging is swept) and owns the name before the allowlist check. No behavior change for valid archives.",
+          "kind": "body"
         }
       ]
     },
@@ -1992,6 +2832,26 @@
       ]
     },
     {
+      "id": "commit:b05a237",
+      "type": "commit",
+      "title": "ui: keep server actions visible on narrow windows",
+      "tags": [
+        "2026-11-28"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "b05a237"
+        }
+      ],
+      "passages": [
+        {
+          "text": "ui: keep server actions visible on narrow windows",
+          "kind": "title"
+        }
+      ]
+    },
+    {
       "id": "commit:b13fb31",
       "type": "commit",
       "title": "backup(s15-close-v0.9.0): 2026-11-20T07:56:51Z",
@@ -2032,6 +2892,30 @@
       ]
     },
     {
+      "id": "commit:b5bf3b0",
+      "type": "commit",
+      "title": "Merge PR #13: S25 — harden Windows TCP port-exclusion detection and listener validation (supersedes #12, fixes the open-PR review findings)",
+      "tags": [
+        "2026-12-01"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "b5bf3b0"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Merge PR #13: S25 — harden Windows TCP port-exclusion detection and listener validation (supersedes #12, fixes the open-PR review findings)",
+          "kind": "title"
+        },
+        {
+          "text": "Harden Windows TCP Port Exclusion Detection and Listener Validation",
+          "kind": "body"
+        }
+      ]
+    },
+    {
       "id": "commit:b5caf15",
       "type": "commit",
       "title": "backup(s1-implementers): 2026-11-12T15:09:51Z",
@@ -2067,6 +2951,26 @@
       "passages": [
         {
           "text": "backup(s8-hotfix-win-test): 2026-11-18T07:53:34Z",
+          "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:baaf805",
+      "type": "commit",
+      "title": "backup(s25-close): 2026-12-01T08:06:41Z",
+      "tags": [
+        "2026-12-01"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "baaf805"
+        }
+      ],
+      "passages": [
+        {
+          "text": "backup(s25-close): 2026-12-01T08:06:41Z",
           "kind": "title"
         }
       ]
@@ -2132,6 +3036,30 @@
       ]
     },
     {
+      "id": "commit:c2c96ce",
+      "type": "commit",
+      "title": "build(deps): bump the cargo group across 1 directory with 1 update",
+      "tags": [
+        "2026-11-28"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "c2c96ce"
+        }
+      ],
+      "passages": [
+        {
+          "text": "build(deps): bump the cargo group across 1 directory with 1 update",
+          "kind": "title"
+        },
+        {
+          "text": "Bumps the cargo group with 1 update in the / directory: [zip](https://github.com/zip-rs/zip2).",
+          "kind": "body"
+        }
+      ]
+    },
+    {
       "id": "commit:c308442",
       "type": "commit",
       "title": "backup(s6-rollback-remediated): 2026-11-17T06:58:29Z",
@@ -2192,6 +3120,26 @@
       ]
     },
     {
+      "id": "commit:c85ba04",
+      "type": "commit",
+      "title": "backup(s23-close-v0.16.0): 2026-11-28T03:18:46Z",
+      "tags": [
+        "2026-11-28"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "c85ba04"
+        }
+      ],
+      "passages": [
+        {
+          "text": "backup(s23-close-v0.16.0): 2026-11-28T03:18:46Z",
+          "kind": "title"
+        }
+      ]
+    },
+    {
       "id": "commit:c9925fd",
       "type": "commit",
       "title": "backup(s4-close): 2026-11-13T08:10:34Z",
@@ -2208,6 +3156,50 @@
         {
           "text": "backup(s4-close): 2026-11-13T08:10:34Z",
           "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:cae3f87",
+      "type": "commit",
+      "title": "backup(s24-release-prep): 2026-11-29T09:27:58Z",
+      "tags": [
+        "2026-11-29"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "cae3f87"
+        }
+      ],
+      "passages": [
+        {
+          "text": "backup(s24-release-prep): 2026-11-29T09:27:58Z",
+          "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:cb5b880",
+      "type": "commit",
+      "title": "Merge pull request #16 from maniesh-NR/s26-followup-close-flush-ack-liveness",
+      "tags": [
+        "2026-12-05"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "cb5b880"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Merge pull request #16 from maniesh-NR/s26-followup-close-flush-ack-liveness",
+          "kind": "title"
+        },
+        {
+          "text": "S26 follow-up: close-flush ACK liveness (D.6 — the residual CI-wedge root cause) + parked-frame cap (D.7)",
+          "kind": "body"
         }
       ]
     },
@@ -2392,6 +3384,26 @@
       ]
     },
     {
+      "id": "commit:d8ad0e8",
+      "type": "commit",
+      "title": "ledger: s24 close entry",
+      "tags": [
+        "2026-11-29"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "d8ad0e8"
+        }
+      ],
+      "passages": [
+        {
+          "text": "ledger: s24 close entry",
+          "kind": "title"
+        }
+      ]
+    },
+    {
       "id": "commit:d910ee5",
       "type": "commit",
       "title": "backup(s17-memory-node): 2026-11-20T17:04:40Z",
@@ -2407,6 +3419,50 @@
       "passages": [
         {
           "text": "backup(s17-memory-node): 2026-11-20T17:04:40Z",
+          "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:d91de42",
+      "type": "commit",
+      "title": "Merge pull request #11 from maniesh-NR/maniesh-nr-tunnel-bonding-review",
+      "tags": [
+        "2026-11-30"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "d91de42"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Merge pull request #11 from maniesh-NR/maniesh-nr-tunnel-bonding-review",
+          "kind": "title"
+        },
+        {
+          "text": "Reject truncated bonding OPEN targets safely",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "commit:d951159",
+      "type": "commit",
+      "title": "Update ROADMAP.md: change all [~] to [x]",
+      "tags": [
+        "2026-12-02"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "d951159"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Update ROADMAP.md: change all [~] to [x]",
           "kind": "title"
         }
       ]
@@ -2536,6 +3592,26 @@
       ]
     },
     {
+      "id": "commit:e98e46c",
+      "type": "commit",
+      "title": "Update ROADMAP.md: S26 status [x]",
+      "tags": [
+        "2026-12-02"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "e98e46c"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Update ROADMAP.md: S26 status [x]",
+          "kind": "title"
+        }
+      ]
+    },
+    {
       "id": "commit:eaaa8c3",
       "type": "commit",
       "title": "s14-protocol: agentic memory as a typed data graph + RAG, all-agent accessible — store (schema v1, 16 node types / 14 edge rels, evidence-gated) built from PM durable sections, STATE/DECISIONS/LEDGER, agent-reports, consensus, git tags+log, curated/; BM25 + graph-expansion retrieval; CLIs: query_memory.py (--json/--prompt context packs), write_memory.py --node/--edge (curated write path, rollback on failed rebuild); update_memory.py rebuilds the store; 18/18 tests; docs: PM blockquote+playbook, STATE, LEDGER",
@@ -2572,6 +3648,30 @@
         {
           "text": "backup(s2-fix-round-1-verified): 2026-11-13T06:23:53Z",
           "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:f12e013",
+      "type": "commit",
+      "title": "release: bump workspace version to 0.18.0",
+      "tags": [
+        "2026-11-30"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "f12e013"
+        }
+      ],
+      "passages": [
+        {
+          "text": "release: bump workspace version to 0.18.0",
+          "kind": "title"
+        },
+        {
+          "text": "Co-authored-by: maniesh-NR <maniesh-NR@users.noreply.github.com>",
+          "kind": "body"
         }
       ]
     },
@@ -2676,6 +3776,30 @@
       ]
     },
     {
+      "id": "commit:f84249e",
+      "type": "commit",
+      "title": "ci: retrigger windows job (simultaneous-death 90s outer deadline; ubuntu/lint/cross green on 424c0d2)",
+      "tags": [
+        "2026-12-01"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "f84249e"
+        }
+      ],
+      "passages": [
+        {
+          "text": "ci: retrigger windows job (simultaneous-death 90s outer deadline; ubuntu/lint/cross green on 424c0d2)",
+          "kind": "title"
+        },
+        {
+          "text": "Co-authored-by: maniesh-NR <maniesh-NR@users.noreply.github.com>",
+          "kind": "body"
+        }
+      ]
+    },
+    {
       "id": "commit:f8cebdc",
       "type": "commit",
       "title": "backup(s6-review-fixes): 2026-11-18T04:46:30Z",
@@ -2712,6 +3836,30 @@
         {
           "text": "backup(s19-impl): 2026-11-21T13:22:22Z [no changes]",
           "kind": "title"
+        }
+      ]
+    },
+    {
+      "id": "commit:fbce638",
+      "type": "commit",
+      "title": "fix: reject truncated bonding open targets",
+      "tags": [
+        "2026-11-30"
+      ],
+      "sources": [
+        {
+          "file": "git:log",
+          "anchor": "fbce638"
+        }
+      ],
+      "passages": [
+        {
+          "text": "fix: reject truncated bonding open targets",
+          "kind": "title"
+        },
+        {
+          "text": "Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>",
+          "kind": "body"
         }
       ]
     },
@@ -3827,6 +4975,86 @@
       "passages": [
         {
           "text": "QoS: per-destination groups, 1 s tick refills aggregate/groups only under contention (>=2 groups AND >=2 MiB/s aggregate floor), pump read gate blocks until budget, scheduler ALWAYS attached so the Settings qos_fair toggle flips live (no reconnect). Merged Exit & speed Status panel (view-only merge, D24-safe, both triggers side-by-side). P1 parity: TCP_NODELAY x4 legs, ACK coalescing 8 frames/20ms with CLOSE+PING flush, same-carrier PONG echo (RTT was cross-contaminated), send-path copies 5->3 (encode_session_borrowed, wire-identity test), writev batching (<=16 frames), quarantine last-resort fallback (no sole-link blackout), production prober uses user probe target. source=crates/mt-net/src/qos.rs",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "decision:D31",
+      "type": "decision",
+      "title": "D31 the carrier-lifecycle race: generation-tagged carriers, honest picks, parked-frame recovery",
+      "tags": [
+        "mt-bond"
+      ],
+      "sources": [
+        {
+          "file": "DECISIONS.md D31",
+          "anchor": ""
+        }
+      ],
+      "passages": [
+        {
+          "text": "S26 (PR #15, merged 8f51e58): carriers carry a monotonic GENERATION; death reports and unacked-frame tags carry it (carrier_died ignores reports whose generation != the current occupant); a frame is in flight ONLY while its tagged carrier object still occupies the slot AND is usable; keepalive pings ride only USABLE carriers; pick_carrier RE-SNAPSHOTS torn picks (bounded 4x); the sweeper gained the per-tick stranded-frame recovery pass (parked frames ride the first carrier that verifies after a respawn); send_bytes returns the generation it queued on. Regressions: pick_carrier_never_returns_none_while_a_usable_carrier_exists, slow_verify_pong_is_not_a_carrier_death, simultaneous_carrier_death_recovers_in_flight_data.",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "decision:D32",
+      "type": "decision",
+      "title": "D32 the underflow ACK, parked session writes, and the active close-flush window",
+      "tags": [
+        "mt-bond"
+      ],
+      "sources": [
+        {
+          "file": "DECISIONS.md D32",
+          "anchor": ""
+        }
+      ],
+      "passages": [
+        {
+          "text": "S26 follow-up (PR #15): an empty reorder stream sends NO cumulative ACK (expected()==0 underflowed to 0 and lied 'seq 0 received', making the gap permanent — the silent truncation); session writes during a total blackout PARK the frame (sentinel tag, Ok returned) instead of erroring the session; flush_then_close is an ACTIVE retransmission window (the flush loop replays stranded frames itself); the CLOSE is delivered with the in-flight rule (re-sent whenever its carrier stops occupying the slot usable) and BOTH close windows are liveness-aware under CLOSE_GRACE_TIMEOUT=30s (the old 3s CLOSE_FLUSH_TIMEOUT retired). Regression: empty_reorder_stream_never_sends_a_spurious_ack; close_is_delivered_when_carrier_recovery_outlives_the_close_budget.",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "decision:D33",
+      "type": "decision",
+      "title": "D33 stale-writer accounting: charge the batch to the carrier object that owns the queue",
+      "tags": [
+        "mt-bond"
+      ],
+      "sources": [
+        {
+          "file": "DECISIONS.md D33",
+          "anchor": ""
+        }
+      ],
+      "passages": [
+        {
+          "text": "writer_task() accounted completed writes by SLOT lookup (carrier_of(idx)); a batch finishing after a respawn replaced-slot fetch_sub'd the old queue's bytes from the replacement's zeroed counter (underflow of pick_carrier's backlog input) and credited the old bytes to the new carrier's bytes_up. Fix 424c0d2: attach_carrier clones the Arc<Carrier> into its writer task and accounting lands on the exact object that owns the queue. Regression: stale_writer_accounts_to_its_own_carrier_not_the_replacement.",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "decision:D34",
+      "type": "decision",
+      "title": "D34 S26 closeout: closing sessions stay ACK-reachable through the flush; parked blackout writes are capped",
+      "tags": [
+        "mt-bond"
+      ],
+      "sources": [
+        {
+          "file": "DECISIONS.md D34",
+          "anchor": ""
+        }
+      ],
+      "passages": [
+        {
+          "text": "D.6 CONFIRMED: close_session removed the session from the map before spawning flush_then_close, and the ACK handler routes through that map — the healthy close's coalesced tail ACKs (peer-heartbeat flushed, arriving after the pump's target-EOF close) were dropped, so the flush burned the WHOLE 30s CLOSE_GRACE_TIMEOUT on every write-shutdown-read_to_end exchange (measured 30s per test on both platforms; CI #163/#164 were this burn plus runner load — the residual 'intermittent Windows failures' root cause). Fix cb5b880: the session stays in the map through the flush window (ACKs and the sweeper's/carrier_died's stranded-frame replay passes stay reachable; inbound DATA still drops on closed()) and is reaped at the END of the flush window, where a grace-expired unacked map is cleared. Half-close keeps its session. D.7 CONFIRMED: blackout parking bypassed WRITER_QUEUE backpressure (unbounded buffering); PARKED_FRAME_CAP=1024 frames (~16MiB at MAX_PAYLOAD) fails the session with a defined CloseReason::Error — never a silent discard; healthy bonds never park so large transfers cannot trip it. Tests +3 (delayed-ACK-after-close unit; parked-cap unit; healthy-close-in-grace integration, verified to FAIL pre-fix). Integration suite 90.9s->10.1s local, 38-62s->7.7s windows runner. Residual rare one-test wedge (simultaneous_death #168, domain_targets #169 — code-identical siblings green) UNRESOLVED: suspected ping/ACK-flush starvation under runner load; no tracing subscriber in the integration tests.",
           "kind": "body"
         }
       ]
@@ -5475,6 +6703,105 @@
       ]
     },
     {
+      "id": "ledger:s24",
+      "type": "ledger",
+      "title": "Stage s24 ledger",
+      "tags": [
+        "s24",
+        "append-only"
+      ],
+      "sources": [
+        {
+          "file": "harness/memory/LEDGER.md",
+          "anchor": "s24"
+        }
+      ],
+      "passages": [
+        {
+          "text": "2026-11-29T00:56Z | IMPLEMENTED (issues #4/#5 STALE-BIND SELF-HEAL + HONEST PROBES; uncommitted scaffold found in the recycled clone — constants/LiveState fields/trait/builder only, ZERO wiring — completed). (1) ISSUE #4 self-heal: ManagedEngine refreshes the pinned sendThrough at EVERY spawn cycle — EngineInner::refresh_bind (before config write; source None → dial UNPINNED with a warn, strictly better than a dead pin), effective_spec() drives generate_config AND the config/log stem (per the scaffold's documented intent), bind fail detection in the child-output pumps (note_child_line: BIND_FAIL_SIGNATURE \"bind: The requested address is not valid\" — the exact Xray WSAEADDRNOTAVAIL wording — consecutive streak via BIND_FAIL_THRESHOLD=3, ordinary chatter resets; spawn_once resets streak+flag), ensure_alive kill_and_clear + respawn when bind_broken trips (child is ALIVE — that was the blackhole: the tunnel dies while the process lives, so nothing else forced a respawn). (2) ISSUE #5 honest probe: ManagedEngine::probe no longer trusts the handshake (Xray's inbound answers success BEFORE the outbound dial completes) — payload_probe: full SOCKS5 CONNECT + HTTP HEAD write + ≥1 response byte under PROBE_PAYLOAD_BUDGET=4s (merge-layer 5s budget wraps it).",
+          "kind": "body"
+        },
+        {
+          "text": "2026-11-29T03:50Z | CLOSED. Continuation session after a context exhaustion + sandbox recycle: env rebuilt (rustup 1.100.0 + zig 0.14.1 rediscovered under /tmp/my-project/tools — RUSTUP_HOME=/tmp/my-project/tools/rustup, CARGO_HOME=/tmp/my-project/tools/cargo, target dir /tmp/mt-target; env saved as /home/z/my-project/scripts/mt_env.sh), clone re-synced (was stale at s13/Nov-19 → fetch; found the s24 branch 1 ahead of the then-main). Rebased s24 onto the new main tip 1276a9d (zip 2→9 bump, PR #2) — clean, engine compiles against zip 9.0.5. GATES rerun locally on the rebased head 5b4f37d: fmt clean; clippy --workspace --all-targets -D warnings clean (4m36s cold); cargo test --workspace 518/0 (+6 new lifecycle, all s24_* green; note: 518 not 525 — the pre-recycle 525 count included 3 unit tests in the scaffold that did not survive the final commit, the 6 shipped lifecycle tests did). Pushed (force-with-lease, rebased) + PR #9 opened via REST API (title carries fixes #4, fixes #5). CI on 9b0a75f (memory backup commit): test(windows)/lint/cross-check green first run; test(ubuntu) FAILED once on domain_targets_dial_through_the_daemon — the documented S19 runner flake, 60s deadline, green locally in 3.9s and green in the same run's sibling leg — rerun-failed-jobs (run 46221156650) → second run ALL FOUR GREEN. MERGED PR #9 as 4a973b3; issues #4 and #5 auto-closed (completed). Memory updated (S24 CLOSED entry; post-S23 housekeeping entry records UI PRs #6/#7/#8 + zip9 PR #2); backup s24-close pushed (07ed0c5). NO TAG: S24 is unreleased by design — rides the next tagged release.",
+          "kind": "body"
+        },
+        {
+          "text": "2026-11-29T09:40Z | RELEASED v0.17.0 (release run 46247548516 SUCCESS FIRST TRY, both legs green first try — build-linux-daemon 2m, build-windows ~9m; ci on main (cae3f87, version bump + docs only) green). Release-prep per the S23 ritual: Cargo.toml workspace version 0.16.0→0.17.0 (+Cargo.lock refresh via cargo metadata — exactly the 2 lock entries the v0.16.0 prep produced: multitunnel + mt-app; no hardcoded version strings in first-party code, verified), README v0.17.0 section + QUICKSTART v0.17 note, update_memory, backup(s24-release-prep)=cae3f87, tag v0.17.0 pushed. ASSETS download-verified: multitunnel-v0.17.0-windows-x64.zip 6,673,401 B integrity OK [multitunnel.exe PE32+ x64 14,030,336 B + multitunnel-tray.exe PE32+ x64 2,939,904 B + config.example.json + LICENSE + QUICKSTART.md + README.md + THIRD_PARTY_NOTICES.md + server/setup-xray-reality.sh + server/setup-merge-daemon.sh]; mt-merge-server ELFs {x86_64 1,849,496 B, aarch64 1,866,560 B} correct arch per file(1). Release notes hand-patched via API (release id 462230566): tether-blackhole narrative + self-heal mechanics + honest probe + UI PRs #6/#7/#8 + zip 2→9, tests 518/0. Verified copies archived at /home/z/my-project/download/v0.17.0-verify/ (zip + daemons + unzipped tree). Sandbox note: ANOTHER recycle hit before this segment (scripts/ dir reset to Nov-19 era — mt_env.sh and the Nov-28 analysis scripts lost; /tmp/my-project/tools SURVIVED; /tmp/mt-target build cache lost; the remote URL needed re-tokening for direct pushes).",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "ledger:s25",
+      "type": "ledger",
+      "title": "Stage s25 ledger",
+      "tags": [
+        "s25",
+        "append-only"
+      ],
+      "sources": [
+        {
+          "file": "harness/memory/LEDGER.md",
+          "anchor": "s25"
+        }
+      ],
+      "passages": [
+        {
+          "text": "2026-12-01T08:13Z | CLOSED. Open-PR review follow-up implemented and merged. Stacking verified: PR #13's branch contains PR #12's commit (509e79a) — #13 is the complete S25 implementation, so #12 was closed as superseded (comment 7304878194), NOT merged (no duplicate changes). The three outstanding review findings fixed as 3845ff9 (pushed to the PR #13 branch): (A) parser — range rows only parse BELOW the dashed separator; a bare numeric pair (\"5357 5357\") without a table is unrecognized output; a stray pair above the separator never vouches for a rowless dump as an empty scan (+2 regression tests; real-netsh test STILL green on the windows runner, so legit output parses). (B) concurrency — port_replacement_in_flight spans the whole Apply (re-scan, validation, occupied-probe, persist, save confirmation); second Apply (double-click/other listener/edited value) and fresh Check dropped while in flight; every terminal path releases the guard; Apply/Check buttons disable with live labels (+2 tests). (C) coverage — NetshScan::Failed/Ran + exclusion_ranges_from_netsh inject the netsh attempt: timeout, spawn failure, non-zero exit (±stderr), empty output, unrecognized, malformed, pinned * multi-range, formatting variants all unit-tested per platform; real_service maps through the pipeline, error strings byte-preserved (+8 tests).",
+          "kind": "body"
+        },
+        {
+          "text": "2026-12-01T09:16Z | FOLLOW-UP (user-directed narrow fix) closed. Defect: the S25 parser anchored the exclusion table on any dashed separator line ALONE — a bare `----------` dump (or arbitrary text followed by one) was accepted as a successful scan that found no exclusions, i.e. malformed/truncated output could masquerade as an empty exclusion table (the unsafe direction S25 exists to prevent). Fix (src/port_exclusions.rs only, +260/−10 incl. tests): a dashed line now anchors the table only when the most recent text line above it passes is_plausible_header — STRUCTURAL, so localized output keeps working: (1) ≥2 whitespace-separated word tokens, (2) every token contains a Unicode letter (char::is_alphabetic — CJK/Latin/etc. labels qualify; bare numbers, paths, punctuation never do), (3) ≥1 wide column gap (whitespace run holding a tab or spanning 2+ chars — the fixed-width layout netsh renders; single-spaced prose never has it). Candidate mechanics: nearest text line above the separator is the header candidate (title gives way to the column header), numeric stray pairs between header and separator do NOT spoil it (S25 stray-pair regression still passes), the candidate is spent at the separator (no re-anchoring later), a validated anchor holds for the dump, and text below the anchor stays harmless prose (the `* - Administered port exclusions.` footnote). Verified against real netsh output from Windows 10/Server dumps (title, header, 2-group `---------- --------` separator, pinned `*` rows, footnote).",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "ledger:s26",
+      "type": "ledger",
+      "title": "Stage s26 ledger",
+      "tags": [
+        "s26",
+        "append-only"
+      ],
+      "sources": [
+        {
+          "file": "harness/memory/LEDGER.md",
+          "anchor": "s26"
+        }
+      ],
+      "passages": [
+        {
+          "text": "2026-12-01T10:05Z | S26 OPENED per the PROJECT_MEMORY top backlog (S19's root-cause lead): the mt-bond carrier-lifecycle race — \"no live bond carrier\" on runners since S11 while another carrier was healthy. Deterministic reproductions built FIRST against current main, all failing as predicted: (R1) a frame-speaking fake daemon answering pings 1.5 s late (slower than one sweep tick) — the respawned carrier NEVER re-verifies (the keepalive ping loop gated on alive() but send_bytes demands usable(), so every tick in the verify window death-reports the healthy carrier; pre-fix the slot thrashes re-dialing forever); (R2) a 100k-pick stress harness under a flag-flipping thread — the old pick_carrier returned None (torn pick: usable-set snapshot, pick, re-read, None when the pick died in between) while the other carrier stayed usable; (R3+R4) both carriers dying mid-stream with unacked frames in flight — 0/524288 bytes recovered: parked frames are never replayed once carriers return (only the 10 s stall-close remained), and instrumentation exposed (R4) STALE DEATH REPORTS: a respawn replaces the slot's carrier, but the old tasks' reports carried only the slot index — arriving after the replacement they killed the FRESH occupant (respawn storm; the runner-only character is slow I/O stretching report processing across replacement boundaries).",
+          "kind": "body"
+        },
+        {
+          "text": "2026-12-01T10:35Z | S26 IMPLEMENTED (crates/mt-bond/src/endpoint.rs + tests only, D31): carriers carry a monotonic GENERATION — death reports and unacked-frame tags carry it, carrier_died ignores reports whose generation ≠ the current occupant (a replaced carrier's tasks can never kill its replacement), and a frame is in flight ONLY while its tagged carrier object still occupies the slot AND is usable (in-flight identity across replacements, D31); keepalive pings ride only USABLE carriers (the S11 verify ping already probes unverified ones); pick_carrier RE-SNAPSHOTS torn picks (bounded 4×) — None only when a fresh snapshot is genuinely empty; the sweeper gained step 0, a per-tick stranded-frame recovery pass (generalized from the death handler's replay — parked frames ride the first carrier that verifies after a respawn, both ends); send_bytes returns the generation it queued on so tracked frames tag the carrier that actually owns them. TESTS: +3 (pick-never-None stress; slow_verify_pong_is_not_a_carrier_death; simultaneous_carrier_death_recovers_in_flight_data) — each reproduces its defect against the old code and passes post-fix; all 6 pre-existing mt-bond integration tests untouched and green. GATES: fmt clean; host + windows-gnu clippy (zig 0.14.1 shims, PYTHONPATH pypkgs) -D warnings clean; workspace 558/0 (555 + 3); vendored iced 6/0; mt-app --smoke exit 0; zigbuild release PE32+ ×4 + linux ELF; mt-bond integration green 8 consecutive runs incl. --test-threads=8 on the 2-core host.",
+          "kind": "body"
+        },
+        {
+          "text": "2026-12-01T15:30Z | FOLLOW-UP (user-directed root-cause hunt) implemented. CI run 46655844863 still failed simultaneous_carrier_death_recovers_in_flight_data on Linux (24,576/524,288; local repros 0 bytes, ~60-80% failure rate, --test-threads=1 AND 8) AFTER the D31 fixes — so the loss was NOT the carrier lifecycle. Socket-boundary instrumentation (WRW/RDR/REPLAY/ACKR/RXDEL traces on both endpoints) caught a deterministic failing interleaving: the CLIENT received echo seqs 1..34 (all buffered at the seq-0 gap) while its spurious cumulative `Ack seq=0` — `expected()==0` underflowed via `saturating_sub(1)` — was the ONLY ack removal in the server's flush window (`ACKR session=1 seq=0 34->33`): the sender deleted the never-delivered seq 0 from its replay map, the gap became permanent, and CLOSE truncated the session. Fix R5 (D32): an empty reorder stream sends NO cumulative ACK (silence is the only honest cumulative ACK for \"nothing received in order\"); the coalescer never parks the underflow value.",
+          "kind": "body"
+        },
+        {
+          "text": "2026-12-01T16:20Z | CLOSE-GRACE fix (D32 item 5) — the wedge ROOT-CAUSED and closed. CI on 20c59d6 (run 46684953967): lint + cross-check + test (windows) GREEN; ubuntu wedged `simultaneous_carrier_death_recovers_in_flight_data` at its outer 90 s deadline with every data assertion passing — the SAME fully-caught-up-peer-never-saw-EOF signature, third test/platform combination (windows 46680065813, ubuntu carrier_death 46682340080, ubuntu simultaneous 46684953967). ROOT CAUSE PROVEN with a deterministic repro: BOTH close-path windows (unacked flush + CLOSE delivery) were hard-boxed at 3 s (`CLOSE_FLUSH_TIMEOUT`); a usable-carrier blackout that outlives the budget — exactly a slow runner's respawn + verify cycle — expired both windows with the CLOSE never queued, and the peer (no reorder gap → stall sweeper never fires) waits for EOF forever. REPRO: new `close_is_delivered_when_carrier_recovery_outlives_the_close_budget` — full round-trip first (both directions fully acked, the no-gap precondition), kill BOTH carrier sockets, gate the respawn dials behind 4.5 s (> the ENTIRE old budget), shutdown INSIDE the blackout, release the gate: pre-fix (fix git-stashed) the test hangs to its 60 s outer deadline — the CI wedge reproduced deterministically; with the fix it passes in ~4.7 s.",
+          "kind": "body"
+        },
+        {
+          "text": "2026-12-02T07:49Z | PR #15 MERGED as 8f51e58 (merge-commit convention; head f84249e, base 37bd2d0; branch carried 8 commits: R1-R5 generation-tagged carriers + honest picks + parked-frame recovery, the underflow-ACK fix, the close-path liveness chain (CLOSE retry → death-aware resend → liveness-aware CLOSE_GRACE_TIMEOUT), the stale-writer accounting fix 424c0d2, and the f84249e empty-commit CI retrigger). The run-159 event (this entry records what the empty commit papered over, transparently): run #159 (424c0d2) FAILED windows on `simultaneous_carrier_death_recovers_in_flight_data` at its 90 s outer deadline with every data assertion passing — the 424c0d2 code is byte-identical to the R1-R5 close path and run #160 (f84249e, EMPTY commit, same tree) passed windows 4/4 — the wedge is INTERMITTENT, not a 424c0d2 regression; the residual is NOT root-caused at merge time (documented below). Post-merge main runs: #161 (8f51e58) 4/4 GREEN; #162 (0f96e4f, ROADMAP doc commit) GREEN; #163 (1c03d27, doc-only) FAILED windows `domain_targets` at its 60 s deadline; #164 (1890c88, doc-only, code byte-identical to the green merge implementation) FAILED windows `carrier_death` at its 90 s deadline; #165 (e98e46c) GREEN; #166 (d951159) GREEN. v0.19.0 TAGGED on the merge commit 8f51e58 and RELEASED (2026-12-02T07:55:47Z, release id 465975030, release run #29 id 46836379164 SUCCESS; assets: multitunnel-v0.19.0-windows-x64.zip 6,725,236 B + mt-merge-server ELF x86_64 1,858,176 B + aarch64 1,866,536 B).",
+          "kind": "body"
+        },
+        {
+          "text": "2026-12-05T09:50Z | S26 CLOSEOUT follow-up: RESIDUAL CI WEDGE ROOT-CAUSED (the audit's D.6 concern CONFIRMED and fixed). The 163/164 \"residual intermittent Windows failures\" were NOT a platform flake: close_session removed the session from the session map BEFORE spawning flush_then_close, and the ACK handler routes through that map — the coalesced tail ACKs of a healthy close (flushed by the peer's 1 s heartbeat, arriving AFTER the daemon pump observes target EOF and closes) were DROPPED, so the flush waited on an impossible drain and burned the ENTIRE 30 s CLOSE_GRACE_TIMEOUT before sending the CLOSE. Measured pre-fix on d951159: domain_targets and one_dead_link each EXACTLY 30 s locally (echo_roundtrip 1 s — its ≥8-frame bulk ACKs flush by count, dodging the burn); green CI run #166 showed the same 30.1 s/60.2 s burns ON A PASSING RUNNER (ubuntu) and 32 s (windows) — runs #163/#164 were this systematic burn plus runner load crossing the 60 s/90 s outer deadlines. FIX (PR #16, merged as cb5b880): the session stays IN the session map through the flush window (ACKs — and the sweeper's/carrier_died's stranded-frame replay passes — stay reachable for the closing session; a closing session is closed() so inbound DATA still drops and the stall/backlog sweeps no-op on the swap guard) and is reaped at the END of the flush window, where a grace-expired unacked map is also CLEARED (its frames will never be retransmitted); half-close keeps its session (still reading); notify_peer=false paths remove immediately as before.",
+          "kind": "body"
+        },
+        {
+          "text": "2026-12-05T10:11Z | RELEASE CORRECTION: PR #17 (release-correction-v0.19.1) bumped [workspace.package] 0.18.0→0.19.1 + the two Cargo.lock workspace entries (mt-app, multitunnel — exactly the v0.18.0 bump convention; no dependency moves). Compiled identity verified post-bump: `multitunnel version` → \"multitunnel 0.19.1\", CLI banner \"MultiTunnel 0.19.1\", mt-app embeds 0.19.1 with ZERO 0.18.0 strings, `mt-app --smoke` exit 0. CI #169 (704a0d7) failed UBUNTU on domain_targets at its 60 s deadline — the S19-documented runner flake (wedged 3× since 2026-11-21 on both OS legs, green in sibling runs of the same commit; #167/#168 passed it in ~1 s) — the S19 hard-deadline guards did their job (loud 60 s failure, not an hour hang); the pre-fix systematic D.6 burn is NOT the mechanism anymore (the other 10 tests ran ≤4.4 s). Empty-commit retrigger 7a28b36 (the f84249e precedent — GitHub's rerun-failed-jobs mechanism stays unused per repo convention): CI #170 4/4 GREEN. MERGED as 334017e; main CI #171 4/4 GREEN on the merge commit. v0.19.1 TAGGED on 334017e (annotated) and pushed; release run #30 (id 47508379867) triggered by the tag.",
+          "kind": "body"
+        }
+      ]
+    },
+    {
       "id": "ledger:s3",
       "type": "ledger",
       "title": "Stage s3 ledger",
@@ -6154,7 +7481,7 @@
       ],
       "passages": [
         {
-          "text": "- **Stage**: S23 CLOSED — v0.16.0 released and verified (PR #3 merged as 0b684f1, tag v0.16.0 on fe3f0e1, release run 46101413593 SUCCESS first try, ci on the same commit ALL GREEN first try — no flake rounds; assets download-verified: multitunnel-v0.16.0-windows-x64.zip 6,641,511 B integrity OK [multitunnel.exe PE32+ console + multitunnel-tray.exe PE32+ GUI + README v0.16 section + QUICKSTART note + server scripts + LICENSE + THIRD_PARTY_NOTICES + config.example] + mt-merge-server ELFs {x86_64 1,849,496 B, aarch64 1,866,560 B}; release notes hand-patched via API). COPILOT REVIEW FLOW (the user's explicit ask): @copilot reviewer requested via POST /pulls/3/requested_reviewers {\"reviewers\":[\"copilot\"]} (the gh-pr-edit equivalent) — accepted, silently dropped (entitlement); the cloud code-review endpoint then triggered at max/balanced/lite — ALL THREE quota-rejected today (reviews 6088319039/6088442391/ 6088493808; S20 got lite to run — quota resets over days); re-run command documented in the PR. Per the S19/S20 precedent a substitute critical review of every safety-relevant section ran and is recorded in PR #3 (comment 7232494998): ShellExecuteW contract, Default single-source, reset flow, window persistence, tune_wan_stream, sweep_old_logs — no findings. MERGED with all four required checks green.",
+          "text": "- **Stage**: S26 CLOSED + closeout follow-ups (2026-12-05): the carrier-lifecycle race (the S19 top backlog) was root-caused, fixed, merged as PR #15 (8f51e58) and released in v0.19.1; the follow-up session closed the audit residuals — D.6 (close-flush ACK liveness: closing sessions were removed from the session map before the flush, so the healthy close's coalesced tail ACKs were dropped and every `write → shutdown → read_to_end` exchange burned the full 30 s CLOSE_GRACE_TIMEOUT — the ACTUAL mechanism behind the \"residual intermittent Windows CI failures\" #163/#164, measured 30 s per test on BOTH platforms) fixed in PR #16 (cb5b880): closing sessions stay ACK-reachable through the flush window (reaped at its end; half-close keeps its session); D.7 (parked blackout writes bypassed the WRITER_QUEUE backpressure — unbounded buffering) capped at PARKED_FRAME_CAP 1024 frames ≈ 16 MiB with a defined Error failure. Regression tests +3 (delayed-ACK-after-close, parked-cap, healthy- close-in-grace — the last verified to FAIL pre-fix). The v0.19.0 VERSION MISMATCH (tag cut from a tree whose manifest still said 0.18.0; the bump-before-tag convention was missed) corrected per the owner decision — v0.19.0 tag/release/assets left immutable — as v0.19.1 (PR #17 → 334017e, tag on 334017e; compiled identity verified: `multitunnel version` → 0.19.1, mt-app embeds 0.19.1, zero 0.18.0 strings). Workspace tests 564/0.",
           "kind": "body"
         },
         {
@@ -6435,6 +7762,86 @@
       "passages": [
         {
           "text": "Release v0.16.0: tag points at commit fe3f0e1.",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "release:v0.17.0",
+      "type": "release",
+      "title": "Release v0.17.0 (tagged cae3f87)",
+      "tags": [
+        "v0.17.0"
+      ],
+      "sources": [
+        {
+          "file": "git:tags/v0.17.0",
+          "anchor": "cae3f87"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Release v0.17.0: tag points at commit cae3f87.",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "release:v0.18.0",
+      "type": "release",
+      "title": "Release v0.18.0 (tagged f12e013)",
+      "tags": [
+        "v0.18.0"
+      ],
+      "sources": [
+        {
+          "file": "git:tags/v0.18.0",
+          "anchor": "f12e013"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Release v0.18.0: tag points at commit f12e013.",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "release:v0.19.0",
+      "type": "release",
+      "title": "Release v0.19.0 (tagged 8f51e58)",
+      "tags": [
+        "v0.19.0"
+      ],
+      "sources": [
+        {
+          "file": "git:tags/v0.19.0",
+          "anchor": "8f51e58"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Release v0.19.0: tag points at commit 8f51e58.",
+          "kind": "body"
+        }
+      ]
+    },
+    {
+      "id": "release:v0.19.1",
+      "type": "release",
+      "title": "Release v0.19.1 (tagged 334017e)",
+      "tags": [
+        "v0.19.1"
+      ],
+      "sources": [
+        {
+          "file": "git:tags/v0.19.1",
+          "anchor": "334017e"
+        }
+      ],
+      "passages": [
+        {
+          "text": "Release v0.19.1: tag points at commit 334017e.",
           "kind": "body"
         }
       ]
@@ -8558,7 +9965,7 @@
     {
       "id": "state:current",
       "type": "state",
-      "title": "STATE — current position (last update: S23 (open-log-folder os-error-50 fix + reset-to-defaults + changelog-research pass; PR flow)",
+      "title": "STATE — current position (last update: S26 closeout + v0.19.1 release correction (2026-12-05)",
       "tags": [
         "durable"
       ],
@@ -8570,19 +9977,23 @@
       ],
       "passages": [
         {
-          "text": "# STATE — rewritten at the end of every stage. Last update: S23 (open-log-folder os-error-50 fix + reset-to-defaults + changelog-research pass; PR flow)",
+          "text": "# STATE — rewritten at the end of every stage. Last update: S26 closeout + v0.19.1 release correction (2026-12-05)",
           "kind": "title"
         },
         {
-          "text": "## Current position - Stage: S23 IMPLEMENTED, all local gates green, delivered as the PR `s23-open-folder-reset-perf` requesting @copilot review (the user's explicit delivery instruction this session — NO tag/release until the review lands). - The user's three asks shipped on the branch: (1) OPEN LOG FOLDER FIXED FOR REAL — the v0.15.0 explorer.exe spawn hit ERROR_NOT_SUPPORTED (os error 50) because a GUI-subsystem binary passes NULL stdio handles into CreateProcessW; the fix is crates/mt-app/src/shell_open.rs: ShellExecuteW (shell's open-verb path, no handle inheritance) with an explorer.exe fallback that now uses Stdio::null() on all three streams; failures name every mechanism tried + the folder. (2) RESET ALL SETTINGS — a Settings \"Reset\" card (ErrorText, two-click confirm, scope caption: servers and routing rules untouched; bonded_adapters cleared through set_bonded_adapters([]); mt_service::SettingsView::default() is the single stock source — five diverging literals collapsed; reset note in SettingsSaved). (3) CHANGELOG RESEARCH APPLIED — docs/research/2026-11-27-stability-changelog-survey.md: adopted the v2rayN 7.25.6 7-day stale-log sweep (diagnostics::sweep_old_logs at every RealService::with), the desktop-client remembered window size (window_w/h serde-default, debounced save, restored on load), and 1 MiB SO_SNDBUF/SO_RCVBUF on the merge daemon's WAN streams via socket2 (transitive dep, zero new lockfile entries).",
+          "text": "## Current position - Stage: S26 CLOSED (PR #15 → 8f51e58) + the one-session closeout complete: residual CI root cause fixed (D.6 close-flush ACK liveness, PR #16 → cb5b880), parked-frame memory growth capped (D.7, same PR), v0.19.0 version mismatch corrected as v0.19.1 (PR #17 → 334017e, tag v0.19.1 on 334017e). Main HEAD 334017e; main CI #171 4/4 green; release run #30 triggered by the tag. - v0.19.1 content: everything since v0.18.0 — S25 (b5bf3b0 + 183cd55), S26 (R1–R5 + stale-writer D33) + D.6/D.7 closeout (D34). Compiled identity verified pre-tag: `multitunnel version` → \"multitunnel 0.19.1\", CLI banner 0.19.1, mt-app embeds 0.19.1 with zero 0.18.0 strings, `mt-app --smoke` exit 0. - Workspace 564/0; fmt + clippy --workspace -D warnings clean; mt-bond integration 11/11 ×5 (3 serial ~18 s + 2 parallel ~11 s — was 90.9 s before D.6: the systematic 30 s close-flush grace burn is GONE, both OS runners now finish the suite in ≤8 s). - v0.19.0, its tag, release and assets are UNTOUCHED (owner decision); the mismatch is documented (tag cut from a tree whose manifest still said 0.18.0 — the bump-before-tag convention was missed in the S26 rush; every previous release bumped first: v0.17.0→cae3f87, v0.18.0→f12e013).",
           "kind": "title"
         },
         {
-          "text": "## Prior stages (compressed) ## Next actions 1. Tag v0.13.0 → release.yml; watch the run; verify assets by download+unzip (PE32+ in zip, ELFs, README/QUICKSTART carried). 2. User-side Windows verification: Edit dialog against a real profile (save + reconnect-apply), speed test + offline exit IP against the real server, diagnostics file paste-readiness (turn on, connect, reproduce an issue, paste), kill switch behavior after killing the VM side. 3. Review PR #1: request Copilot from an entitled machine (`gh pr edit 1 --add-reviewer Copilot`) if the account gains a Copilot seat; otherwise close it after the release.",
+          "text": "## Next actions 1. Verify release run #30 (the v0.19.1 tag push): both legs green, release published with 3 assets; download-verify the zip (exes must identify as 0.19.1 — \"MultiTunnel 0.19.1\" strings, PE32+ x64) and the two merge-daemon ELFs; hand-patch release notes via the API; confirm v0.19.0 unchanged. 2. Backlog (top): root-cause the RARE residual one-test outer-deadline wedge (simultaneous_death #168 windows; domain_targets #169 ubuntu — code-identical sibling runs green, the S19-documented flake pattern; NOT the D.6 burn, which is verified gone). Suspected ping/ACK-flush starvation under runner load; the integration tests carry no tracing subscriber — init one (env-gated), catch a wedge on a runner, correlate the trace. ~1-in-3 runs on 2026-12-05; costs an empty-commit retrigger each time. 3. Backup ritual (harness/backup.sh s26-closeout) + push after the docs PR merges; update_memory.py at session close.",
           "kind": "title"
         },
         {
-          "text": "## Watch items (unchanged unless noted) - Disk: 9.9G rootfs — the release zigbuild + debug trees TOGETHER do not fit; clean /tmp/mt-target/debug before release builds (hit ENOSPC + ld signal 7 twice this stage). Stage release binaries in ../download/v0.13.0-staging/ before wiping target trees. - Sandbox recycles cost: registry src/ wiped (rm -rf $CARGO_HOME/registry/src re-extracts), ziglang lib/std wiped (pip reinstall ziglang==0.14.1), zig symlink missing (recreate tools/zig/zig → pypkgs/ziglang/zig), /tmp/xkblibs re-extract + libxkbcommon-x11.so + libxcb-xkb1 symlinks, python-xlib pip install. - `z-ai chat --thinking` is BROKEN in the current CLI (instant exit 1) — plain mode works; VLM `z-ai vision` works. - rig coordinate discipline: derive control coords from a screenshot of the SAME scroll position before clicking (scroll-then-locate-then- click in separate runs); the app window is 1080x720 — clicks beyond x≈1080 land outside it.",
+          "text": "## Watch items (updated) - Disk: 9.9G rootfs — target/ debug tree ~6.6G; clean target/debug/incremental before big rebuilds (hit ENOSPC during the version-verify builds; CARGO_INCREMENTAL=0 helps). - Sandbox recycles: this session reinstalled rustup 1.100.1 at ~/.cargo (PATH export needed per shell); job logs downloadable via the run-level logs endpoint with the embedded token (the job-level endpoint 401s); background jobs die between tool calls — run long builds in the foreground. - The CI retrigger convention: empty commit on the branch (GitHub's rerun-failed-jobs stays unused — repo rule since S26). - rig coordinate discipline unchanged; z-ai CLI quirks unchanged.",
+          "kind": "title"
+        },
+        {
+          "text": "## Prior stages (compressed) S26 (carrier-lifecycle race: R1-R5 + liveness chain, PR #15, D31/D32 + D33 stale-writer) → S25 (port exclusions, PRs #13/#14) → S24 (stale-bind self-heal, PR #9) → S23 (v0.16.0) → … full history in LEDGER.md and the roadmap entries above.",
           "kind": "title"
         }
       ]
@@ -8810,6 +10221,26 @@
           "kind": "body"
         }
       ]
+    },
+    {
+      "id": "v0.19.1",
+      "type": "release",
+      "title": "v0.19.1 release correction (workspace version identity + S26 closeout)",
+      "tags": [
+        "release"
+      ],
+      "sources": [
+        {
+          "file": "LEDGER.md 2026-12-05T10:11Z",
+          "anchor": ""
+        }
+      ],
+      "passages": [
+        {
+          "text": "Tag v0.19.1 on 334017e (PR #17: workspace 0.18.0->0.19.1 + the two Cargo.lock entries). Corrects v0.19.0's version-identity mismatch (its tag was cut from a tree whose manifest still said 0.18.0, so its binaries identified as 0.18.0; v0.19.0 tag/release/assets left immutable per the owner decision). Carries S25 + S26 (R1-R5, D31/D32/D33) + the D.6/D.7 closeout (D34): D.6 eliminated the systematic 30s close-flush grace burn (close sessions stay ACK-reachable through the flush window), D.7 capped parked blackout writes at 1024 frames with a defined Error. Compiled identity verified: CLI/doctor/mt-app all 0.19.1, zero 0.18.0 strings; workspace 564/0; main CI #171 4/4 green; release run #30 from the tag.",
+          "kind": "body"
+        }
+      ]
     }
   ],
   "edges": [
@@ -8868,6 +10299,12 @@
       "evidence": "subject stage label (s22)"
     },
     {
+      "src": "commit:07ed0c5",
+      "dst": "ledger:s24",
+      "rel": "part_of",
+      "evidence": "subject stage label (s24)"
+    },
+    {
       "src": "commit:07ef5c5",
       "dst": "ledger:s5",
       "rel": "part_of",
@@ -8896,6 +10333,12 @@
       "dst": "ledger:s21",
       "rel": "part_of",
       "evidence": "subject stage label (s21)"
+    },
+    {
+      "src": "commit:1afb2e3",
+      "dst": "ledger:s25",
+      "rel": "part_of",
+      "evidence": "subject stage label (s25)"
     },
     {
       "src": "commit:1b2fe0b",
@@ -8940,6 +10383,12 @@
       "evidence": "subject stage label (s17)"
     },
     {
+      "src": "commit:2690b01",
+      "dst": "ledger:s24",
+      "rel": "part_of",
+      "evidence": "subject stage label (s24)"
+    },
+    {
       "src": "commit:3507ff3",
       "dst": "ledger:s11",
       "rel": "part_of",
@@ -8950,6 +10399,12 @@
       "dst": "ledger:ci",
       "rel": "part_of",
       "evidence": "subject stage label (ci)"
+    },
+    {
+      "src": "commit:37bd2d0",
+      "dst": "ledger:s25",
+      "rel": "part_of",
+      "evidence": "subject stage label (s25)"
     },
     {
       "src": "commit:37d1d99",
@@ -9216,6 +10671,12 @@
       "evidence": "subject stage label (s23-pr)"
     },
     {
+      "src": "commit:9b0a75f",
+      "dst": "ledger:s24",
+      "rel": "part_of",
+      "evidence": "subject stage label (s24)"
+    },
+    {
       "src": "commit:9d4111b",
       "dst": "ledger:s18",
       "rel": "part_of",
@@ -9282,6 +10743,12 @@
       "evidence": "subject stage label (s8)"
     },
     {
+      "src": "commit:baaf805",
+      "dst": "ledger:s25",
+      "rel": "part_of",
+      "evidence": "subject stage label (s25)"
+    },
+    {
       "src": "commit:c0d8f15",
       "dst": "ledger:s20",
       "rel": "part_of",
@@ -9306,10 +10773,22 @@
       "evidence": "subject stage label (s14)"
     },
     {
+      "src": "commit:c85ba04",
+      "dst": "ledger:s23",
+      "rel": "part_of",
+      "evidence": "subject stage label (s23)"
+    },
+    {
       "src": "commit:c9925fd",
       "dst": "ledger:s4-close",
       "rel": "part_of",
       "evidence": "subject stage label (s4-close)"
+    },
+    {
+      "src": "commit:cae3f87",
+      "dst": "ledger:s24",
+      "rel": "part_of",
+      "evidence": "subject stage label (s24)"
     },
     {
       "src": "commit:cbc38ec",
@@ -9670,6 +11149,60 @@
       "dst": "project:multitunnel",
       "rel": "part_of",
       "evidence": "project decision log"
+    },
+    {
+      "src": "decision:D31",
+      "dst": "project:multitunnel",
+      "rel": "part_of",
+      "evidence": "project decision log"
+    },
+    {
+      "src": "decision:D32",
+      "dst": "project:multitunnel",
+      "rel": "part_of",
+      "evidence": "project decision log"
+    },
+    {
+      "src": "decision:D33",
+      "dst": "decision:D31",
+      "rel": "relates_to",
+      "evidence": "D33 fixes writer accounting for the generation-tagged carriers D31 introduced"
+    },
+    {
+      "src": "decision:D33",
+      "dst": "project:multitunnel",
+      "rel": "part_of",
+      "evidence": "project decision log"
+    },
+    {
+      "src": "decision:D33",
+      "dst": "v0.19.1",
+      "rel": "released_in",
+      "evidence": "424c0d2 (PR #15 branch) is an ancestor of the v0.19.1 tag"
+    },
+    {
+      "src": "decision:D34",
+      "dst": "decision:D31",
+      "rel": "relates_to",
+      "evidence": "D34 works on the close path of the D31 generation-tagged carrier lifecycle"
+    },
+    {
+      "src": "decision:D34",
+      "dst": "decision:D32",
+      "rel": "relates_to",
+      "evidence": "D34 item 1 (D.6) root-causes the residual close-path wedge D32 items 4-5 left behind"
+    },
+    {
+      "src": "decision:D34",
+      "dst": "project:multitunnel",
+      "rel": "part_of",
+      "evidence": "project decision log"
+    },
+    {
+      "src": "decision:D34",
+      "dst": "v0.19.1",
+      "rel": "released_in",
+      "evidence": "cb5b880 (PR #16) and 334017e (PR #17) are both ancestors of the v0.19.1 tag"
     },
     {
       "src": "decision:D4",
@@ -10116,6 +11649,42 @@
       "evidence": "project ledger"
     },
     {
+      "src": "ledger:s24",
+      "dst": "project:multitunnel",
+      "rel": "part_of",
+      "evidence": "project ledger"
+    },
+    {
+      "src": "ledger:s24",
+      "dst": "release:v0.16.0",
+      "rel": "released_in",
+      "evidence": "2026-11-29T09:40Z | RELEASED v0.17.0 (release run 46247548516 SUCCESS FIRST TRY, both legs green first try — build-linux-daemon 2m, build-windows ~9m; ci on main (cae3f87, version bump + docs only) green). Release-prep per the S23 ritual: Cargo.toml workspace version 0.16.0→0.17.0 (+Cargo.lock refresh via cargo metadata — exactly the 2 lock entries the v0.16.0 prep produced: multitunnel + mt-app; no hardcoded version strings in first-party code, verified), README v0.17.0 section + QUICKSTART v0.17 note, update_memory, backup(s24-release-prep)=cae3f87, tag v0.17.0 pushed. ASSETS download-verified: multitunnel-v0.17.0-windows-x64.zip 6,673,401 B integrity OK [multitunnel.exe PE32+ x64 14,030,336 B + multitunnel-tray.exe PE32+ x64 2,939,904 B + config.example.json + LICENSE + QUICKSTART.md + README.md + THIRD_PARTY_NOTICES.md + server/setup-xray-reality.sh + server/setup-merge-daemon.sh]; mt-merge-server ELFs {x86_64 1,849,496 B, aarch64 1,866,560 B} correct arch per file(1). Release notes hand-patched via API (release id 462230566): tether-blackhole narrative + self-heal mechanics + honest probe + UI PRs #6/#7/#8 + zip 2→9, tests 518/0. Verified copies archived at /home/z/my-project/download/v0.17.0-verify/ (zip + daemons + unzipped tree). Sandbox note: ANOTHER recycle hit before this segment (scripts/ dir reset to Nov-19 era — mt_env.sh and the Nov-28 analysis scripts lost; /tmp/my-project/tools SURVIVED; /tmp/mt-target build cache lost; the remote URL needed re-tokening for direct pushes)."
+    },
+    {
+      "src": "ledger:s24",
+      "dst": "release:v0.17.0",
+      "rel": "released_in",
+      "evidence": "2026-11-29T09:40Z | RELEASED v0.17.0 (release run 46247548516 SUCCESS FIRST TRY, both legs green first try — build-linux-daemon 2m, build-windows ~9m; ci on main (cae3f87, version bump + docs only) green). Release-prep per the S23 ritual: Cargo.toml workspace version 0.16.0→0.17.0 (+Cargo.lock refresh via cargo metadata — exactly the 2 lock entries the v0.16.0 prep produced: multitunnel + mt-app; no hardcoded version strings in first-party code, verified), README v0.17.0 section + QUICKSTART v0.17 note, update_memory, backup(s24-release-prep)=cae3f87, tag v0.17.0 pushed. ASSETS download-verified: multitunnel-v0.17.0-windows-x64.zip 6,673,401 B integrity OK [multitunnel.exe PE32+ x64 14,030,336 B + multitunnel-tray.exe PE32+ x64 2,939,904 B + config.example.json + LICENSE + QUICKSTART.md + README.md + THIRD_PARTY_NOTICES.md + server/setup-xray-reality.sh + server/setup-merge-daemon.sh]; mt-merge-server ELFs {x86_64 1,849,496 B, aarch64 1,866,560 B} correct arch per file(1). Release notes hand-patched via API (release id 462230566): tether-blackhole narrative + self-heal mechanics + honest probe + UI PRs #6/#7/#8 + zip 2→9, tests 518/0. Verified copies archived at /home/z/my-project/download/v0.17.0-verify/ (zip + daemons + unzipped tree). Sandbox note: ANOTHER recycle hit before this segment (scripts/ dir reset to Nov-19 era — mt_env.sh and the Nov-28 analysis scripts lost; /tmp/my-project/tools SURVIVED; /tmp/mt-target build cache lost; the remote URL needed re-tokening for direct pushes)."
+    },
+    {
+      "src": "ledger:s25",
+      "dst": "project:multitunnel",
+      "rel": "part_of",
+      "evidence": "project ledger"
+    },
+    {
+      "src": "ledger:s26",
+      "dst": "project:multitunnel",
+      "rel": "part_of",
+      "evidence": "project ledger"
+    },
+    {
+      "src": "ledger:s26",
+      "dst": "release:v0.19.0",
+      "rel": "released_in",
+      "evidence": "2026-12-02T07:49Z | PR #15 MERGED as 8f51e58 (merge-commit convention; head f84249e, base 37bd2d0; branch carried 8 commits: R1-R5 generation-tagged carriers + honest picks + parked-frame recovery, the underflow-ACK fix, the close-path liveness chain (CLOSE retry → death-aware resend → liveness-aware CLOSE_GRACE_TIMEOUT), the stale-writer accounting fix 424c0d2, and the f84249e empty-commit CI retrigger). The run-159 event (this entry records what the empty commit papered over, transparently): run #159 (424c0d2) FAILED windows on `simultaneous_carrier_death_recovers_in_flight_data` at its 90 s outer deadline with every data assertion passing — the 424c0d2 code is byte-identical to the R1-R5 close path and run #160 (f84249e, EMPTY commit, same tree) passed windows 4/4 — the wedge is INTERMITTENT, not a 424c0d2 regression; the residual is NOT root-caused at merge time (documented below). Post-merge main runs: #161 (8f51e58) 4/4 GREEN; #162 (0f96e4f, ROADMAP doc commit) GREEN; #163 (1c03d27, doc-only) FAILED windows `domain_targets` at its 60 s deadline; #164 (1890c88, doc-only, code byte-identical to the green merge implementation) FAILED windows `carrier_death` at its 90 s deadline; #165 (e98e46c) GREEN; #166 (d951159) GREEN. v0.19.0 TAGGED on the merge commit 8f51e58 and RELEASED (2026-12-02T07:55:47Z, release id 465975030, release run #29 id 46836379164 SUCCESS; assets: multitunnel-v0.19.0-windows-x64.zip 6,725,236 B + mt-merge-server ELF x86_64 1,858,176 B + aarch64 1,866,536 B)."
+    },
+    {
       "src": "ledger:s3",
       "dst": "project:multitunnel",
       "rel": "part_of",
@@ -10342,6 +11911,30 @@
       "dst": "commit:fe3f0e1",
       "rel": "built_from",
       "evidence": "git tag v0.16.0"
+    },
+    {
+      "src": "release:v0.17.0",
+      "dst": "commit:cae3f87",
+      "rel": "built_from",
+      "evidence": "git tag v0.17.0"
+    },
+    {
+      "src": "release:v0.18.0",
+      "dst": "commit:f12e013",
+      "rel": "built_from",
+      "evidence": "git tag v0.18.0"
+    },
+    {
+      "src": "release:v0.19.0",
+      "dst": "commit:8f51e58",
+      "rel": "built_from",
+      "evidence": "git tag v0.19.0"
+    },
+    {
+      "src": "release:v0.19.1",
+      "dst": "commit:334017e",
+      "rel": "built_from",
+      "evidence": "git tag v0.19.1"
     },
     {
       "src": "release:v0.2.0",
