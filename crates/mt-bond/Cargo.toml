@@ -14,6 +14,16 @@ path = "src/lib.rs"
 name = "mt-merge-server"
 path = "src/bin/mt_merge_server.rs"
 
+[features]
+# S28: CI wedge observability. Off by default — production binaries and the
+# ordinary CI test job never compile the trace registry or subscriber (the
+# default-feature build is byte-identical to before). The dedicated
+# `diag-trace` CI job turns it on and runs the bonded integration suite with
+# `MT_BOND_TRACE=1`, attributing every trace line to the bond that produced
+# it. Instrumentation only — no lifecycle, scheduling, ACK, close, timeout,
+# channel or lock changes; see `src/trace_registry.rs`.
+ci-trace = []
+
 [dependencies]
 mt-net = { path = "../mt-net" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "signal"] }

@@ -21,6 +21,53 @@ use mt_bond::{BondOutbound, CarrierSnapshot};
 use mt_net::{Host, Outbound, ProxyStream, TargetAddr};
 
 // ---------------------------------------------------------------------------
+// S28: CI wedge observability (feature `ci-trace`, default OFF)
+// ---------------------------------------------------------------------------
+
+/// S28: initialize the diagnostic trace subscriber exactly once per test
+/// binary. A no-op unless `MT_BOND_TRACE=1`; tolerant of a foreign
+/// subscriber (the trace then simply lacks mt-bond attribution).
+#[cfg(feature = "ci-trace")]
+fn trace_init() {
+    use mt_bond::trace_registry::subscriber::{init_from_env, InitOutcome};
+    use std::sync::Once;
+    static INIT: Once = Once::new();
+    INIT.call_once(|| match init_from_env() {
+        InitOutcome::Enabled | InitOutcome::Disabled => {}
+        InitOutcome::ForeignSubscriber => eprintln!(
+            "MT_BOND_TRACE set but another tracing subscriber owns the global slot — bond events will not be rendered"
+        ),
+    });
+}
+
+/// S28: register a bond under the current test's name so the diag-trace
+/// CI job's subscriber can attribute every trace line to the test whose
+/// bond produced it. Without the `ci-trace` feature this is a no-op, so
+/// the call sites below are unconditional and the default-feature build
+/// is behaviorally identical to before. A bond-id collision (which would
+/// mean a leaked registration from an earlier test) is printed loudly and
+/// skips attribution — the suite's health is never traded for it.
+#[cfg(feature = "ci-trace")]
+fn register_bond(
+    bond: &BondOutbound,
+    test: &'static str,
+) -> Option<mt_bond::trace_registry::registry::Guard> {
+    trace_init();
+    match mt_bond::trace_registry::registry::register(bond.bond_id(), test) {
+        Ok(guard) => Some(guard),
+        Err(e) => {
+            eprintln!("bond trace registration failed for test {test}: {e}");
+            None
+        }
+    }
+}
+
+#[cfg(not(feature = "ci-trace"))]
+fn register_bond(_bond: &BondOutbound, _test: &'static str) -> Option<()> {
+    None
+}
+
+// ---------------------------------------------------------------------------
 // Fixtures
 // ---------------------------------------------------------------------------
 
@@ -189,6 +236,7 @@ async fn echo_roundtrip_1mib_across_two_carriers() {
     let echo = spawn_echo().await;
     let (links, _a, _b) = bond_links(daemon_addr);
     let bond = BondOutbound::new(links, merge_target(daemon_addr));
+    let _trace = register_bond(&bond, "echo_roundtrip");
     let live = bond
         .ensure_carriers(Duration::from_secs(5))
         .await
@@ -230,6 +278,7 @@ async fn concurrent_sessions_multiplex_over_the_same_carriers() {
     let echo = spawn_echo().await;
     let (links, _a, _b) = bond_links(daemon_addr);
     let bond = BondOutbound::new(links, merge_target(daemon_addr));
+    let _trace = register_bond(&bond, "concurrent_sessions");
     bond.ensure_carriers(Duration::from_secs(5))
         .await
         .expect("carriers established");
@@ -318,6 +367,7 @@ async fn carrier_death_mid_stream_fails_over_without_data_loss() {
             fail_next: Arc::new(AtomicBool::new(false)),
         });
         let bond = BondOutbound::new(vec![wifi, lte], merge_target(daemon_addr));
+        let _trace = register_bond(&bond, "carrier_death_mid_stream");
         bond.ensure_carriers(Duration::from_secs(5))
             .await
             .expect("carriers established");
@@ -426,6 +476,7 @@ async fn slow_verify_pong_is_not_a_carrier_death() {
             fail_next: Arc::new(AtomicBool::new(false)),
         });
         let bond = BondOutbound::new(vec![wifi.clone(), lte], merge_target(daemon_addr));
+        let _trace = register_bond(&bond, "slow_verify_pong");
         // The slow pongs delay BOTH initial verifies — well inside the
         // 5 s verify budget, so the bond establishes with both live.
         let report = bond
@@ -550,6 +601,7 @@ async fn simultaneous_carrier_death_recovers_in_flight_data() {
             held: Arc::clone(&held),
         });
         let bond = BondOutbound::new(vec![wifi, lte], merge_target(daemon_addr));
+        let _trace = register_bond(&bond, "simultaneous_carrier_death");
         bond.ensure_carriers(Duration::from_secs(5))
             .await
             .expect("carriers established");
@@ -689,6 +741,7 @@ async fn close_is_delivered_when_carrier_recovery_outlives_the_close_budget() {
             }),
         ];
         let bond = BondOutbound::new(links, merge_target(daemon_addr));
+        let _trace = register_bond(&bond, "close_is_delivered");
         bond.ensure_carriers(Duration::from_secs(5))
             .await
             .expect("carriers established");
@@ -852,6 +905,7 @@ async fn empty_reorder_stream_never_sends_a_spurious_ack() {
             fail_next: Arc::new(AtomicBool::new(false)),
         });
         let bond = BondOutbound::new(vec![link], merge_target(addr));
+        let _trace = register_bond(&bond, "empty_reorder_stream");
         bond.ensure_carriers(Duration::from_secs(5))
             .await
             .expect("carriers established");
@@ -881,6 +935,7 @@ async fn refused_target_surfaces_as_connection_reset() {
 
     let (links, _a, _b) = bond_links(daemon_addr);
     let bond = BondOutbound::new(links, merge_target(daemon_addr));
+    let _trace = register_bond(&bond, "refused_target");
     bond.ensure_carriers(Duration::from_secs(5))
         .await
         .expect("carriers established");
@@ -909,6 +964,7 @@ async fn domain_targets_dial_through_the_daemon() {
         let echo = spawn_echo().await;
         let (links, _a, _b) = bond_links(daemon_addr);
         let bond = BondOutbound::new(links, merge_target(daemon_addr));
+        let _trace = register_bond(&bond, "domain_targets");
         bond.ensure_carriers(Duration::from_secs(5))
             .await
             .expect("carriers established");
@@ -951,6 +1007,7 @@ async fn healthy_close_completes_well_inside_the_grace_period() {
         let echo = spawn_echo().await;
         let (links, _a, _b) = bond_links(daemon_addr);
         let bond = BondOutbound::new(links, merge_target(daemon_addr));
+        let _trace = register_bond(&bond, "healthy_close");
         bond.ensure_carriers(Duration::from_secs(5))
             .await
             .expect("carriers established");
@@ -1002,6 +1059,7 @@ async fn one_dead_link_still_yields_a_working_bond() {
         fail_next: Arc::new(AtomicBool::new(false)),
     });
     let bond = BondOutbound::new(vec![dead_link, good_link], merge_target(daemon_addr));
+    let _trace = register_bond(&bond, "one_dead_link");
     let live = bond
         .ensure_carriers(Duration::from_secs(5))
         .await

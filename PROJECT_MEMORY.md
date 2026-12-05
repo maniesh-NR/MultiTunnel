@@ -84,15 +84,23 @@
   ten tests finish ≤8 s in every run since).
 - **Remaining backlog (top)**: the rare one-test outer-deadline wedge
   (simultaneous_death on #168 windows, domain_targets on #169 ubuntu —
-  both passed ≤5 s in code-identical sibling runs). NOT root-caused:
-  suspected ping/ACK-flush starvation under runner load (a two-burn
-  close ≈60 s matches the domain_targets signature); the integration
-  tests initialize NO tracing subscriber, so CI logs carry zero
-  observability. Next move: init tracing_subscriber in the integration
-  tests (env-gated), catch one wedge on a runner, correlate the trace.
-  Do NOT re-label it harmless: it fails release and main runs alike
-  (~1-in-3 observed on 2026-12-05) and currently costs an empty-commit
-  retrigger each time.
+  both passed ≤5 s in code-identical sibling runs). NOT root-caused and
+  NOT fixed: suspected ping/ACK-flush starvation under runner load (a
+  two-burn close ≈60 s matches the domain_targets signature). S28 built
+  the observability the diagnosis needs: mt-bond `ci-trace` feature
+  (default off — production binaries and the ordinary test job compile
+  none of it) with a bond→test correlation registry + env-gated
+  (`MT_BOND_TRACE=1`) hand-rolled trace subscriber (event-capped,
+  privacy-redacted, `[<test>]`-attributed), wired into all 11 integration
+  tests, plus a dedicated INDEPENDENT `diag-trace` CI job (ubuntu +
+  windows, no `needs:`) that runs the bonded suite serially with the
+  trace on and uploads it as an artifact on EVERY outcome; diagnostic
+  failures are not suppressed. Next move: catch one wedge in a diag-trace
+  run, read the captured trace (flush-window/CLOSE-delivery expiry warns,
+  coalesced-ack-flush and ping/pong streams, carrier-down/respawn
+  events), and only then claim a root cause. Do NOT re-label it
+  harmless: it fails release and main runs alike (~1-in-3 observed on
+  2026-12-05) and currently costs an empty-commit retrigger each time.
 - **Stage**: S24 CLOSED — stale-bind self-heal + honest payload
   probes, from the 2026-11-28 [Ethernet 4] log diagnosis. Two issues
   opened (#4 stale SendThroughSource pin: tether re-address →

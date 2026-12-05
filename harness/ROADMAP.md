@@ -552,8 +552,15 @@ the exact run-#159 signature, code-identical #167 green; the other ten
 tests ≤8 s: the burn is gone). The residual rare one-test wedge
 (simultaneous_death #168, domain_targets #169 — S19-documented flake
 pattern) is UNRESOLVED: suspected ping/ACK-flush starvation under
-runner load; the integration tests carry no tracing subscriber, so CI
-logs have no observability. Do NOT claim it is eliminated.
+runner load. S28 (2026-12-05) closed the observability gap: mt-bond's
+`ci-trace` feature (default off) carries a bond→test correlation registry
+and an env-gated (`MT_BOND_TRACE=1`) hand-rolled trace subscriber, all 11
+integration tests register their bonds, and an independent `diag-trace`
+CI job (ubuntu+windows, no `needs:`) runs the bonded suite serially with
+the trace on and uploads it as an artifact on every outcome. The wedge
+itself is still NOT root-caused and NOT eliminated — the next wedge in a
+diag-trace run must be read from its captured trace first. Do NOT claim
+it is eliminated.
 
 RELEASE TRACKING UPDATE: v0.19.0 (tagged 8f51e58, 2026-12-02) shipped
 with the workspace version still at 0.18.0 — its binaries' titlebar /

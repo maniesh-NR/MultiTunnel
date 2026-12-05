@@ -236,6 +236,15 @@ impl BondOutbound {
         self.endpoint.carrier_snapshot()
     }
 
+    /// S28 (feature `ci-trace`): the bond id the client endpoint dialed
+    /// with, so the diagnostic CI suite can register it under the owning
+    /// test's name in the trace registry. Read-only accessor; production
+    /// builds compile none of it.
+    #[cfg(feature = "ci-trace")]
+    pub fn bond_id(&self) -> u32 {
+        self.endpoint.bond_id
+    }
+
     /// Open sessions right now.
     pub fn session_count(&self) -> usize {
         self.endpoint.session_count()
