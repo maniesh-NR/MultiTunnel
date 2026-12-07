@@ -24,6 +24,88 @@ use crate::util;
 use crate::Element;
 
 // ---------------------------------------------------------------------------
+// UI-07: Empty states
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// UI-07: Empty states
+// ---------------------------------------------------------------------------
+
+/// Configuration for an empty state illustration.
+pub struct EmptyStateConfig {
+    /// The icon or illustration to show (uses text glyph as placeholder).
+    pub illustration: &'static str,
+    /// Primary message explaining why the list is empty.
+    pub title: &'static str,
+    /// Optional actionable hint or next step for the user.
+    pub hint: Option<&'static str>,
+    /// Optional primary action button (label, message).
+    pub action: Option<(&'static str, Message)>,
+}
+
+impl EmptyStateConfig {
+    /// Creates a standard "no items" empty state.
+    pub fn no_items(illustration: &'static str, title: &'static str) -> Self {
+        Self {
+            illustration,
+            title,
+            hint: None,
+            action: None,
+        }
+    }
+
+    /// Creates an empty state with a hint.
+    pub fn with_hint(mut self, hint: &'static str) -> Self {
+        self.hint = Some(hint);
+        self
+    }
+
+    /// Creates an empty state with a primary action button.
+    pub fn with_action(mut self, label: &'static str, msg: Message) -> Self {
+        self.action = Some((label, msg));
+        self
+    }
+}
+
+/// Renders an empty state illustration with title, hint, and optional action.
+pub fn empty_state(app: &App, config: EmptyStateConfig) -> Element<'_> {
+    let s = app.theme.scheme;
+    let ts = app.theme.ts;
+
+    let mut col = column![
+        text(config.illustration).size(48.0).color(s.on_surface_variant),
+        vertical_space().height(Length::Fixed(16.0)),
+        text(config.title)
+            .size(ts.title_m.size)
+            .color(s.on_surface)
+            .width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_x(iced::Alignment::Center);
+
+    if let Some(hint) = &config.hint {
+        col = col.push(
+            text(*hint)
+                .size(ts.body_m.size)
+                .color(s.on_surface_variant)
+                .width(Length::Fill),
+        );
+    }
+
+    if let Some((label, msg)) = &config.action {
+        col = col.push(m3_button(label, true, ButtonKind::Filled, msg.clone(), app));
+    }
+
+    container(col)
+        .padding(32)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(iced::Alignment::Center)
+        .align_y(iced::Alignment::Center)
+        .into()
+}
+
+// ---------------------------------------------------------------------------
 // Shared scaffolding
 // ---------------------------------------------------------------------------
 
