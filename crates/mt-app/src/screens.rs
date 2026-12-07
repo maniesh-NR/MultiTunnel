@@ -2003,9 +2003,7 @@ pub fn adapters(app: &App) -> Element<'_> {
         .spacing(10);
         if total_rows == 0 {
             rows = rows.push(
-                text("no adapters found — plug one in or press Refresh")
-                    .size(ts.body_m.size)
-                    .color(s.on_surface_variant),
+                empty_state(app, empty_states::no_adapters()),
             );
         }
         for (group_label, group_rows) in &groups {
