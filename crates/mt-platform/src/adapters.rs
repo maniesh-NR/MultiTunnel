@@ -47,11 +47,19 @@ pub struct NetAdapter {
     /// `device/driver` basename or empty).
     pub description: String,
     /// Unicast IPv4 addresses; global/normal addresses first, link-local
-    /// (169.254.x.x / APIPA) last. IPv6 is intentionally omitted (the
-    /// engine binds IPv4 only).
+    /// (169.254.x.x / APIPA) last. IPv6 is separate because the engine
+    /// binds IPv4 only.
     pub ipv4: Vec<std::net::IpAddr>,
+    /// Unicast IPv6 addresses (display/search only); global addresses
+    /// first, link-local (fe80::/10) last.
+    pub ipv6: Vec<std::net::IpAddr>,
     /// True when the OS reports the interface operationally up.
     pub up: bool,
+    /// False when the OS did not report an operational status (distinct
+    /// from a reported DOWN).
+    pub status_known: bool,
+    /// OS interface type (Windows `IfType`; None on platforms without it).
+    pub if_type: Option<u32>,
 }
 
 /// Enumerate network adapters. NEVER panics; on failure returns an empty
@@ -84,6 +92,16 @@ fn is_apipa(ip: &IpAddr) -> bool {
     matches!(ip, IpAddr::V4(v4) if v4.is_link_local())
 }
 
+/// Order unicast IPv6s: global addresses first (encounter order preserved),
+/// link-local (fe80::/10) last.
+fn order_ipv6(addrs: Vec<IpAddr>) -> Vec<IpAddr> {
+    let (mut global, link_local): (Vec<_>, Vec<_>) = addrs
+        .into_iter()
+        .partition(|ip| !matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local()));
+    global.extend(link_local);
+    global
+}
+
 // ---------------------------------------------------------------------------
 // Windows: GetAdaptersAddresses FFI (compiled but not exercised in this
 // sandbox; cross-compile-verified via cargo zigbuild)
@@ -91,15 +109,19 @@ fn is_apipa(ip: &IpAddr) -> bool {
 
 #[cfg(windows)]
 mod ffi {
-    use super::{order_ipv4, NetAdapter};
-    use std::net::{IpAddr, Ipv4Addr};
+    use super::{order_ipv4, order_ipv6, NetAdapter};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
         GAA_FLAG_SKIP_MULTICAST, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
     };
-    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
-    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN, SOCKET_ADDRESS};
+    use windows_sys::Win32::NetworkManagement::Ndis::{
+        IfOperStatusTesting, IfOperStatusUnknown, IfOperStatusUp,
+    };
+    use windows_sys::Win32::Networking::WinSock::{
+        AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6, SOCKET_ADDRESS,
+    };
 
     /// Skip anycast/multicast/DNS entries; FriendlyName stays on (we need it).
     const FLAGS: u32 = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
@@ -121,7 +143,7 @@ mod ffi {
             let head = buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
             let rc = unsafe {
                 GetAdaptersAddresses(
-                    u32::from(AF_INET),
+                    u32::from(AF_UNSPEC),
                     FLAGS,
                     std::ptr::null(),
                     head,
@@ -178,43 +200,70 @@ mod ffi {
             .unwrap_or_else(|| id.clone());
         let description = wide_to_string(a.Description).unwrap_or_default();
         let mut ipv4 = Vec::new();
+        let mut ipv6 = Vec::new();
         let mut ua = a.FirstUnicastAddress;
         while !ua.is_null() {
             let u = unsafe { &*ua };
             let next = u.Next;
-            if let Some(ip) = unicast_ipv4(u.Address) {
-                ipv4.push(IpAddr::V4(ip));
+            match unicast_addr(u.Address) {
+                Some(IpAddr::V4(ip)) => ipv4.push(IpAddr::V4(ip)),
+                Some(IpAddr::V6(ip)) => ipv6.push(IpAddr::V6(ip)),
+                None => {}
             }
             ua = next;
         }
+        let status_known =
+            a.OperStatus != IfOperStatusUnknown && a.OperStatus != IfOperStatusTesting;
         Some(NetAdapter {
             id,
             name,
             description,
             ipv4: order_ipv4(ipv4),
+            ipv6: order_ipv6(ipv6),
             up: a.OperStatus == IfOperStatusUp,
+            status_known,
+            if_type: Some(a.IfType),
         })
     }
 
-    /// Extract the IPv4 of one unicast `SOCKET_ADDRESS` (`None` = not v4).
-    pub(super) fn unicast_ipv4(sa: SOCKET_ADDRESS) -> Option<Ipv4Addr> {
+    /// Extract one unicast IPv4/IPv6 address from a `SOCKET_ADDRESS`.
+    pub(super) fn unicast_addr(sa: SOCKET_ADDRESS) -> Option<IpAddr> {
         let p = sa.lpSockaddr;
         if p.is_null() {
             return None;
         }
-        if (sa.iSockaddrLength as usize) < std::mem::size_of::<SOCKADDR_IN>() {
-            return None; // truncated/malformed entry — skip
-        }
-        let sockaddr = unsafe { &*p };
-        if sockaddr.sa_family != AF_INET {
-            return None; // engine binds IPv4 only
-        }
         // Same leading bytes as SOCKADDR; read_unaligned avoids assuming
         // anything about the OS-provided buffer's alignment.
-        let v4 = unsafe { p.cast::<SOCKADDR_IN>().read_unaligned() };
-        // sin_addr is stored in network byte order (big-endian).
-        let s_addr = unsafe { v4.sin_addr.S_un.S_addr };
-        Some(Ipv4Addr::from(u32::from_be(s_addr)))
+        let family = unsafe { (*p).sa_family };
+        match family {
+            AF_INET => {
+                if (sa.iSockaddrLength as usize) < std::mem::size_of::<SOCKADDR_IN>() {
+                    return None; // truncated/malformed entry — skip
+                }
+                let v4 = unsafe { p.cast::<SOCKADDR_IN>().read_unaligned() };
+                // sin_addr is stored in network byte order (big-endian).
+                let s_addr = unsafe { v4.sin_addr.S_un.S_addr };
+                Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(s_addr))))
+            }
+            AF_INET6 => {
+                if (sa.iSockaddrLength as usize) < std::mem::size_of::<SOCKADDR_IN6>() {
+                    return None; // truncated/malformed entry — skip
+                }
+                let v6 = unsafe { p.cast::<SOCKADDR_IN6>().read_unaligned() };
+                let bytes = unsafe { v6.sin6_addr.u.Byte };
+                Some(IpAddr::V6(Ipv6Addr::from(bytes)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Extract the IPv4 of one unicast `SOCKET_ADDRESS` (`None` = not v4).
+    #[cfg(test)]
+    pub(super) fn unicast_ipv4(sa: SOCKET_ADDRESS) -> Option<Ipv4Addr> {
+        match unicast_addr(sa) {
+            Some(IpAddr::V4(v4)) => Some(v4),
+            _ => None,
+        }
     }
 
     /// NUL-terminated UTF-16 (PWSTR) → String; `None` on a null pointer.
@@ -256,9 +305,9 @@ mod ffi {
 
 #[cfg(not(windows))]
 mod procfs {
-    use super::{order_ipv4, NetAdapter};
+    use super::{order_ipv4, order_ipv6, NetAdapter};
     use std::collections::BTreeMap;
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::path::Path;
 
     pub(super) fn enumerate() -> Vec<NetAdapter> {
@@ -279,11 +328,18 @@ mod procfs {
         let local_ips = std::fs::read_to_string("/proc/net/fib_trie")
             .map(|s| parse_fib_trie(&s))
             .unwrap_or_default();
+        // Best-effort IPv6s (display/search only).
+        let local_ipv6 = std::fs::read_to_string("/proc/net/if_inet6")
+            .map(|s| parse_if_inet6(&s))
+            .unwrap_or_default();
 
         let mut out = Vec::with_capacity(names.len());
         for name in names {
             let sys = Path::new("/sys/class/net").join(&name);
-            let up = std::fs::read_to_string(sys.join("operstate"))
+            let operstate = std::fs::read_to_string(sys.join("operstate"));
+            let status_known = operstate.is_ok();
+            let up = operstate
+                .as_deref()
                 .map(|s| s.trim() == "up")
                 .unwrap_or(false);
             let description = std::fs::read_link(sys.join("device/driver"))
@@ -294,15 +350,67 @@ mod procfs {
                 .get(&name)
                 .map(|v| v.iter().map(|ip| IpAddr::V4(*ip)).collect())
                 .unwrap_or_default();
+            let ipv6 = local_ipv6.get(&name).cloned().unwrap_or_default();
             out.push(NetAdapter {
                 id: name.clone(),
                 name,
                 description,
                 ipv4: order_ipv4(ipv4),
+                ipv6: order_ipv6(ipv6),
                 up,
+                status_known,
+                if_type: None,
             });
         }
         out
+    }
+
+    /// Parse `/proc/net/if_inet6`: one address per line, columns
+    /// `addr32hex ifindex prefixlen scope flags devname`. Malformed lines
+    /// are ignored; interface order is preserved per interface.
+    pub(super) fn parse_if_inet6(input: &str) -> BTreeMap<String, Vec<IpAddr>> {
+        let mut map: BTreeMap<String, Vec<IpAddr>> = BTreeMap::new();
+        for line in input.lines() {
+            let mut parts = line.split_whitespace();
+            let Some(hex) = parts.next() else { continue };
+            // ifindex, prefix length, scope, flags, then the device name.
+            let Some(_ifindex) = parts.next() else {
+                continue;
+            };
+            let Some(_prefix) = parts.next() else {
+                continue;
+            };
+            let Some(_scope) = parts.next() else {
+                continue;
+            };
+            let Some(_flags) = parts.next() else {
+                continue;
+            };
+            let Some(name) = parts.next() else { continue };
+            if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let mut bytes = [0u8; 16];
+            let mut valid = true;
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                match u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16) {
+                    Ok(value) => *byte = value,
+                    Err(_) => {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+            if !valid {
+                continue;
+            }
+            let ip = IpAddr::V6(Ipv6Addr::from(bytes));
+            if ip.is_loopback() || ip.is_unspecified() {
+                continue; // loopback is always excluded from the adapter list
+            }
+            map.entry(name.to_string()).or_default().push(ip);
+        }
+        map
     }
 
     /// Parse `/proc/net/dev`: interface names in file order, the two header
@@ -441,10 +549,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn ipv6_ordering_puts_link_local_last() {
+        let v6 = |s: &str| IpAddr::V6(s.parse().expect("v6"));
+        let ordered = order_ipv6(vec![
+            v6("fe80::1"),
+            v6("2001:db8::5"),
+            v6("::1"),
+            v6("2001:db8::1"),
+        ]);
+        // Global addresses keep OS encounter order; link-local moves last.
+        assert_eq!(
+            ordered,
+            vec![
+                v6("2001:db8::5"),
+                v6("::1"),
+                v6("2001:db8::1"),
+                v6("fe80::1")
+            ]
+        );
+    }
+
     #[cfg(not(windows))]
     mod linux_parsers {
         use super::super::enumerate_adapters;
-        use super::super::procfs::{parse_fib_trie, parse_proc_net_dev};
+        use super::super::procfs::{parse_fib_trie, parse_if_inet6, parse_proc_net_dev};
         use super::v4;
         use std::collections::BTreeMap;
         use std::net::{IpAddr, Ipv4Addr};
@@ -498,6 +627,27 @@ eth0
             assert!(parse_proc_net_dev("Inter-|  Receive\n face |bytes\n").is_empty());
             assert!(parse_proc_net_dev("garbage\nmore garbage\nnope\n").is_empty());
             assert!(parse_proc_net_dev("only one header\n").is_empty());
+        }
+
+        #[test]
+        fn if_inet6_parser_groups_addresses_and_skips_loopback() {
+            let fixture = "\
+00000000000000000000000000000001 01 80 10 80 lo
+20010db8000000000000000000000001 02 40 00 80 eth0
+fe800000000000000000000000000001 02 40 20 80 eth0
+20010db8000000000000000000000002 03 40 00 80 wlan0
+not-an-address 04 40 00 80 eth0
+";
+            let map = parse_if_inet6(fixture);
+            assert_eq!(
+                map.get("eth0").expect("eth0 addresses"),
+                &vec![
+                    "2001:db8::1".parse::<IpAddr>().expect("v6"),
+                    "fe80::1".parse::<IpAddr>().expect("v6")
+                ]
+            );
+            assert_eq!(map.get("wlan0").map(Vec::len), Some(1));
+            assert!(!map.contains_key("lo"), "loopback must be skipped");
         }
 
         #[test]

@@ -112,7 +112,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -807,6 +807,17 @@ struct Core {
     /// cannot pre-bind it and turn the black hole into its own proxy.
     /// Accept loop drops every connection; the watch sender stops it.
     blackhole: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
+    /// Serializes every settings.json read-modify-write. Profiles already
+    /// have `store_mtx`; settings/rules/adapter writes need the same
+    /// protection from lost whole-file updates and same-PID temp-file
+    /// collisions. The lock is never held across an `.await`.
+    settings_mtx: Mutex<()>,
+    /// Monotonic invocation revision for FULL SettingsView replacements.
+    /// The mutex alone cannot stop an older GUI snapshot from acquiring
+    /// the lock after a newer one and overwriting it. Only the newest
+    /// full replacement may publish; rules/adapter field updates still
+    /// merge under `settings_mtx` and are never dropped by this check.
+    settings_revision: AtomicU64,
     disconnect_requested: AtomicBool,
     restarts: AtomicU32,
 }
@@ -903,6 +914,8 @@ impl RealService {
                 proxy_mtx: Mutex::new(()),
                 store_mtx: Mutex::new(()),
                 blackhole: Mutex::new(None),
+                settings_mtx: Mutex::new(()),
+                settings_revision: AtomicU64::new(0),
                 disconnect_requested: AtomicBool::new(false),
                 restarts: AtomicU32::new(0),
             }),
@@ -1978,6 +1991,7 @@ impl MtService for RealService {
         for v in &rules {
             converted.push(rule_from_view(v)?);
         }
+        let _settings_guard = lock(&self.core.settings_mtx);
         let mut file = SettingsFile::load(&self.core.paths.settings_file());
         file.rules = converted;
         file.save(&self.core.paths.settings_file())
@@ -1989,6 +2003,13 @@ impl MtService for RealService {
     }
 
     async fn set_settings(&self, settings: SettingsView) -> Result<(), String> {
+        let revision = self.core.settings_revision.fetch_add(1, Ordering::SeqCst) + 1;
+        let _settings_guard = lock(&self.core.settings_mtx);
+        // A newer full replacement was invoked while this caller waited.
+        // Publishing this older snapshot would undo the newer intent.
+        if revision != self.core.settings_revision.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let mut file = SettingsFile::load(&self.core.paths.settings_file());
         let autostart_changed = file.settings.autostart != settings.autostart;
         // Validate the S9 advanced knobs BEFORE persisting (fail loud, no
@@ -2097,6 +2118,9 @@ impl MtService for RealService {
                             "ERROR diagnostics mode could not start: {e} — the toggle was \
                              reverted; fix the cause and enable it again"
                         )));
+                        return Err(format!(
+                            "diagnostics mode could not start: {e}; the toggle was reverted"
+                        ));
                     }
                 }
             } else if let Some(p) = crate::diagnostics::disable() {
@@ -2105,6 +2129,15 @@ impl MtService for RealService {
                     p.display()
                 )));
             }
+        }
+        // File mutations are complete; never hold the std mutex across the
+        // disconnect/connect awaits below. A newer replacement may have
+        // arrived while the file phase ran — leave all runtime side
+        // effects to that newest caller as well.
+        let settings_is_current = revision == self.core.settings_revision.load(Ordering::SeqCst);
+        drop(_settings_guard);
+        if !settings_is_current {
+            return Ok(());
         }
         // Reconnect when the LIVE data plane changed, or when diagnostics
         // was enabled on a live session (S20: the engines re-read their
@@ -2197,7 +2230,10 @@ impl MtService for RealService {
                 name: a.name,
                 description: a.description,
                 ipv4: a.ipv4.iter().map(|ip| ip.to_string()).collect(),
+                ipv6: a.ipv6.iter().map(|ip| ip.to_string()).collect(),
                 up: a.up,
+                status_known: a.status_known,
+                if_type: a.if_type,
             })
             .collect()
     }
@@ -2221,10 +2257,12 @@ impl MtService for RealService {
                 deduped.push(id);
             }
         }
+        let _settings_guard = lock(&self.core.settings_mtx);
         let mut file = SettingsFile::load(&self.core.paths.settings_file());
         file.settings.bonded_adapters = deduped;
         file.save(&self.core.paths.settings_file())
             .map_err(|e| e.to_string())?;
+        drop(_settings_guard);
         // A live session rides the OLD link set — restart so the new
         // selection takes effect immediately (module note 15). Connecting
         // sessions finish first (their links are already fixed); the next
@@ -4165,7 +4203,11 @@ mod tests {
         let mut events = svc.events();
         let mut s = svc.settings().await;
         s.diagnostics = true;
-        svc.set_settings(s).await.expect("settings still save");
+        let err = svc
+            .set_settings(s)
+            .await
+            .expect_err("the failed enable must be reported, not silently accepted");
+        assert!(err.contains("toggle was reverted"), "{err}");
         // The persisted toggle is back OFF.
         let reloaded = SettingsFile::load(&svc.core.paths.settings_file());
         assert!(!reloaded.settings.diagnostics, "toggle reverted on failure");
@@ -4702,6 +4744,68 @@ mod tests {
         assert!(stock.window_size_is_default());
     }
 
+    /// P1 regression: an older full-settings snapshot must not acquire the
+    /// mutex after a newer invocation and publish over it. The test holds
+    /// the mutex until both invocation revisions exist, so EITHER lock
+    /// acquisition order produces the same newest-wins result.
+    #[test]
+    fn newest_full_settings_revision_wins_regardless_of_lock_order() {
+        let paths = scratch("settings-revision");
+        let svc = RealService::with(
+            paths,
+            Arc::new(FakeFactory {
+                echo: "127.0.0.1:9".parse().expect("fake address"),
+                fail: false,
+            }),
+        );
+        let gate = lock(&svc.core.settings_mtx);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let spawn_save = |service: RealService, width: u32, done: std::sync::mpsc::Sender<_>| {
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test runtime");
+                let result = runtime.block_on(service.set_settings(SettingsView {
+                    window_w: width,
+                    ..SettingsView::default()
+                }));
+                let _ = done.send(result);
+            })
+        };
+        let wait_revision = |target: u64| {
+            for _ in 0..200 {
+                if svc.core.settings_revision.load(Ordering::SeqCst) >= target {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("settings revision {target} was not invoked within 2 s");
+        };
+
+        let older = spawn_save(svc.clone(), 1111, done_tx.clone());
+        wait_revision(1);
+        let newer = spawn_save(svc.clone(), 2222, done_tx.clone());
+        wait_revision(2);
+        drop(gate);
+
+        for _ in 0..2 {
+            done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("settings writer completed within 5 s")
+                .expect("settings save");
+        }
+        older.join().expect("older thread");
+        newer.join().expect("newer thread");
+        assert_eq!(
+            SettingsFile::load(&svc.core.paths.settings_file())
+                .settings
+                .window_w,
+            2222,
+            "the newer invocation wins under either mutex acquisition order"
+        );
+    }
+
     #[tokio::test]
     async fn system_proxy_disabled_is_a_no_op_path() {
         let echo = spawn_echo().await;
@@ -4781,7 +4885,10 @@ mod tests {
             name: name.to_string(),
             description: format!("desc of {name}"),
             ipv4: ips.iter().map(|s| s.parse().expect("test ip")).collect(),
+            ipv6: Vec::new(),
             up,
+            status_known: true,
+            if_type: None,
         }
     }
 

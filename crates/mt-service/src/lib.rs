@@ -78,6 +78,567 @@ pub fn adapter_of_link_name(link_name: &str) -> Option<String> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// UI-E/log export: secret redaction
+// ---------------------------------------------------------------------------
+
+const SENSITIVE_LOG_KEYS: &[&str] = &[
+    "credentials",
+    "uuid",
+    "key",
+    "token",
+    "secret",
+    "password",
+    "payload",
+    "data",
+    "auth",
+    "frame",
+    "pbk",
+    "sid",
+    "identity",
+    "publickey",
+    "public_key",
+];
+
+fn redact_uuids(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    let mut index = 0;
+    while index + 36 <= bytes.len() {
+        let candidate = &bytes[index..index + 36];
+        let shape = [8, 13, 18, 23];
+        let uuid = candidate.iter().enumerate().all(|(offset, byte)| {
+            if shape.contains(&offset) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        });
+        if uuid {
+            out.push_str(&text[cursor..index]);
+            out.push_str("[redacted]");
+            cursor = index + 36;
+            index = cursor;
+        } else {
+            index += 1;
+        }
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+/// Redact the secret shapes the service/UI contract can emit: URL userinfo,
+/// sensitive key/value fields (query or JSON-style), and UUIDs. Production
+/// log call sites already avoid credentials; this is a second boundary for
+/// user-triggered export, not a license to log secrets in the first place.
+pub fn redact_log_text(input: &str) -> String {
+    // Assignments are handled on the WHOLE line first: quoted and structured
+    // values may contain whitespace, query delimiters and nested fields.
+    let input = redact_log_assignments(input);
+    let mut output = String::with_capacity(input.len());
+    for token in input.split_inclusive(|c: char| c.is_whitespace() || matches!(c, '&' | '?')) {
+        let mut owned = token.to_string();
+        // URL userinfo: scheme://user:password@host → scheme://[redacted]@host.
+        if let Some(scheme) = owned.find("://") {
+            let authority = scheme + 3;
+            let authority_end = owned[authority..]
+                .find(['/', '?', '#'])
+                .map(|offset| authority + offset)
+                .unwrap_or_else(|| owned.len());
+            if let Some(at) = owned[authority..authority_end].find('@') {
+                owned.replace_range(authority..authority + at, "[redacted]");
+            }
+        }
+        output.push_str(&redact_uuids(&owned));
+    }
+    output
+}
+
+/// Single-pass sensitive key/value redaction. Values may be bare tokens,
+/// quoted strings, or balanced JSON-style objects/arrays with whitespace.
+fn redact_log_assignments(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut output = String::with_capacity(input.len());
+    let mut copied_through = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        let previous_is_key_char =
+            index > 0 && (bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_');
+        if previous_is_key_char || !(bytes[index].is_ascii_alphabetic() || bytes[index] == b'_') {
+            index += 1;
+            continue;
+        }
+        let Some((key_end, separator)) = SENSITIVE_LOG_KEYS.iter().find_map(|key| {
+            let end = index + key.len();
+            if end <= bytes.len() && input[index..end].eq_ignore_ascii_case(key) {
+                let mut cursor = end;
+                while cursor < bytes.len()
+                    && (bytes[cursor].is_ascii_whitespace()
+                        || matches!(bytes[cursor], b'"' | b'\''))
+                {
+                    cursor += 1;
+                }
+                if cursor < bytes.len() && matches!(bytes[cursor], b'=' | b':') {
+                    Some((end, cursor))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }) else {
+            index += 1;
+            continue;
+        };
+        let mut value_start = separator + 1;
+        while value_start < bytes.len() && bytes[value_start].is_ascii_whitespace() {
+            value_start += 1;
+        }
+        if value_start >= bytes.len() {
+            index = key_end;
+            continue;
+        }
+        let first = bytes[value_start];
+        let value_end = if first == b'"' || first == b'\'' {
+            let mut cursor = value_start + 1;
+            let mut escaped = false;
+            while cursor < bytes.len() {
+                let byte = bytes[cursor];
+                if byte == first && !escaped {
+                    cursor += 1;
+                    break;
+                }
+                escaped = byte == b'\\' && !escaped;
+                if byte != b'\\' {
+                    escaped = false;
+                }
+                cursor += 1;
+            }
+            cursor
+        } else if first == b'{' || first == b'[' {
+            let open = first;
+            let close = if first == b'{' { b'}' } else { b']' };
+            let mut depth = 0usize;
+            let mut cursor = value_start;
+            let mut quote = None;
+            let mut escaped = false;
+            while cursor < bytes.len() {
+                let byte = bytes[cursor];
+                if let Some(active_quote) = quote {
+                    if byte == active_quote && !escaped {
+                        quote = None;
+                    }
+                    escaped = byte == b'\\' && !escaped;
+                    if byte != b'\\' {
+                        escaped = false;
+                    }
+                } else {
+                    match byte {
+                        b'"' | b'\'' => quote = Some(byte),
+                        _ if byte == open => depth += 1,
+                        _ if byte == close => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                cursor += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                cursor += 1;
+            }
+            cursor
+        } else {
+            bytes[value_start..]
+                .iter()
+                .position(|byte| byte.is_ascii_whitespace() || matches!(byte, b'&' | b';' | b','))
+                .map(|offset| value_start + offset)
+                .unwrap_or(bytes.len())
+        };
+        output.push_str(&input[copied_through..value_start]);
+        output.push_str("[redacted]");
+        copied_through = value_end;
+        index = value_end;
+    }
+    output.push_str(&input[copied_through..]);
+    output
+}
+
+// ---------------------------------------------------------------------------
+// UI-A/B/C: adapter classification, sorting, grouping (Adapters screen)
+// ---------------------------------------------------------------------------
+
+// Stable interface-type values from the OS registry (Windows `IfType`,
+// ipifcons.h). Kept here as plain integers so mt-service stays platform
+// independent; the platform crate copies the OS value onto `AdapterView`.
+pub const IF_TYPE_ETHERNET_CSMACD: u32 = 6;
+pub const IF_TYPE_PPP: u32 = 23;
+pub const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+pub const IF_TYPE_IEEE80211: u32 = 71;
+pub const IF_TYPE_TUNNEL: u32 = 131;
+pub const IF_TYPE_USB: u32 = 160;
+
+/// How the GUI classifies an adapter for grouping/labeling.
+///
+/// Reliable OS metadata (`AdapterView::if_type`) is authoritative; the
+/// name/description heuristics only fill the gaps. A USB-connected Ethernet
+/// NIC therefore lands in exactly one category (Ethernet when the OS reports
+/// Ethernet, USB when it reports USB) instead of being duplicated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AdapterType {
+    Ethernet,
+    Wifi,
+    Usb,
+    Bluetooth,
+    #[default]
+    Other,
+}
+
+impl AdapterType {
+    /// Human label for the group header.
+    pub fn label(self) -> &'static str {
+        match self {
+            AdapterType::Ethernet => "Ethernet",
+            AdapterType::Wifi => "Wi-Fi",
+            AdapterType::Usb => "USB",
+            AdapterType::Bluetooth => "Bluetooth",
+            AdapterType::Other => "Other",
+        }
+    }
+
+    /// Canonical group order (independent of enumeration/sort order).
+    pub const GROUP_ORDER: [AdapterType; 5] = [
+        AdapterType::Ethernet,
+        AdapterType::Wifi,
+        AdapterType::Usb,
+        AdapterType::Bluetooth,
+        AdapterType::Other,
+    ];
+}
+
+/// Wired vs wireless vs unknown — a coarser grouping axis than AdapterType.
+/// USB-connected Ethernet collapses into Wired, Bluetooth into Wireless, and
+/// virtual/tunnel/loopback adapters into Unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum WiredWireless {
+    Wired,
+    Wireless,
+    #[default]
+    Unknown,
+}
+
+impl WiredWireless {
+    pub fn label(self) -> &'static str {
+        match self {
+            WiredWireless::Wired => "Wired",
+            WiredWireless::Wireless => "Wireless",
+            WiredWireless::Unknown => "Unknown",
+        }
+    }
+
+    /// Canonical group order (independent of enumeration/sort order).
+    pub const GROUP_ORDER: [WiredWireless; 3] = [
+        WiredWireless::Wired,
+        WiredWireless::Wireless,
+        WiredWireless::Unknown,
+    ];
+}
+
+/// Classify an adapter using reliable OS metadata first, then name and
+/// description heuristics as a fallback. Case-insensitive substring match.
+///
+/// Two name/description markers are checked before the generic OS type:
+/// Bluetooth PAN adapters commonly report Ethernet even though they are
+/// wireless, and Windows virtual/tunnel adapters report Ethernet even though
+/// they must group as Other (wired/wireless = Unknown).
+pub fn adapter_type(view: &AdapterView) -> AdapterType {
+    let hay = format!("{} {}", view.name, view.description).to_ascii_lowercase();
+    let virtual_or_tunnel = [
+        "virtual",
+        "hyper-v",
+        "vmware",
+        "virtualbox",
+        "tailscale",
+        "wsl",
+    ]
+    .iter()
+    .any(|needle| hay.contains(needle))
+        || hay.contains("loopback")
+        || hay.contains("tunnel")
+        || hay.contains("vpn");
+    if hay.contains("bluetooth") {
+        return AdapterType::Bluetooth;
+    }
+    // Virtual/tunnel/loopback NICs frequently report IF_TYPE_ETHERNET_CSMACD
+    // on Windows, so the name/description marker has to win before the
+    // generic OS metadata; otherwise a WSL/Hyper-V/VPN adapter would
+    // masquerade as physical wired Ethernet.
+    if virtual_or_tunnel {
+        return AdapterType::Other;
+    }
+    if let Some(if_type) = view.if_type {
+        match if_type {
+            IF_TYPE_ETHERNET_CSMACD => return AdapterType::Ethernet,
+            IF_TYPE_IEEE80211 => return AdapterType::Wifi,
+            IF_TYPE_USB => return AdapterType::Usb,
+            IF_TYPE_PPP | IF_TYPE_TUNNEL | IF_TYPE_SOFTWARE_LOOPBACK => {
+                return AdapterType::Other;
+            }
+            _ => {}
+        }
+    }
+    if hay.contains("wi-fi")
+        || hay.contains("wifi")
+        || hay.contains("wireless")
+        || hay.contains("wlan")
+        || hay.contains("802.11")
+    {
+        AdapterType::Wifi
+    } else if hay.contains("usb") {
+        AdapterType::Usb
+    } else if hay.contains("ethernet")
+        || hay.contains("lan")
+        || hay.contains("gigabit")
+        || hay.contains("10/100/1000")
+        || hay.contains("10g")
+        || hay.contains("2.5g")
+    {
+        AdapterType::Ethernet
+    } else {
+        AdapterType::Other
+    }
+}
+
+/// Classify an adapter as wired / wireless / unknown (coarser than
+/// [`adapter_type`]). USB Ethernet is wired; Bluetooth is wireless;
+/// virtual/tunnel/loopback is unknown.
+pub fn wired_wireless(view: &AdapterView) -> WiredWireless {
+    match adapter_type(view) {
+        AdapterType::Ethernet | AdapterType::Usb => WiredWireless::Wired,
+        AdapterType::Wifi | AdapterType::Bluetooth => WiredWireless::Wireless,
+        AdapterType::Other => WiredWireless::Unknown,
+    }
+}
+
+/// Case-insensitive search over name, description and every assigned IPv4 /
+/// IPv6 address. An empty query matches everything.
+pub fn adapter_matches_search(view: &AdapterView, query: &str) -> bool {
+    let query = query.trim();
+    if query.is_empty() {
+        return true;
+    }
+    let needle = query.to_lowercase();
+    view.name.to_lowercase().contains(&needle)
+        || view.description.to_lowercase().contains(&needle)
+        || view
+            .ipv4
+            .iter()
+            .chain(view.ipv6.iter())
+            .any(|ip| ip.to_lowercase().contains(&needle))
+}
+
+/// The axis to sort adapters by (Adapters screen → "Sort by").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AdapterSortCriteria {
+    #[default]
+    Name,
+    Ip,
+    Status,
+}
+
+impl AdapterSortCriteria {
+    pub fn label(self) -> &'static str {
+        match self {
+            AdapterSortCriteria::Name => "Name",
+            AdapterSortCriteria::Ip => "IP",
+            AdapterSortCriteria::Status => "Status",
+        }
+    }
+}
+
+/// Sort direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SortDirection {
+    #[default]
+    Ascending,
+    Descending,
+}
+
+impl SortDirection {
+    pub fn label(self) -> &'static str {
+        match self {
+            SortDirection::Ascending => "Ascending",
+            SortDirection::Descending => "Descending",
+        }
+    }
+}
+
+/// The grouping axis (Adapters screen → "Group by").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AdapterGroupMode {
+    #[default]
+    AllTogether,
+    AdapterType,
+    WiredWireless,
+}
+
+impl AdapterGroupMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            AdapterGroupMode::AllTogether => "All Adapters",
+            AdapterGroupMode::AdapterType => "Type",
+            AdapterGroupMode::WiredWireless => "Wired / Wireless",
+        }
+    }
+
+    /// Canonical group labels in display order. Empty groups are omitted.
+    pub fn labels(self) -> &'static [&'static str] {
+        match self {
+            AdapterGroupMode::AllTogether => &["All Adapters"],
+            AdapterGroupMode::AdapterType => &["Ethernet", "Wi-Fi", "USB", "Bluetooth", "Other"],
+            AdapterGroupMode::WiredWireless => &["Wired", "Wireless", "Unknown"],
+        }
+    }
+}
+
+/// The canonical group label for one adapter under `mode`.
+pub fn adapter_group_label(view: &AdapterView, mode: AdapterGroupMode) -> &'static str {
+    match mode {
+        AdapterGroupMode::AllTogether => "All Adapters",
+        AdapterGroupMode::AdapterType => adapter_type(view).label(),
+        AdapterGroupMode::WiredWireless => wired_wireless(view).label(),
+    }
+}
+
+/// The first parseable address of an adapter (IPv4 preferred, then IPv6).
+/// Missing or malformed addresses return `None`.
+pub fn adapter_first_ip(view: &AdapterView) -> Option<std::net::IpAddr> {
+    view.ipv4
+        .iter()
+        .chain(view.ipv6.iter())
+        .find_map(|s| parse_ip_addr(s))
+}
+
+/// Numeric IP ordering with missing/malformed addresses last in BOTH
+/// directions (a missing address is not a low address).
+fn ip_ordering(a: &AdapterView, b: &AdapterView, direction: SortDirection) -> std::cmp::Ordering {
+    match (adapter_first_ip(a), adapter_first_ip(b)) {
+        (Some(a_ip), Some(b_ip)) => {
+            let ordering = a_ip.cmp(&b_ip);
+            match direction {
+                SortDirection::Ascending => ordering,
+                SortDirection::Descending => ordering.reverse(),
+            }
+        }
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
+
+/// Operational-status rank: UP first, UNKNOWN in the middle, reported DOWN
+/// last. Unknown is deliberately not collapsed into DOWN.
+fn status_rank(view: &AdapterView) -> u8 {
+    if !view.status_known {
+        1
+    } else if view.up {
+        0
+    } else {
+        2
+    }
+}
+
+/// Deterministic fallback used whenever the primary comparison ties.
+/// Ascending name/id order is preserved regardless of the requested
+/// direction so a descending sort is still stable and reproducible.
+fn adapter_tiebreak(a: &AdapterView, b: &AdapterView) -> std::cmp::Ordering {
+    a.name
+        .to_lowercase()
+        .cmp(&b.name.to_lowercase())
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+/// Compare two adapters for the requested criteria/direction with a
+/// deterministic secondary ordering.
+pub fn compare_adapters(
+    a: &AdapterView,
+    b: &AdapterView,
+    criteria: AdapterSortCriteria,
+    direction: SortDirection,
+) -> std::cmp::Ordering {
+    let primary = match criteria {
+        AdapterSortCriteria::Name => {
+            let ordering = a.name.to_lowercase().cmp(&b.name.to_lowercase());
+            match direction {
+                SortDirection::Ascending => ordering,
+                SortDirection::Descending => ordering.reverse(),
+            }
+        }
+        AdapterSortCriteria::Ip => ip_ordering(a, b, direction),
+        AdapterSortCriteria::Status => {
+            let ordering = status_rank(a).cmp(&status_rank(b));
+            match direction {
+                SortDirection::Ascending => ordering,
+                SortDirection::Descending => ordering.reverse(),
+            }
+        }
+    };
+    if primary == std::cmp::Ordering::Equal {
+        adapter_tiebreak(a, b)
+    } else {
+        primary
+    }
+}
+
+/// Sort a slice of adapter views in place.
+pub fn sort_adapters(
+    views: &mut [AdapterView],
+    criteria: AdapterSortCriteria,
+    direction: SortDirection,
+) {
+    views.sort_by(|a, b| compare_adapters(a, b, criteria, direction));
+}
+
+/// Group adapter views by the given mode. Groups use the canonical order
+/// from [`AdapterGroupMode::labels`], empty groups are omitted, and rows
+/// keep the input (already sorted) order inside each group.
+pub fn group_adapters(
+    views: &[AdapterView],
+    mode: AdapterGroupMode,
+) -> Vec<(String, Vec<AdapterView>)> {
+    let mut groups: Vec<(String, Vec<AdapterView>)> = mode
+        .labels()
+        .iter()
+        .map(|label| ((*label).to_string(), Vec::new()))
+        .collect();
+    for view in views {
+        let label = adapter_group_label(view, mode);
+        if let Some((_, rows)) = groups.iter_mut().find(|(l, _)| l == label) {
+            rows.push(view.clone());
+        }
+    }
+    groups.retain(|(_, rows)| !rows.is_empty());
+    groups
+}
+
+/// Parse an IPv4/IPv6 address string; returns None when unparseable.
+pub fn parse_ip_addr(s: &str) -> Option<std::net::IpAddr> {
+    s.parse().ok()
+}
+
+/// Find an adapter id by its link name, matching against the enumeration.
+/// Returns None when no adapter carries that name (an unbound single link,
+/// or a link whose adapter suffix names a NIC that isn't enumerated).
+pub fn adapter_id_for_link(adapters: &[AdapterView], link_name: &str) -> Option<String> {
+    let want = adapter_of_link_name(link_name)?;
+    adapters
+        .iter()
+        .find(|a| a.name == want || a.description == want)
+        .map(|a| a.id.clone())
+}
+
 /// A profile as the GUI sees it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileView {
@@ -104,9 +665,64 @@ pub struct AdapterView {
     pub ipv4: Vec<String>,
     /// OS reports the interface operationally up.
     pub up: bool,
+    /// False when the OS did not report an operational status (distinct
+    /// from a reported DOWN; old/unknown snapshots default to true so a
+    /// legacy `up=false` keeps meaning DOWN).
+    #[serde(default = "status_known_default")]
+    pub status_known: bool,
     /// Currently selected for bonding (derived from settings by the
     /// service; a pure convenience for the GUI draft state).
     pub selected: bool,
+    /// Reliable OS interface type when available (Windows `IfType`;
+    /// see the `IF_TYPE_*` constants). `None` falls back to heuristics.
+    #[serde(default)]
+    pub if_type: Option<u32>,
+    /// Unicast IPv6 addresses (display/search only — the engine binds
+    /// IPv4 only). Empty when the platform did not report them.
+    #[serde(default)]
+    pub ipv6: Vec<String>,
+}
+
+fn status_known_default() -> bool {
+    true
+}
+
+impl Default for AdapterView {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            description: String::new(),
+            ipv4: Vec::new(),
+            up: false,
+            status_known: true,
+            selected: false,
+            if_type: None,
+            ipv6: Vec::new(),
+        }
+    }
+}
+
+impl AdapterView {
+    /// The first unicast IPv4 address, if any — what the engine binds to
+    /// when this adapter is bonded.
+    pub fn bind_ipv4(&self) -> Option<&str> {
+        self.ipv4.first().map(|s| s.as_str())
+    }
+
+    /// True when the first IPv4 is an APIPA link-local address
+    /// (169.254.0.0/16) — Windows auto-assigns this when DHCP fails.
+    pub fn bind_is_apipa(&self) -> bool {
+        match self.ipv4.first() {
+            Some(ip) => ip.starts_with("169.254."),
+            None => false,
+        }
+    }
+
+    /// True when ANY IPv4 on this adapter is APIPA (169.254.0.0/16).
+    pub fn has_apipa(&self) -> bool {
+        self.ipv4.iter().any(|ip| ip.starts_with("169.254."))
+    }
 }
 
 /// A routing rule as the GUI sees it.
@@ -1238,5 +1854,488 @@ mod stock_defaults_tests {
         assert_eq!(back, SettingsView::default());
         // The remembered window size is stock 1080x720.
         assert_eq!((back.window_w, back.window_h), (1080, 720));
+    }
+}
+
+#[cfg(test)]
+mod adapter_classification_tests {
+    use super::*;
+
+    fn make_view(name: &str, desc: &str, ipv4: Vec<String>) -> AdapterView {
+        AdapterView {
+            id: "id".to_string(),
+            name: name.to_string(),
+            description: desc.to_string(),
+            ipv4,
+            up: true,
+            status_known: true,
+            selected: false,
+            if_type: None,
+            ipv6: Vec::new(),
+        }
+    }
+
+    fn with_id(id: &str, name: &str, desc: &str) -> AdapterView {
+        AdapterView {
+            id: id.to_string(),
+            ..make_view(name, desc, Vec::new())
+        }
+    }
+
+    #[test]
+    fn adapter_type_classifies_wifi() {
+        assert_eq!(
+            adapter_type(&make_view("Wi-Fi", "Intel Wireless", vec![])),
+            AdapterType::Wifi
+        );
+        assert_eq!(
+            adapter_type(&make_view("wlan0", "Wireless-AC", vec![])),
+            AdapterType::Wifi
+        );
+        assert_eq!(
+            adapter_type(&make_view("802.11g", "WiFi", vec![])),
+            AdapterType::Wifi
+        );
+    }
+
+    #[test]
+    fn adapter_type_classifies_ethernet() {
+        assert_eq!(
+            adapter_type(&make_view("Ethernet", "Intel Gigabit", vec![])),
+            AdapterType::Ethernet
+        );
+        assert_eq!(
+            adapter_type(&make_view("LAN", "10/100/1000", vec![])),
+            AdapterType::Ethernet
+        );
+        assert_eq!(
+            adapter_type(&make_view("10G", "2.5G Ethernet", vec![])),
+            AdapterType::Ethernet
+        );
+    }
+
+    #[test]
+    fn adapter_type_classifies_bluetooth_usb_and_other() {
+        assert_eq!(
+            adapter_type(&make_view("Bluetooth", "Intel Bluetooth PAN", vec![])),
+            AdapterType::Bluetooth
+        );
+        assert_eq!(
+            adapter_type(&make_view("USB Ethernet", "USB 3.0 NIC", vec![])),
+            AdapterType::Usb
+        );
+        assert_eq!(
+            adapter_type(&make_view("USB Wireless", "802.11ac dongle", vec![])),
+            AdapterType::Wifi,
+            "a USB Wi-Fi stick is wireless, not a wired USB NIC"
+        );
+        assert_eq!(
+            adapter_type(&make_view("Loopback", "Loopback Pseudo-Interface", vec![])),
+            AdapterType::Other
+        );
+        assert_eq!(
+            adapter_type(&make_view("Tailscale", "Tailscale virtual NIC", vec![])),
+            AdapterType::Other
+        );
+        assert_eq!(
+            adapter_type(&make_view(
+                "vEthernet",
+                "Hyper-V Virtual Ethernet Adapter",
+                vec![]
+            )),
+            AdapterType::Other,
+            "virtual Ethernet must not masquerade as physical Ethernet"
+        );
+    }
+
+    #[test]
+    fn adapter_type_prefers_os_metadata_and_keeps_one_group() {
+        // The OS says Ethernet even though the description mentions USB:
+        // one deterministic category, not USB + Ethernet.
+        let mut usb_eth = make_view("Ethernet 4", "USB Ethernet Adapter", vec![]);
+        usb_eth.if_type = Some(IF_TYPE_ETHERNET_CSMACD);
+        assert_eq!(adapter_type(&usb_eth), AdapterType::Ethernet);
+        assert_eq!(wired_wireless(&usb_eth), WiredWireless::Wired);
+
+        // The OS reports a USB interface type directly.
+        let mut usb = make_view("Ethernet 5", "Realtek USB NIC", vec![]);
+        usb.if_type = Some(IF_TYPE_USB);
+        assert_eq!(adapter_type(&usb), AdapterType::Usb);
+        assert_eq!(wired_wireless(&usb), WiredWireless::Wired);
+
+        // Metadata wins over a misleading name.
+        let mut wifi = make_view("Ethernet-like", "Intel Wireless", vec![]);
+        wifi.if_type = Some(IF_TYPE_IEEE80211);
+        assert_eq!(adapter_type(&wifi), AdapterType::Wifi);
+
+        // Tunnel/PPP metadata is Other even when the name says Ethernet.
+        let mut tunnel = make_view("Ethernet tunnel", "VPN", vec![]);
+        tunnel.if_type = Some(IF_TYPE_TUNNEL);
+        assert_eq!(adapter_type(&tunnel), AdapterType::Other);
+        assert_eq!(wired_wireless(&tunnel), WiredWireless::Unknown);
+
+        // Windows virtual adapters report Ethernet metadata; the virtual
+        // marker must still win so they group as Other/Unknown.
+        let mut veth = make_view(
+            "vEthernet (WSL)",
+            "Hyper-V Virtual Ethernet Adapter",
+            vec![],
+        );
+        veth.if_type = Some(IF_TYPE_ETHERNET_CSMACD);
+        assert_eq!(adapter_type(&veth), AdapterType::Other);
+        assert_eq!(wired_wireless(&veth), WiredWireless::Unknown);
+    }
+
+    #[test]
+    fn adapter_type_is_case_insensitive() {
+        assert_eq!(
+            adapter_type(&make_view("WI-FI", "WIRELESS", vec![])),
+            AdapterType::Wifi
+        );
+        assert_eq!(
+            adapter_type(&make_view("ETHERNET", "GIGABIT", vec![])),
+            AdapterType::Ethernet
+        );
+        assert_eq!(
+            adapter_type(&make_view("BLUETOOTH", "PAN", vec![])),
+            AdapterType::Bluetooth
+        );
+    }
+
+    #[test]
+    fn wired_wireless_maps_every_category() {
+        assert_eq!(
+            wired_wireless(&make_view("Wi-Fi", "wireless", vec![])),
+            WiredWireless::Wireless
+        );
+        assert_eq!(
+            wired_wireless(&make_view("Bluetooth", "pan", vec![])),
+            WiredWireless::Wireless
+        );
+        assert_eq!(
+            wired_wireless(&make_view("Ethernet", "wired", vec![])),
+            WiredWireless::Wired
+        );
+        assert_eq!(
+            wired_wireless(&make_view("USB Ethernet", "usb", vec![])),
+            WiredWireless::Wired
+        );
+        assert_eq!(
+            wired_wireless(&make_view("Tailscale", "virtual", vec![])),
+            WiredWireless::Unknown
+        );
+    }
+
+    #[test]
+    fn adapter_type_and_group_labels() {
+        assert_eq!(AdapterType::Ethernet.label(), "Ethernet");
+        assert_eq!(AdapterType::Wifi.label(), "Wi-Fi");
+        assert_eq!(AdapterType::Usb.label(), "USB");
+        assert_eq!(AdapterType::Bluetooth.label(), "Bluetooth");
+        assert_eq!(AdapterType::Other.label(), "Other");
+        assert_eq!(WiredWireless::Wired.label(), "Wired");
+        assert_eq!(WiredWireless::Wireless.label(), "Wireless");
+        assert_eq!(WiredWireless::Unknown.label(), "Unknown");
+        assert_eq!(
+            AdapterGroupMode::AdapterType.labels(),
+            &["Ethernet", "Wi-Fi", "USB", "Bluetooth", "Other"]
+        );
+        assert_eq!(
+            AdapterGroupMode::WiredWireless.labels(),
+            &["Wired", "Wireless", "Unknown"]
+        );
+    }
+
+    #[test]
+    fn adapter_search_matches_name_description_and_both_ip_families() {
+        let mut view = make_view("Ethernet", "Intel Gigabit", vec!["192.168.1.5".to_string()]);
+        view.ipv6 = vec!["2001:db8::42".to_string()];
+        assert!(adapter_matches_search(&view, ""));
+        assert!(adapter_matches_search(&view, "ether"));
+        assert!(adapter_matches_search(&view, "GIGABIT"));
+        assert!(adapter_matches_search(&view, "192.168"));
+        assert!(adapter_matches_search(&view, "2001:db8"));
+        assert!(adapter_matches_search(&view, "DB8::42"));
+        assert!(!adapter_matches_search(&view, "bluetooth"));
+    }
+
+    #[test]
+    fn sort_criteria_and_direction_labels() {
+        assert_eq!(AdapterSortCriteria::Name.label(), "Name");
+        assert_eq!(AdapterSortCriteria::Ip.label(), "IP");
+        assert_eq!(AdapterSortCriteria::Status.label(), "Status");
+        assert_eq!(SortDirection::Ascending.label(), "Ascending");
+        assert_eq!(SortDirection::Descending.label(), "Descending");
+        assert_eq!(AdapterGroupMode::AllTogether.label(), "All Adapters");
+        assert_eq!(AdapterGroupMode::AdapterType.label(), "Type");
+        assert_eq!(AdapterGroupMode::WiredWireless.label(), "Wired / Wireless");
+    }
+
+    #[test]
+    fn sort_adapters_by_name_is_case_insensitive_and_deterministic() {
+        let mut views = vec![
+            with_id("z", "Zebra", "desc"),
+            with_id("a", "Alpha", "desc"),
+            with_id("b", "beta", "desc"),
+            with_id("a2", "alpha", "desc"),
+        ];
+        sort_adapters(
+            &mut views,
+            AdapterSortCriteria::Name,
+            SortDirection::Ascending,
+        );
+        assert_eq!(
+            views.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "a2", "b", "z"],
+            "ties break by id"
+        );
+        sort_adapters(
+            &mut views,
+            AdapterSortCriteria::Name,
+            SortDirection::Descending,
+        );
+        assert_eq!(views[0].name, "Zebra");
+        assert_eq!(views[1].id, "b");
+        // The secondary ordering stays ascending even in a descending sort:
+        // same-name rows keep id order (a before a2).
+        assert_eq!(views[2].id, "a");
+        assert_eq!(views[3].id, "a2");
+    }
+
+    #[test]
+    fn sort_adapters_by_ip_numeric_and_ipv6() {
+        let mut views = vec![
+            make_view("a", "desc", vec!["10.0.0.1".to_string()]),
+            make_view("b", "desc", vec!["192.168.1.1".to_string()]),
+            make_view("c", "desc", vec!["1.2.3.4".to_string()]),
+            make_view("d", "desc", vec!["::1".to_string()]),
+            make_view("e", "desc", vec!["10.0.0.10".to_string()]),
+            make_view("f", "desc", vec!["10.0.0.2".to_string()]),
+        ];
+        sort_adapters(
+            &mut views,
+            AdapterSortCriteria::Ip,
+            SortDirection::Ascending,
+        );
+        assert_eq!(
+            views.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
+            vec!["c", "a", "f", "e", "b", "d"],
+            "IPv4 octets compare numerically (2 before 10), then IPv6"
+        );
+    }
+
+    #[test]
+    fn sort_adapters_by_ip_missing_is_last_in_both_directions() {
+        for direction in [SortDirection::Ascending, SortDirection::Descending] {
+            let mut views = vec![
+                make_view("missing", "desc", vec![]),
+                make_view("bad", "desc", vec!["not-an-ip".to_string()]),
+                make_view("low", "desc", vec!["10.0.0.1".to_string()]),
+                make_view("high", "desc", vec!["192.168.1.1".to_string()]),
+            ];
+            sort_adapters(&mut views, AdapterSortCriteria::Ip, direction);
+            assert!(
+                views[2].ipv4.is_empty() || views[2].ipv4[0] == "not-an-ip",
+                "{direction:?}: missing IP must stay last, got {:?}",
+                views.iter().map(|v| v.name.clone()).collect::<Vec<_>>()
+            );
+            assert!(
+                views[3].ipv4.is_empty() || views[3].ipv4[0] == "not-an-ip",
+                "{direction:?}: missing IP must stay last"
+            );
+        }
+    }
+
+    #[test]
+    fn sort_adapters_by_status_up_then_unknown_then_down() {
+        let mut unknown = make_view("unknown", "desc", vec![]);
+        unknown.status_known = false;
+        unknown.up = false;
+        let mut down = make_view("down", "desc", vec![]);
+        down.up = false;
+        let mut views = vec![down, unknown, make_view("up", "desc", vec![])];
+        sort_adapters(
+            &mut views,
+            AdapterSortCriteria::Status,
+            SortDirection::Ascending,
+        );
+        assert_eq!(
+            views.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
+            vec!["up", "unknown", "down"],
+            "unknown is not treated as DOWN"
+        );
+        sort_adapters(
+            &mut views,
+            AdapterSortCriteria::Status,
+            SortDirection::Descending,
+        );
+        assert_eq!(
+            views.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
+            vec!["down", "unknown", "up"]
+        );
+    }
+
+    #[test]
+    fn group_adapters_all_together_and_empty() {
+        let views = vec![
+            make_view("Wi-Fi", "wireless", vec![]),
+            make_view("Ethernet", "wired", vec![]),
+        ];
+        let groups = group_adapters(&views, AdapterGroupMode::AllTogether);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, "All Adapters");
+        assert_eq!(groups[0].1.len(), 2);
+        assert!(group_adapters(&[], AdapterGroupMode::AllTogether).is_empty());
+    }
+
+    #[test]
+    fn group_adapters_by_type_uses_canonical_order_and_hides_empty() {
+        let views = vec![
+            make_view("Bluetooth", "pan", vec![]),
+            make_view("Wi-Fi", "wireless", vec![]),
+            make_view("Ethernet", "wired", vec![]),
+            make_view("Tailscale", "virtual", vec![]),
+        ];
+        let groups = group_adapters(&views, AdapterGroupMode::AdapterType);
+        assert_eq!(
+            groups.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(),
+            vec!["Ethernet", "Wi-Fi", "Bluetooth", "Other"],
+            "USB is omitted because it has no rows; order is canonical"
+        );
+        assert_eq!(groups[0].1[0].name, "Ethernet");
+        assert_eq!(groups[1].1[0].name, "Wi-Fi");
+    }
+
+    #[test]
+    fn group_adapters_usb_ethernet_lands_in_exactly_one_wired_group() {
+        let mut usb_eth = make_view("Ethernet 4", "USB Ethernet Adapter", vec![]);
+        usb_eth.if_type = Some(IF_TYPE_ETHERNET_CSMACD);
+        let views = vec![usb_eth, make_view("Wi-Fi", "wireless", vec![])];
+        let type_groups = group_adapters(&views, AdapterGroupMode::AdapterType);
+        let total_types: usize = type_groups.iter().map(|(_, rows)| rows.len()).sum();
+        assert_eq!(total_types, 2);
+        let ww_groups = group_adapters(&views, AdapterGroupMode::WiredWireless);
+        assert_eq!(
+            ww_groups
+                .iter()
+                .map(|(l, _)| l.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Wired", "Wireless"]
+        );
+        assert_eq!(ww_groups[0].1.len(), 1, "USB Ethernet is wired once");
+    }
+
+    #[test]
+    fn group_adapters_by_wired_wireless_is_stable() {
+        let views = vec![
+            make_view("Wi-Fi", "wireless", vec![]),
+            make_view("Bluetooth", "pan", vec![]),
+            make_view("Tailscale", "virtual", vec![]),
+            make_view("Ethernet", "wired", vec![]),
+        ];
+        let groups = group_adapters(&views, AdapterGroupMode::WiredWireless);
+        assert_eq!(
+            groups.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(),
+            vec!["Wired", "Wireless", "Unknown"]
+        );
+        assert_eq!(groups[0].1[0].name, "Ethernet");
+        assert_eq!(
+            groups[1]
+                .1
+                .iter()
+                .map(|v| v.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Wi-Fi", "Bluetooth"]
+        );
+        assert_eq!(groups[2].1[0].name, "Tailscale");
+    }
+
+    #[test]
+    fn adapter_view_bind_ipv4() {
+        let v = make_view(
+            "eth0",
+            "desc",
+            vec!["192.168.1.5".to_string(), "10.0.0.1".to_string()],
+        );
+        assert_eq!(v.bind_ipv4(), Some("192.168.1.5"));
+        let v = make_view("eth0", "desc", vec![]);
+        assert_eq!(v.bind_ipv4(), None);
+    }
+
+    #[test]
+    fn adapter_view_bind_is_apipa() {
+        let v = make_view("eth0", "desc", vec!["169.254.0.1".to_string()]);
+        assert!(v.bind_is_apipa());
+        let v = make_view("eth0", "desc", vec!["192.168.1.5".to_string()]);
+        assert!(!v.bind_is_apipa());
+        let v = make_view("eth0", "desc", vec![]);
+        assert!(!v.bind_is_apipa());
+    }
+
+    #[test]
+    fn adapter_view_has_apipa() {
+        let v = make_view(
+            "eth0",
+            "desc",
+            vec!["192.168.1.5".to_string(), "169.254.0.1".to_string()],
+        );
+        assert!(v.has_apipa());
+        let v = make_view("eth0", "desc", vec!["192.168.1.5".to_string()]);
+        assert!(!v.has_apipa());
+    }
+
+    #[test]
+    fn parse_ip_addr_parses_v4_and_v6() {
+        assert!(parse_ip_addr("192.168.1.1").is_some());
+        assert!(parse_ip_addr("::1").is_some());
+        assert!(parse_ip_addr("not an ip").is_none());
+        assert!(parse_ip_addr("").is_none());
+    }
+
+    #[test]
+    fn adapter_id_for_link_matches_by_name() {
+        let adapters = vec![
+            make_view("Wi-Fi", "wireless", vec![]),
+            make_view("Ethernet", "wired", vec![]),
+        ];
+        assert_eq!(
+            adapter_id_for_link(&adapters, "gcp-vm [Wi-Fi]"),
+            Some("id".to_string())
+        );
+        assert_eq!(
+            adapter_id_for_link(&adapters, "gcp-vm [Ethernet #2]"),
+            Some("id".to_string())
+        );
+        assert_eq!(adapter_id_for_link(&adapters, "gcp-vm"), None);
+        assert_eq!(adapter_id_for_link(&adapters, "gcp-vm [Bluetooth]"), None);
+    }
+}
+
+#[cfg(test)]
+mod log_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn export_redaction_covers_userinfo_fields_payloads_and_uuids() {
+        let uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let input = format!(
+            "vless://user:pass@example.org:443/?uuid={uuid}&pbk=PUBLIC-KEY&token=T0PS3CRET \
+             payload={{\"pass\":\"hidden value\",\"nested\":1}} note=ok"
+        );
+        let redacted = redact_log_text(&input);
+        for secret in ["user:pass", uuid, "PUBLIC-KEY", "T0PS3CRET", "hidden value"] {
+            assert!(!redacted.contains(secret), "leaked {secret:?}: {redacted}");
+        }
+        assert!(redacted.contains("[redacted]"), "{redacted}");
+        assert!(redacted.contains("note=ok"), "{redacted}");
+    }
+
+    #[test]
+    fn export_redaction_leaves_plain_lines_untouched() {
+        assert_eq!(redact_log_text("INFO proxy started"), "INFO proxy started");
+        assert_eq!(
+            redact_log_text("WARN  carrier down: Ethernet"),
+            "WARN  carrier down: Ethernet"
+        );
     }
 }

@@ -925,8 +925,8 @@ pub fn status(app: &App) -> Element<'_> {
                 .color(s.on_surface_variant),
         );
     }
-    for (i, r) in app.adapters.iter().enumerate() {
-        adapters_col = adapters_col.push(status_adapter_row(app, i, r));
+    for r in &app.adapters {
+        adapters_col = adapters_col.push(status_adapter_row(app, r));
     }
     bottom_col = bottom_col.push(adapters_col);
 
@@ -994,7 +994,7 @@ pub const STATUS_FRAME_LEFT_WIDTH: f32 = 296.0;
 /// the expander (the user's ask), with live rate chips; expanding reveals
 /// that adapter's mini graph, fed by the same 1 s per-adapter sampler the
 /// Adapters tab uses.
-fn status_adapter_row<'a>(app: &'a App, i: usize, r: &'a crate::app::AdapterRow) -> Element<'a> {
+fn status_adapter_row<'a>(app: &'a App, r: &'a crate::app::AdapterRow) -> Element<'a> {
     let s = app.theme.scheme;
     let ts = app.theme.ts;
     let v = &r.view;
@@ -1016,11 +1016,18 @@ fn status_adapter_row<'a>(app: &'a App, i: usize, r: &'a crate::app::AdapterRow)
     )
     .padding(Padding::new(4.0).left(8.0).right(8.0))
     .style(t3::text_button(s))
-    .on_press(Message::AdapterExpanded(i)),]
+    .on_press(Message::AdapterExpanded(v.id.clone())),]
     .spacing(8)
     .align_y(iced::Alignment::Center);
 
-    line = line.push(if v.up {
+    line = line.push(if !v.status_known {
+        chip(
+            "unknown",
+            app,
+            s.surface_container_high,
+            s.on_surface_variant,
+        )
+    } else if v.up {
         chip("up", app, s.secondary_container, s.on_secondary_container)
     } else {
         chip("down", app, s.error_container, s.on_error_container)
@@ -1739,17 +1746,99 @@ pub fn adapters(app: &App) -> Element<'_> {
     let selected = app.adapters.iter().filter(|r| r.selected).count();
     let priority_mode = app.settings.merge_policy == "priority";
 
-    let adapter_status = app.adapters_status.clone().unwrap_or_else(|| {
-        format!(
-            "{selected} bonded — order below = adapter priority{}",
-            if priority_mode {
-                " (priority policy: fills #1 until saturated, then #2…)"
-            } else {
-                " (used by the 'priority' policy)"
-            }
-        )
-    });
-    let toolbar = row![
+    // --- UI-A/B/C: search / sort / group controls -------------------------
+    let search = text_input("search adapter…", &app.adapter_search)
+        .on_input(Message::AdapterSearchChanged)
+        .padding(6)
+        .width(Length::Fixed(200.0))
+        .style(t3::text_field(s));
+
+    let sort_pick = pick_list(
+        [
+            mt_service::AdapterSortCriteria::Name.label(),
+            mt_service::AdapterSortCriteria::Ip.label(),
+            mt_service::AdapterSortCriteria::Status.label(),
+        ],
+        Some(app.adapter_sort_criteria.label()),
+        |l| {
+            let c = match l {
+                "Name" => mt_service::AdapterSortCriteria::Name,
+                "IP" => mt_service::AdapterSortCriteria::Ip,
+                "Status" => mt_service::AdapterSortCriteria::Status,
+                _ => mt_service::AdapterSortCriteria::Name,
+            };
+            Message::AdapterSortChanged(c)
+        },
+    )
+    .width(Length::Fixed(130.0))
+    .padding(6)
+    .style(t3::pick_list_style(s))
+    .menu_style(t3::menu_style(s));
+
+    let dir_pick = pick_list(
+        [
+            mt_service::SortDirection::Ascending.label(),
+            mt_service::SortDirection::Descending.label(),
+        ],
+        Some(app.adapter_sort_direction.label()),
+        |l| {
+            let d = match l {
+                "Ascending" => mt_service::SortDirection::Ascending,
+                "Descending" => mt_service::SortDirection::Descending,
+                _ => mt_service::SortDirection::Ascending,
+            };
+            Message::AdapterSortDirectionChanged(d)
+        },
+    )
+    .width(Length::Fixed(130.0))
+    .padding(6)
+    .style(t3::pick_list_style(s))
+    .menu_style(t3::menu_style(s));
+
+    let group_pick = pick_list(
+        [
+            mt_service::AdapterGroupMode::AllTogether.label(),
+            mt_service::AdapterGroupMode::AdapterType.label(),
+            mt_service::AdapterGroupMode::WiredWireless.label(),
+        ],
+        Some(app.adapter_group_mode.label()),
+        |l| {
+            let m = match l {
+                "All Adapters" => mt_service::AdapterGroupMode::AllTogether,
+                "Type" => mt_service::AdapterGroupMode::AdapterType,
+                "Wired / Wireless" => mt_service::AdapterGroupMode::WiredWireless,
+                _ => mt_service::AdapterGroupMode::AllTogether,
+            };
+            Message::AdapterGroupChanged(m)
+        },
+    )
+    .width(Length::Fixed(150.0))
+    .padding(6)
+    .style(t3::pick_list_style(s))
+    .menu_style(t3::menu_style(s));
+
+    // Two rows: search/sort fit the supported minimum width without a
+    // horizontal scrollbar; group + apply actions get their own line.
+    let search_sort = row![
+        text("search")
+            .size(ts.body_m.size)
+            .color(s.on_surface_variant),
+        search,
+        text("sort by")
+            .size(ts.body_m.size)
+            .color(s.on_surface_variant),
+        sort_pick,
+        text("dir").size(ts.body_m.size).color(s.on_surface_variant),
+        dir_pick,
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
+    let group_actions = row![
+        text("group by")
+            .size(ts.body_m.size)
+            .color(s.on_surface_variant),
+        group_pick,
+        horizontal_space().width(Length::Fill),
         m3_button(
             "Apply",
             dirty,
@@ -1774,6 +1863,18 @@ pub fn adapters(app: &App) -> Element<'_> {
     ]
     .spacing(8)
     .align_y(iced::Alignment::Center);
+    let controls = column![search_sort, group_actions].spacing(8);
+
+    let adapter_status = app.adapters_status.clone().unwrap_or_else(|| {
+        format!(
+            "{selected} bonded — order below = adapter priority{}",
+            if priority_mode {
+                " (priority policy: fills #1 until saturated, then #2…)"
+            } else {
+                " (used by the 'priority' policy)"
+            }
+        )
+    });
 
     let explainer = column![
         text("Bonded adapters")
@@ -1800,160 +1901,208 @@ pub fn adapters(app: &App) -> Element<'_> {
     ]
     .spacing(6);
 
-    let mut rows = column![
-        toolbar,
-        text(adapter_status)
-            .size(ts.body_s.size)
-            .color(s.on_surface_variant)
-            .width(Length::Fill),
-        explainer,
-    ]
-    .spacing(10);
-    if app.adapters.is_empty() {
-        rows = rows.push(
-            text("no adapters found — plug one in or press Refresh")
-                .size(ts.body_m.size)
-                .color(s.on_surface_variant),
-        );
-    }
-    // S11: position within the selected block (1-based) — the draft's
-    // priority order, i.e. exactly what Apply will persist.
-    let mut running_pos = 0usize;
-    for (i, r) in app.adapters.iter().enumerate() {
-        let v = &r.view;
-        let arrow = if r.expanded { "▾" } else { "▸" };
-        let pos = if r.selected {
-            running_pos += 1;
-            Some(running_pos)
-        } else {
-            None
-        };
-        let mut line = row![
-            // D20: expand/collapse the per-interface graph.
-            button(text(arrow.to_string()).size(ts.body_m.size))
-                .padding(Padding::new(2.0).left(6.0).right(6.0))
-                .style(t3::text_button(s))
-                .on_press(Message::AdapterExpanded(i)),
-            checkbox(v.name.clone(), r.selected)
-                .size(ts.body_m.size)
-                .spacing(8)
-                .on_toggle(move |_| Message::AdapterToggled(i))
-                .style(t3::checkbox(s))
+    let groups = app.adapter_groups();
+    let total_rows: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
+
+    let rows = {
+        let mut rows = column![
+            controls,
+            text(adapter_status)
+                .size(ts.body_s.size)
+                .color(s.on_surface_variant)
                 .width(Length::Fill),
+            explainer,
         ]
-        .spacing(8)
-        .align_y(iced::Alignment::Center);
-
-        // S11: priority position chip on every bonded row.
-        if let Some(p) = pos {
-            line = line.push(chip(
-                format!("#{p}"),
-                app,
-                s.primary_container,
-                s.on_primary_container,
-            ));
-        }
-        line = line.push(if v.up {
-            chip("up", app, s.secondary_container, s.on_secondary_container)
-        } else {
-            chip("down", app, s.error_container, s.on_error_container)
-        });
-        // Variable-length details use a full-width area beneath the controls.
-        let can_up = pos.is_some_and(|p| p > 1);
-        let can_down = pos.is_some() && app.adapters[i + 1..].iter().any(|r| r.selected);
-        line = line.push(
-            button(text("↑").size(ts.body_m.size))
-                .padding(Padding::new(2.0).left(6.0).right(6.0))
-                .style(t3::text_button(s))
-                .on_press_maybe(can_up.then_some(Message::AdapterMoved(i, -1))),
-        );
-        line = line.push(
-            button(text("↓").size(ts.body_m.size))
-                .padding(Padding::new(2.0).left(6.0).right(6.0))
-                .style(t3::text_button(s))
-                .on_press_maybe(can_down.then_some(Message::AdapterMoved(i, 1))),
-        );
-
-        let mut details = column![].spacing(4);
-        if !v.description.is_empty() {
-            details = details.push(
-                text(util::short(&v.description, 40))
-                    .size(ts.body_s.size)
-                    .color(s.on_surface_variant)
-                    .width(Length::Fill),
+        .spacing(10);
+        if total_rows == 0 {
+            rows = rows.push(
+                text("no adapters found — plug one in or press Refresh")
+                    .size(ts.body_m.size)
+                    .color(s.on_surface_variant),
             );
         }
-        if v.ipv4.is_empty() {
-            details = details.push(chip(
-                "no IPv4",
-                app,
-                s.error_container,
-                s.on_error_container,
-            ));
-        } else {
-            details = details.push(
-                text(format!("IPv4: {}", v.ipv4.join(" · ")))
-                    .size(ts.label_m.size)
-                    .color(s.on_surface_variant)
-                    .width(Length::Fill),
-            );
-        }
-
-        // Keep the expandable graph in the same adapter card.
-        let mut card_col = column![line, details].spacing(8);
-        if r.expanded {
-            let samples: Vec<crate::graph::Sample> = app
-                .adapter_rates
-                .get(&v.id)
-                .map(|series| series.iter().copied().collect())
-                .unwrap_or_default();
-            let carries_traffic = samples.iter().any(|(u, d)| *u > 0 || *d > 0);
-            let mini = RateGraph {
-                samples,
-                style: RateGraphStyle {
-                    down_stroke: t3::col(s.primary),
-                    down_fill: translucent(t3::col(s.primary), 0.25),
-                    up_stroke: t3::col(s.tertiary),
-                    up_fill: translucent(t3::col(s.tertiary), 0.25),
-                    grid: translucent(t3::col(s.on_surface_variant), 0.30),
-                    label: t3::col(s.on_surface_variant),
-                },
-                font_size: ts.label_s.size,
-                legend: false, // the Status graph owns the legend
-            }
-            .mini(110.0);
-            let hint = if !app.is_connected() {
-                "connect to see this adapter's tunnel traffic".to_string()
-            } else if !r.selected {
-                "not bonded — tick the adapter to route tunnel traffic through it".to_string()
-            } else {
-                let prio = match app.priority_position_of(&v.id) {
-                    Some(p) => format!("priority #{p}"),
-                    None => "bonded".to_string(),
-                };
-                if !carries_traffic {
-                    format!("{prio} — no tunnel bytes in the last 2 minutes")
-                } else {
-                    format!(
-                        "{prio} — tunnel traffic through this adapter \
-                         (↓ down / ↑ up, same colors as the Status graph)"
-                    )
-                }
-            };
-            card_col = card_col.push(
-                container(mini)
-                    .padding(Padding::new(4.0).left(28.0).right(4.0).bottom(4.0))
-                    .style(t3::card(s, s.surface_container)),
-            );
-            card_col = card_col.push(text(hint).size(ts.label_s.size).color(s.on_surface_variant));
-        }
-        rows = rows.push(
-            container(card_col)
-                .padding(14)
-                .style(t3::card(s, s.surface_container_low))
+        for (group_label, group_rows) in &groups {
+            // Group header.
+            rows = rows.push(
+                container(
+                    text(group_label.clone())
+                        .size(ts.label_l.size)
+                        .color(s.primary)
+                        .width(Length::Fill),
+                )
+                .padding(
+                    Padding::new(8.0)
+                        .left(14.0)
+                        .right(14.0)
+                        .top(10.0)
+                        .bottom(4.0),
+                )
+                .style(move |_t| iced::widget::container::Style {
+                    background: t3::bg(s.surface_container_lowest),
+                    ..Default::default()
+                })
                 .width(Length::Fill),
-        );
-    }
+            );
+            let selected_total = app.adapters.iter().filter(|r| r.selected).count();
+            for r in group_rows {
+                let v = &r.view;
+                let arrow = if r.expanded { "▾" } else { "▸" };
+                let pos = app
+                    .adapters
+                    .iter()
+                    .filter(|row| row.selected)
+                    .position(|row| row.view.id == v.id)
+                    .map(|p| p + 1);
+                let row_id = v.id.clone();
+                let mut line = row![
+                    // D20: expand/collapse the per-interface graph.
+                    button(text(arrow.to_string()).size(ts.body_m.size))
+                        .padding(Padding::new(2.0).left(6.0).right(6.0))
+                        .style(t3::text_button(s))
+                        .on_press(Message::AdapterExpanded(row_id.clone())),
+                    checkbox(v.name.clone(), r.selected)
+                        .size(ts.body_m.size)
+                        .spacing(8)
+                        .on_toggle(move |_| Message::AdapterToggled(row_id.clone()))
+                        .style(t3::checkbox(s))
+                        .width(Length::Fill),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center);
+
+                // S11: priority position chip on every bonded row.
+                if let Some(p) = pos {
+                    line = line.push(chip(
+                        format!("#{p}"),
+                        app,
+                        s.primary_container,
+                        s.on_primary_container,
+                    ));
+                }
+                line = line.push(if !v.status_known {
+                    chip(
+                        "unknown",
+                        app,
+                        s.surface_container_high,
+                        s.on_surface_variant,
+                    )
+                } else if v.up {
+                    chip("up", app, s.secondary_container, s.on_secondary_container)
+                } else {
+                    chip("down", app, s.error_container, s.on_error_container)
+                });
+                // Variable-length details use a full-width area beneath the controls.
+                let can_up = pos.is_some_and(|p| p > 1);
+                let can_down = pos.is_some_and(|p| p < selected_total);
+                let move_id = v.id.clone();
+                line = line.push(
+                    button(text("↑").size(ts.body_m.size))
+                        .padding(Padding::new(2.0).left(6.0).right(6.0))
+                        .style(t3::text_button(s))
+                        .on_press_maybe(
+                            can_up.then_some(Message::AdapterMoved(move_id.clone(), -1)),
+                        ),
+                );
+                line = line.push(
+                    button(text("↓").size(ts.body_m.size))
+                        .padding(Padding::new(2.0).left(6.0).right(6.0))
+                        .style(t3::text_button(s))
+                        .on_press_maybe(can_down.then_some(Message::AdapterMoved(move_id, 1))),
+                );
+
+                let mut details = column![].spacing(4);
+                if !v.description.is_empty() {
+                    details = details.push(
+                        text(util::short(&v.description, 40))
+                            .size(ts.body_s.size)
+                            .color(s.on_surface_variant)
+                            .width(Length::Fill),
+                    );
+                }
+                if v.ipv4.is_empty() {
+                    details = details.push(chip(
+                        "no IPv4",
+                        app,
+                        s.error_container,
+                        s.on_error_container,
+                    ));
+                } else {
+                    details = details.push(
+                        text(format!("IPv4: {}", v.ipv4.join(" · ")))
+                            .size(ts.label_m.size)
+                            .color(s.on_surface_variant)
+                            .width(Length::Fill),
+                    );
+                }
+                if !v.ipv6.is_empty() {
+                    details = details.push(
+                        text(format!("IPv6: {}", v.ipv6.join(" · ")))
+                            .size(ts.label_m.size)
+                            .color(s.on_surface_variant)
+                            .width(Length::Fill),
+                    );
+                }
+
+                // Keep the expandable graph in the same adapter card.
+                let mut card_col = column![line, details].spacing(8);
+                if r.expanded {
+                    let samples: Vec<crate::graph::Sample> = app
+                        .adapter_rates
+                        .get(&v.id)
+                        .map(|series| series.iter().copied().collect())
+                        .unwrap_or_default();
+                    let carries_traffic = samples.iter().any(|(u, d)| *u > 0 || *d > 0);
+                    let mini = RateGraph {
+                        samples,
+                        style: RateGraphStyle {
+                            down_stroke: t3::col(s.primary),
+                            down_fill: translucent(t3::col(s.primary), 0.25),
+                            up_stroke: t3::col(s.tertiary),
+                            up_fill: translucent(t3::col(s.tertiary), 0.25),
+                            grid: translucent(t3::col(s.on_surface_variant), 0.30),
+                            label: t3::col(s.on_surface_variant),
+                        },
+                        font_size: ts.label_s.size,
+                        legend: false, // the Status graph owns the legend
+                    }
+                    .mini(110.0);
+                    let hint = if !app.is_connected() {
+                        "connect to see this adapter's tunnel traffic".to_string()
+                    } else if !r.selected {
+                        "not bonded — tick the adapter to route tunnel traffic through it"
+                            .to_string()
+                    } else {
+                        let prio = match app.priority_position_of(&v.id) {
+                            Some(p) => format!("priority #{p}"),
+                            None => "bonded".to_string(),
+                        };
+                        if !carries_traffic {
+                            format!("{prio} — no tunnel bytes in the last 2 minutes")
+                        } else {
+                            format!(
+                                "{prio} — tunnel traffic through this adapter \
+                                 (↓ down / ↑ up, same colors as the Status graph)"
+                            )
+                        }
+                    };
+                    card_col = card_col.push(
+                        container(mini)
+                            .padding(Padding::new(4.0).left(28.0).right(4.0).bottom(4.0))
+                            .style(t3::card(s, s.surface_container)),
+                    );
+                    card_col =
+                        card_col.push(text(hint).size(ts.label_s.size).color(s.on_surface_variant));
+                }
+                rows = rows.push(
+                    container(card_col)
+                        .padding(14)
+                        .style(t3::card(s, s.surface_container_low))
+                        .width(Length::Fill),
+                );
+            }
+        }
+        rows
+    };
 
     let card = container(rows)
         .padding(16)
@@ -2502,6 +2651,122 @@ pub fn settings(app: &App) -> Element<'_> {
     ]
     .spacing(10);
 
+    // --- UI-D: settings import/export card -------------------------------
+    let io_busy = app.settings_dialog_busy || app.settings_import_busy;
+    let mut ie_card = column![
+        text("Import / Export")
+            .size(ts.title_m.size)
+            .color(s.on_surface),
+        text(
+            "Portable JSON with a versioned header and an explicit field list. \
+             Server credentials live in the profile store and are never part of \
+             this file; machine-specific adapter bindings are excluded too.",
+        )
+        .size(ts.body_s.size)
+        .color(s.on_surface_variant),
+        row![
+            m3_button(
+                if app.settings_dialog_busy {
+                    "Exporting…"
+                } else {
+                    "Export settings…"
+                },
+                !app.settings_dialog_busy,
+                ButtonKind::Tonal,
+                Message::ExportSettings,
+                app
+            ),
+            m3_button(
+                if app.settings_dialog_busy {
+                    "Opening…"
+                } else {
+                    "Import settings…"
+                },
+                !io_busy,
+                ButtonKind::Outlined,
+                Message::ImportSettings,
+                app
+            ),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center),
+    ]
+    .spacing(10);
+
+    if let Some(result) = &app.export_settings_result {
+        let (banner, color) = match result {
+            Ok(message) => (message.clone(), s.on_surface_variant),
+            Err(error) => (format!("settings import/export failed: {error}"), s.error),
+        };
+        ie_card = ie_card.push(text(banner).size(ts.body_s.size).color(color));
+    }
+
+    if let Some(preview) = &app.settings_import_preview {
+        let changed = if preview.changed_fields.is_empty() {
+            "none — the file matches the current settings".to_string()
+        } else {
+            preview.changed_fields.join(", ")
+        };
+        let mut review = column![
+            text("Import preview — confirm before anything is written")
+                .size(ts.title_s.size)
+                .color(s.on_surface),
+            text(format!("file: {}", preview.path))
+                .size(ts.body_s.size)
+                .color(s.on_surface_variant),
+            text(format!(
+                "exported {} by MultiTunnel {} (schema {})",
+                preview.exported_at, preview.app_version, preview.schema_version
+            ))
+            .size(ts.body_s.size)
+            .color(s.on_surface_variant),
+            text(format!("changed fields: {changed}"))
+                .size(ts.body_s.size)
+                .color(s.on_surface),
+            text("adapter bindings are machine-specific and stay unchanged")
+                .size(ts.body_s.size)
+                .color(s.on_surface_variant),
+        ]
+        .spacing(4);
+        for warning in &preview.warnings {
+            review = review.push(
+                text(format!("warning: {warning}"))
+                    .size(ts.body_s.size)
+                    .color(s.tertiary),
+            );
+        }
+        let can_apply = !app.settings_import_busy && !preview.changed_fields.is_empty();
+        review = review.push(
+            row![
+                m3_button(
+                    if app.settings_import_busy {
+                        "Applying…"
+                    } else {
+                        "Apply import"
+                    },
+                    can_apply,
+                    ButtonKind::Filled,
+                    Message::SettingsImportConfirmed,
+                    app
+                ),
+                m3_button(
+                    "Cancel",
+                    !app.settings_import_busy,
+                    ButtonKind::Text,
+                    Message::SettingsImportCancelled,
+                    app
+                ),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+        );
+        ie_card = ie_card.push(
+            container(review)
+                .padding(10)
+                .style(t3::card(s, s.surface_container_high)),
+        );
+    }
+
     let mut col = column![
         container(appearance)
             .padding(16)
@@ -2524,6 +2789,10 @@ pub fn settings(app: &App) -> Element<'_> {
             .style(t3::card(s, s.surface_container_low))
             .width(Length::Fill),
         container(diagnostics_card)
+            .padding(16)
+            .style(t3::card(s, s.surface_container_low))
+            .width(Length::Fill),
+        container(ie_card)
             .padding(16)
             .style(t3::card(s, s.surface_container_low))
             .width(Length::Fill),
@@ -2580,26 +2849,51 @@ pub fn logs(app: &App) -> Element<'_> {
         ("Auto-scroll: off", ButtonKind::Text)
     };
 
-    let toolbar = row![
-        text("level:")
-            .size(ts.body_m.size)
-            .color(s.on_surface_variant),
-        filter,
-        horizontal_space().width(Length::Fill),
-        m3_button(
-            auto_label,
-            true,
-            auto_kind,
-            Message::LogsAutoscrollToggled,
-            app,
-        ),
-        m3_button("Clear", true, ButtonKind::Text, Message::LogsCleared, app),
-    ]
-    .spacing(8)
-    .align_y(iced::Alignment::Center);
+    let toolbar = {
+        let mut controls = column![row![
+            text("level:")
+                .size(ts.body_m.size)
+                .color(s.on_surface_variant),
+            filter,
+            horizontal_space().width(Length::Fill),
+            m3_button(
+                auto_label,
+                true,
+                auto_kind,
+                Message::LogsAutoscrollToggled,
+                app,
+            ),
+            m3_button("Clear", true, ButtonKind::Text, Message::LogsCleared, app),
+            m3_button("Copy", true, ButtonKind::Text, Message::CopyLogs, app),
+            m3_button(
+                if app.logs_export_busy {
+                    "Exporting…"
+                } else {
+                    "Export Logs…"
+                },
+                !app.logs_export_busy,
+                ButtonKind::Tonal,
+                Message::ExportLogs,
+                app,
+            ),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center)]
+        .spacing(4);
+        if let Some(result) = &app.export_logs_result {
+            let (banner, color) = match result {
+                Ok(message) => (message.clone(), s.on_surface_variant),
+                Err(error) => (format!("log copy/export failed: {error}"), s.error),
+            };
+            controls = controls.push(text(banner).size(ts.body_s.size).color(color));
+        }
+        controls
+    };
 
     let mut lines = column![].spacing(2);
+    let mut visible = 0usize;
     for line in app.logs.iter().filter(|l| app.log_filter.matches(l)) {
+        visible += 1;
         let color = if line.starts_with("ERROR") {
             s.error
         } else if line.starts_with("WARN") {
@@ -2614,9 +2908,14 @@ pub fn logs(app: &App) -> Element<'_> {
                 .width(Length::Fill),
         );
     }
-    if app.logs.is_empty() {
+    if visible == 0 {
+        let message = if app.logs.is_empty() {
+            "waiting for events…"
+        } else {
+            "no log lines match this level filter"
+        };
         lines = lines.push(
-            text("waiting for events…")
+            text(message)
                 .size(ts.body_s.size)
                 .color(s.on_surface_variant),
         );

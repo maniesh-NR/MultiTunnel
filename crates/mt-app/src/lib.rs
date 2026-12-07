@@ -54,7 +54,9 @@
 
 pub mod app;
 pub mod graph;
+pub mod logs_io;
 pub mod screens;
+pub mod settings_io;
 pub mod shell_open;
 pub mod theme;
 pub mod tray;
