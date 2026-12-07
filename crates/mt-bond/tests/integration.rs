@@ -93,6 +93,49 @@ async fn spawn_echo() -> std::net::SocketAddr {
     addr
 }
 
+/// A frame-speaking fake merge daemon: answers every PING with a PONG
+/// after a deliberate `delay` (payload echoed verbatim, seq preserved —
+/// exactly what the real daemon's `handle_frame` does). HELLO is consumed
+/// for the bond id; everything else is ignored. Used to stretch a
+/// carrier's verify window across sweep tick boundaries (the runner
+/// conditions behind the documented mt-bond flake).
+async fn spawn_slow_pong_daemon(delay: Duration) -> std::net::SocketAddr {
+    use tokio::io::AsyncWriteExt as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((conn, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let (mut r, mut w) = conn.into_split();
+                // HELLO first (bond id); then answer every PING slowly.
+                loop {
+                    let Ok(frame) = mt_bond::read_frame(&mut r).await else {
+                        return;
+                    };
+                    if frame.kind == mt_bond::Kind::Ping {
+                        tokio::time::sleep(delay).await;
+                        let pong = mt_bond::Frame::control(
+                            mt_bond::Kind::Pong,
+                            frame.bond_id,
+                            frame.seq,
+                            frame.payload,
+                        )
+                        .encode_to_vec();
+                        if w.write_all(&pong).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
 fn merge_target(daemon: std::net::SocketAddr) -> TargetAddr {
     TargetAddr {
         host: Host::Ip(daemon.ip()),
@@ -323,6 +366,511 @@ async fn carrier_death_mid_stream_fails_over_without_data_loss() {
     .expect("deadline: carrier_death wedged (documented runner flake — see LEDGER)");
 }
 
+/// S26 (R1 — the sweeper false-death): a merge daemon that answers pings
+/// SLOWER than one sweep tick stretches every carrier's verify window
+/// across tick boundaries — the runner conditions behind the documented
+/// "no live bond carrier" flake (slow I/O scheduling; never reproduced on
+/// a fast host). The keepalive ping loop must not demand `usable()` of a
+/// merely-not-yet-verified carrier: a healthy carrier mid-verify was
+/// death-reported ("ping send failed"), killing freshly respawned slots
+/// and forcing re-dial cycles. Observable: after ONE injected carrier
+/// death the slot recovers with EXACTLY one respawn dial and the healthy
+/// carrier is never re-dialed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_verify_pong_is_not_a_carrier_death() {
+    use std::net::Shutdown as StdShutdown;
+
+    struct HoldingLink {
+        name: &'static str,
+        daemon: std::net::SocketAddr,
+        dials: Arc<AtomicUsize>,
+        held: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Outbound for HoldingLink {
+        fn name(&self) -> &str {
+            self.name
+        }
+        async fn connect(&self, _target: &TargetAddr) -> anyhow::Result<ProxyStream> {
+            self.dials.fetch_add(1, Ordering::SeqCst);
+            let std_stream = std::net::TcpStream::connect(self.daemon)?;
+            let held_clone = std_stream.try_clone()?;
+            std_stream.set_nonblocking(true)?;
+            let stream = tokio::net::TcpStream::from_std(std_stream)?;
+            self.held.lock().unwrap().push(held_clone);
+            Ok(Box::new(stream))
+        }
+        async fn probe(&self, _target: &TargetAddr) -> anyhow::Result<Duration> {
+            let s = tokio::net::TcpStream::connect(self.daemon).await?;
+            drop(s);
+            Ok(Duration::from_millis(1))
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let daemon_addr = spawn_slow_pong_daemon(Duration::from_millis(1500)).await;
+        let held: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let wifi_dials = Arc::new(AtomicUsize::new(0));
+        let wifi: Arc<dyn Outbound> = Arc::new(HoldingLink {
+            name: "Wi-Fi",
+            daemon: daemon_addr,
+            dials: Arc::clone(&wifi_dials),
+            held: Arc::clone(&held),
+        });
+        let lte: Arc<dyn Outbound> = Arc::new(FakeEngineLink {
+            name: "LTE",
+            daemon: daemon_addr,
+            dials: Arc::new(AtomicUsize::new(0)),
+            fail_next: Arc::new(AtomicBool::new(false)),
+        });
+        let bond = BondOutbound::new(vec![wifi.clone(), lte], merge_target(daemon_addr));
+        // The slow pongs delay BOTH initial verifies — well inside the
+        // 5 s verify budget, so the bond establishes with both live.
+        let report = bond
+            .ensure_carriers(Duration::from_secs(10))
+            .await
+            .expect("a slow pong is not a carrier death");
+        assert_eq!(report.live, 2, "both slow-pong carriers must verify");
+        assert_eq!(
+            wifi_dials.load(Ordering::SeqCst),
+            1,
+            "no dial beyond the initial establish before any death"
+        );
+
+        // Inject ONE carrier death: kill the Wi-Fi socket. First wait
+        // for the death to be PROCESSED (the slot goes down), then for the
+        // respawn to re-verify — with the pong 1.5 s out, at least one
+        // sweep tick lands inside the verify window.
+        {
+            let mut sockets = held.lock().unwrap();
+            assert!(!sockets.is_empty(), "Wi-Fi carrier socket held");
+            for s in sockets.drain(..) {
+                let _ = s.shutdown(StdShutdown::Both);
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while bond
+            .carrier_snapshot()
+            .iter()
+            .find(|c| c.name == "Wi-Fi")
+            .is_some_and(|c| c.alive)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the injected Wi-Fi death never processed"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        loop {
+            let snap = bond.carrier_snapshot();
+            let wifi_up = snap
+                .iter()
+                .find(|c| c.name == "Wi-Fi")
+                .is_some_and(|c| c.alive);
+            if wifi_up {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the respawned carrier never re-verified — the keepalive \
+                 loop kept killing the healthy-but-slow carrier"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(
+            wifi_dials.load(Ordering::SeqCst),
+            2,
+            "exactly establish + one respawn dial; extra dials are \
+             false deaths of healthy carriers"
+        );
+        bond.shutdown();
+    })
+    .await
+    .expect("deadline: slow_verify_pong wedged");
+}
+
+/// S26 (R3 — parked replay frames): BOTH carriers die mid-stream while
+/// unacked frames are in flight. The death handler parks them (no usable
+/// carrier at that instant); once the respawns verify, the parked frames
+/// must be replayed onto the fresh carriers and the stream must complete
+/// with ZERO byte loss (the D17 recovery story: "a Wi-Fi blip must not
+/// kill the tunnel" — previously the parked frames could only end in the
+/// 10 s stall-close).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_carrier_death_recovers_in_flight_data() {
+    use std::net::Shutdown as StdShutdown;
+
+    struct HoldingLink {
+        name: &'static str,
+        daemon: std::net::SocketAddr,
+        dials: Arc<AtomicUsize>,
+        held: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Outbound for HoldingLink {
+        fn name(&self) -> &str {
+            self.name
+        }
+        async fn connect(&self, _target: &TargetAddr) -> anyhow::Result<ProxyStream> {
+            self.dials.fetch_add(1, Ordering::SeqCst);
+            let std_stream = std::net::TcpStream::connect(self.daemon)?;
+            let held_clone = std_stream.try_clone()?;
+            std_stream.set_nonblocking(true)?;
+            let stream = tokio::net::TcpStream::from_std(std_stream)?;
+            self.held.lock().unwrap().push(held_clone);
+            Ok(Box::new(stream))
+        }
+        async fn probe(&self, _target: &TargetAddr) -> anyhow::Result<Duration> {
+            let s = tokio::net::TcpStream::connect(self.daemon).await?;
+            drop(s);
+            Ok(Duration::from_millis(1))
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(90), async {
+        let (daemon_addr, _daemon) = spawn_daemon().await;
+        let echo = spawn_echo().await;
+        let held: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let wifi_dials = Arc::new(AtomicUsize::new(0));
+        let lte_dials = Arc::new(AtomicUsize::new(0));
+        let wifi: Arc<dyn Outbound> = Arc::new(HoldingLink {
+            name: "Wi-Fi",
+            daemon: daemon_addr,
+            dials: Arc::clone(&wifi_dials),
+            held: Arc::clone(&held),
+        });
+        let lte: Arc<dyn Outbound> = Arc::new(HoldingLink {
+            name: "LTE",
+            daemon: daemon_addr,
+            dials: Arc::clone(&lte_dials),
+            held: Arc::clone(&held),
+        });
+        let bond = BondOutbound::new(vec![wifi, lte], merge_target(daemon_addr));
+        bond.ensure_carriers(Duration::from_secs(5))
+            .await
+            .expect("carriers established");
+
+        let payload = blob(512 * 1024, 0xC3);
+        let mut stream = bond.connect(&tcp_target(echo)).await.expect("connect");
+        // write_all returns when frames are QUEUED, not acked — killing
+        // both sockets immediately leaves a deterministic pile of
+        // unacked frames stranded on both dying carriers.
+        let half = payload.len() / 2;
+        stream
+            .write_all(&payload[..half])
+            .await
+            .expect("first half");
+        {
+            let mut sockets = held.lock().unwrap();
+            assert!(sockets.len() >= 2, "both carrier sockets held");
+            for s in sockets.drain(..) {
+                let _ = s.shutdown(StdShutdown::Both);
+            }
+        }
+        // The deaths must process and both slots must come back usable
+        // via a respawn dial each (establish + one respawn per link).
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let snap = bond.carrier_snapshot();
+            assert_eq!(snap.len(), 2, "both slots stay present");
+            let respawns =
+                wifi_dials.load(Ordering::SeqCst) >= 2 && lte_dials.load(Ordering::SeqCst) >= 2;
+            if snap.iter().all(|c| c.alive) && respawns {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "carriers never recovered from the simultaneous death \
+                 (wifi dials {}, lte dials {})",
+                wifi_dials.load(Ordering::SeqCst),
+                lte_dials.load(Ordering::SeqCst)
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        // The parked first-half frames must ride the fresh carriers: the
+        // full payload echoes back byte-for-byte.
+        stream
+            .write_all(&payload[half..])
+            .await
+            .expect("second half");
+        stream.shutdown().await.expect("shutdown");
+        let mut received = Vec::with_capacity(payload.len());
+        let _ = stream.read_to_end(&mut received).await;
+        assert_eq!(
+            received.len(),
+            payload.len(),
+            "recovery must not lose parked bytes (got {}/{})",
+            received.len(),
+            payload.len()
+        );
+        assert_eq!(received, payload, "recovery integrity");
+        bond.shutdown();
+    })
+    .await
+    .expect("deadline: simultaneous death wedged (see LEDGER)");
+}
+
+/// S26 regression: the CLOSE must survive a carrier blackout LONGER than
+/// the old 3 s close-path budget.
+///
+/// The close path's two windows (unacked flush + CLOSE delivery) were
+/// hard-boxed at `CLOSE_FLUSH_TIMEOUT` (3 s). A blackout that outlives
+/// them — exactly what a slow runner's respawn + verify cycle costs —
+/// expired both windows with the CLOSE never queued: the session is
+/// fully caught up on BOTH ends (no reorder gap), so the peer's stall
+/// sweeper never fires and its `read_to_end` waits for an EOF that
+/// never comes (the alternating 90 s outer-deadline CI wedges on
+/// windows/ubuntu, every data assertion passing).
+///
+/// Deterministic probe: a full round-trip first (both directions fully
+/// acked — the no-gap precondition), kill BOTH carriers, gate the
+/// respawn dials behind a delay longer than the ENTIRE old budget,
+/// shutdown INSIDE the blackout, then release the gate. The peer must
+/// still observe EOF once a carrier returns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn close_is_delivered_when_carrier_recovery_outlives_the_close_budget() {
+    use std::net::Shutdown as StdShutdown;
+
+    struct GatedLink {
+        name: &'static str,
+        daemon: std::net::SocketAddr,
+        held: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>>,
+        gated: Arc<AtomicBool>,
+        gate_delay: Duration,
+    }
+
+    #[async_trait::async_trait]
+    impl Outbound for GatedLink {
+        fn name(&self) -> &str {
+            self.name
+        }
+        async fn connect(&self, _target: &TargetAddr) -> anyhow::Result<ProxyStream> {
+            if self.gated.load(Ordering::SeqCst) {
+                tokio::time::sleep(self.gate_delay).await;
+            }
+            let std_stream = std::net::TcpStream::connect(self.daemon)?;
+            let held_clone = std_stream.try_clone()?;
+            std_stream.set_nonblocking(true)?;
+            let stream = tokio::net::TcpStream::from_std(std_stream)?;
+            self.held.lock().unwrap().push(held_clone);
+            Ok(Box::new(stream))
+        }
+        async fn probe(&self, _target: &TargetAddr) -> anyhow::Result<Duration> {
+            let s = tokio::net::TcpStream::connect(self.daemon).await?;
+            drop(s);
+            Ok(Duration::from_millis(1))
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let (daemon_addr, _daemon) = spawn_daemon().await;
+        let echo = spawn_echo().await;
+        let held: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let gated = Arc::new(AtomicBool::new(false));
+        let links: Vec<Arc<dyn Outbound>> = vec![
+            Arc::new(GatedLink {
+                name: "Wi-Fi",
+                daemon: daemon_addr,
+                held: Arc::clone(&held),
+                gated: Arc::clone(&gated),
+                gate_delay: Duration::from_millis(4500),
+            }),
+            Arc::new(GatedLink {
+                name: "LTE",
+                daemon: daemon_addr,
+                held: Arc::clone(&held),
+                gated: Arc::clone(&gated),
+                gate_delay: Duration::from_millis(4500),
+            }),
+        ];
+        let bond = BondOutbound::new(links, merge_target(daemon_addr));
+        bond.ensure_carriers(Duration::from_secs(5))
+            .await
+            .expect("carriers established");
+
+        let payload = blob(64 * 1024, 0x77);
+        let mut stream = bond.connect(&tcp_target(echo)).await.expect("connect");
+        stream.write_all(&payload).await.expect("write");
+        // Full round-trip BEFORE the blackout: both directions fully
+        // acked, no reorder gap anywhere — the no-backstop precondition.
+        let mut echoed = vec![0u8; payload.len()];
+        stream.read_exact(&mut echoed).await.expect("echo");
+        assert_eq!(echoed, payload, "round-trip integrity before the blackout");
+
+        // Kill BOTH carriers and gate the respawn dials behind 4.5 s —
+        // longer than the whole old close-path budget (3 s flush + 3 s
+        // CLOSE window).
+        gated.store(true, Ordering::SeqCst);
+        {
+            let mut sockets = held.lock().unwrap();
+            assert!(sockets.len() >= 2, "both carrier sockets held");
+            for s in sockets.drain(..) {
+                let _ = s.shutdown(StdShutdown::Both);
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while bond.carrier_snapshot().iter().any(|c| c.alive) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the injected deaths never processed"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        // Shutdown INSIDE the blackout: the old time-boxed windows
+        // expired with the CLOSE never queued and the peer hung forever.
+        stream.shutdown().await.expect("shutdown in the blackout");
+        // Release the gate: the respawns dial, verify, the slots return —
+        // and the CLOSE must ride one of them.
+        gated.store(false, Ordering::SeqCst);
+        let mut tail = Vec::new();
+        stream
+            .read_to_end(&mut tail)
+            .await
+            .expect("post-recovery EOF");
+        assert!(
+            tail.is_empty(),
+            "no further data expected, the stream already round-tripped"
+        );
+        bond.shutdown();
+    })
+    .await
+    .expect("deadline: close-in-blackout wedged (see LEDGER)");
+}
+
+/// S26 regression: a receiver whose reorder stream is still EMPTY must
+/// never emit a cumulative ACK.
+///
+/// The cumulative ACK is "received in order through seq", computed as
+/// `expected() - 1`. With nothing delivered yet that underflows to 0 —
+/// which the sender reads as "seq 0 was received" and deletes it from its
+/// replay map. The failure needs an out-of-order FIRST frame (seq > 0
+/// arriving while seq 0 is still stranded — exactly the carrier-blackout
+/// condition the recovery tests create): the receiver buffers seq 1 at
+/// the seq-0 gap, acks "through 0", the sender drops seq 0, and the gap
+/// becomes permanent — the receiver holds the ENTIRE stream behind a gap
+/// whose only copy was just un-acked (the 0-byte/24 KiB truncation
+/// signature of `simultaneous_carrier_death_recovers_in_flight_data`).
+///
+/// Deterministic probe: a fake carrier peer delivers `Data seq=1` with NO
+/// seq 0 ever, then pings every sweep (the ping arrival is what flushes a
+/// parked coalesced ACK in production). The receiver must stay SILENT —
+/// zero Ack frames for the session — across several flush windows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn empty_reorder_stream_never_sends_a_spurious_ack() {
+    use std::sync::Mutex as StdMutex;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let acks: Arc<StdMutex<Vec<(u32, u64)>>> = Arc::new(StdMutex::new(Vec::new()));
+    let peer_acks = Arc::clone(&acks);
+    tokio::spawn(async move {
+        loop {
+            let Ok((conn, _)) = listener.accept().await else {
+                break;
+            };
+            let peer_acks = Arc::clone(&peer_acks);
+            tokio::spawn(async move {
+                let (mut r, mut w) = conn.into_split();
+                // The real daemon pings every sweep; the receiver flushes
+                // its coalesced ACKs when a ping ARRIVES — the flush path
+                // the spurious ACK used to ride.
+                let mut ping_seq = 0u64;
+                let mut next_ping = tokio::time::Instant::now() + Duration::from_secs(1);
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(next_ping) => {
+                            let ping = mt_bond::Frame::control(
+                                mt_bond::Kind::Ping,
+                                0,
+                                ping_seq,
+                                0u64.to_le_bytes().to_vec(),
+                            )
+                            .encode_to_vec();
+                            if w.write_all(&ping).await.is_err() {
+                                return;
+                            }
+                            ping_seq += 1;
+                            next_ping += Duration::from_secs(1);
+                        }
+                        frame = mt_bond::read_frame(&mut r) => {
+                            let Ok(frame) = frame else {
+                                return;
+                            };
+                            match frame.kind {
+                                mt_bond::Kind::Ping => {
+                                    let pong = mt_bond::Frame::control(
+                                        mt_bond::Kind::Pong,
+                                        frame.bond_id,
+                                        frame.seq,
+                                        frame.payload,
+                                    )
+                                    .encode_to_vec();
+                                    if w.write_all(&pong).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                mt_bond::Kind::Open => {
+                                    // Out-of-order FIRST data frame: seq 1,
+                                    // with NO seq 0 ever sent. The receiver
+                                    // must buffer it at the gap and say
+                                    // NOTHING.
+                                    let data = mt_bond::Frame::session(
+                                        mt_bond::Kind::Data,
+                                        frame.bond_id,
+                                        frame.session,
+                                        1,
+                                        b"future-frame".to_vec(),
+                                    )
+                                    .encode_to_vec();
+                                    if w.write_all(&data).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                mt_bond::Kind::Ack => {
+                                    peer_acks.lock().unwrap().push((frame.session, frame.seq));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let link: Arc<dyn Outbound> = Arc::new(FakeEngineLink {
+            name: "Wi-Fi",
+            daemon: addr,
+            dials: Arc::new(AtomicUsize::new(0)),
+            fail_next: Arc::new(AtomicBool::new(false)),
+        });
+        let bond = BondOutbound::new(vec![link], merge_target(addr));
+        bond.ensure_carriers(Duration::from_secs(5))
+            .await
+            .expect("carriers established");
+        let mut stream = bond.connect(&tcp_target(addr)).await.expect("connect");
+        // Hold the window across several ping flushes (1 s cadence) — a
+        // parked underflow ACK would surface here within ~1 s.
+        tokio::time::sleep(Duration::from_millis(3500)).await;
+        let seen = acks.lock().unwrap().clone();
+        assert!(
+            seen.is_empty(),
+            "receiver acked data it never delivered (spurious cumulative ACK): {seen:?}"
+        );
+        let _ = stream.shutdown().await;
+        bond.shutdown();
+    })
+    .await
+    .expect("deadline: spurious-ack probe wedged");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn refused_target_surfaces_as_connection_reset() {
     let (daemon_addr, _daemon) = spawn_daemon().await;
@@ -380,6 +928,59 @@ async fn domain_targets_dial_through_the_daemon() {
     })
     .await
     .expect("deadline: domain_targets wedged (documented runner flake — see LEDGER)");
+}
+
+/// S26 follow-up (D.6 regression): a HEALTHY close must not burn the close
+/// grace. The old close path removed the session from the session map
+/// BEFORE flushing its unacked tail — the tail ACKs (coalesced, flushed by
+/// the peer's 1 s heartbeat) arrived for a session nobody could look up
+/// anymore, were dropped, and the flush waited out the ENTIRE 30 s
+/// `CLOSE_GRACE_TIMEOUT` before sending the CLOSE. Every
+/// `write → shutdown → read_to_end` exchange took ~30 s on BOTH platforms
+/// (measured: `domain_targets_dial_through_the_daemon` and
+/// `one_dead_link_still_yields_a_working_bond` at exactly 30 s each; the
+/// residual 60 s/90 s outer-deadline CI failures were this burn plus
+/// runner load — not a platform flake). With the fix the flush drains on
+/// the peer's next heartbeat ACK (~1 s) and the CLOSE follows at once.
+/// The small tail (< 8 frames, below the ACK coalescing threshold) is
+/// exactly the shape whose ACK is coalesced — the discriminator.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn healthy_close_completes_well_inside_the_grace_period() {
+    tokio::time::timeout(Duration::from_secs(25), async {
+        let (daemon_addr, _daemon) = spawn_daemon().await;
+        let echo = spawn_echo().await;
+        let (links, _a, _b) = bond_links(daemon_addr);
+        let bond = BondOutbound::new(links, merge_target(daemon_addr));
+        bond.ensure_carriers(Duration::from_secs(5))
+            .await
+            .expect("carriers established");
+
+        let payload = blob(4 * 1024, 0x6D);
+        let mut stream = bond.connect(&tcp_target(echo)).await.expect("connect");
+        stream.write_all(&payload).await.expect("write");
+        stream.shutdown().await.expect("shutdown write side");
+
+        // The close path this measures: the daemon-side flush of the
+        // reverse tail (the frame that used to burn the full grace).
+        let t0 = std::time::Instant::now();
+        let mut received = Vec::with_capacity(payload.len());
+        stream
+            .read_to_end(&mut received)
+            .await
+            .expect("read to end");
+        let close_latency = t0.elapsed();
+        assert_eq!(received.len(), payload.len(), "echo length matches");
+        assert_eq!(received, payload, "echo content matches");
+        assert!(
+            close_latency < Duration::from_secs(12),
+            "healthy close burned {close_latency:?} — the tail ACK is \
+             dropped for the closing session again (D.6: the old burn \
+             was the full 30 s CLOSE_GRACE_TIMEOUT)"
+        );
+        bond.shutdown();
+    })
+    .await
+    .expect("deadline: healthy-close probe wedged");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

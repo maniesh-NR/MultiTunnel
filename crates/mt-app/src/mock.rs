@@ -60,6 +60,15 @@ struct Inner {
     /// Synthetic adapters (S7) — ids the mock accepts in
     /// `set_bonded_adapters`.
     adapters: Vec<mt_service::AdapterView>,
+    /// Ports the occupied-probe reports as listening (test knob).
+    occupied_ports: Vec<u16>,
+    /// When set, `set_settings` fails with this message (test knob for the
+    /// GUI's persistence-failure paths).
+    settings_save_error: Option<String>,
+    /// Excluded ranges `excluded_tcp_port_ranges` reports (test knob).
+    excluded_ports: Vec<mt_service::TcpPortRange>,
+    /// When set, `excluded_tcp_port_ranges` fails with this message.
+    exclusion_scan_error: Option<String>,
     /// Test seam: fail this many upcoming `set_settings` calls.
     #[cfg(test)]
     settings_save_failures: usize,
@@ -107,6 +116,10 @@ impl MockService {
             gen: 0,
             rng: 0x853c_49e6_748f_ea9b,
             adapters: seed_adapters(),
+            occupied_ports: Vec::new(),
+            settings_save_error: None,
+            excluded_ports: Vec::new(),
+            exclusion_scan_error: None,
             #[cfg(test)]
             settings_save_failures: 0,
         };
@@ -116,6 +129,27 @@ impl MockService {
         };
         svc.log("INFO", "mock: service ready (standalone data)");
         svc
+    }
+
+    /// Test knob: ports the occupied-probe reports as listening.
+    pub async fn set_occupied_ports(&self, ports: Vec<u16>) {
+        self.inner.lock().await.occupied_ports = ports;
+    }
+
+    /// Test knob: make `set_settings` fail until cleared (None).
+    pub async fn set_settings_save_error(&self, error: Option<String>) {
+        self.inner.lock().await.settings_save_error = error;
+    }
+
+    /// Test knob: what the exclusion scan reports.
+    pub async fn set_exclusion_scan(
+        &self,
+        ranges: Vec<mt_service::TcpPortRange>,
+        error: Option<String>,
+    ) {
+        let mut g = self.inner.lock().await;
+        g.excluded_ports = ranges;
+        g.exclusion_scan_error = error;
     }
 
     /// Push a log line into the ring and the event stream.
@@ -680,6 +714,9 @@ impl MtService for MockService {
             }
         }
         let mut g = self.inner.lock().await;
+        if let Some(error) = &g.settings_save_error {
+            return Err(error.clone());
+        }
         g.settings = settings.clone();
         drop(g);
         self.log(
@@ -690,6 +727,19 @@ impl MtService for MockService {
             ),
         );
         Ok(())
+    }
+
+    async fn excluded_tcp_port_ranges(&self) -> Result<Vec<mt_service::TcpPortRange>, String> {
+        let g = self.inner.lock().await;
+        match &g.exclusion_scan_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(g.excluded_ports.clone()),
+        }
+    }
+
+    async fn listener_port_occupied(&self, port: u16) -> bool {
+        let g = self.inner.lock().await;
+        g.occupied_ports.contains(&port)
     }
 
     async fn adapters(&self) -> Vec<mt_service::AdapterView> {

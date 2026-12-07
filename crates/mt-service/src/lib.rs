@@ -725,6 +725,20 @@ impl AdapterView {
     }
 }
 
+/// One inclusive TCP port range reserved by the operating system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TcpPortRange {
+    pub start: u16,
+    pub end: u16,
+}
+
+impl TcpPortRange {
+    /// Whether `port` falls inside this inclusive range.
+    pub fn contains(self, port: u16) -> bool {
+        (self.start..=self.end).contains(&port)
+    }
+}
+
 /// A routing rule as the GUI sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleView {
@@ -1045,6 +1059,21 @@ pub trait MtService: Send + Sync {
 
     async fn settings(&self) -> SettingsView;
     async fn set_settings(&self, settings: SettingsView) -> Result<(), String>;
+
+    /// Read TCP port ranges excluded by the local OS. Unsupported platforms
+    /// and command failures are reported so the UI can distinguish them from
+    /// a successful scan with no excluded ports. An unrecognized netsh dump
+    /// is an Err too — never silently an empty list.
+    async fn excluded_tcp_port_ranges(&self) -> Result<Vec<TcpPortRange>, String>;
+
+    /// Best-effort answer to "does something already LISTEN on this loopback
+    /// port right now?". A CONNECT probe — it never binds, so it cannot
+    /// disturb an existing listener (MultiTunnel's own included). Inherently
+    /// racy and one-sided: a port that probes free can be bound by another
+    /// process a moment later, and UDP-only or non-loopback occupants are
+    /// invisible — the actual listener bind stays the FINAL authority.
+    /// Never errors; on any probe failure the port simply "looks free".
+    async fn listener_port_occupied(&self, port: u16) -> bool;
 
     /// Enumerate the machine's network adapters with their current
     /// bonding selection (never errors — enumeration fails open to an

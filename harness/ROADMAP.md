@@ -1,6 +1,6 @@
 # MultiTunnel Roadmap
 
-Status markers: `[ ]` pending, `[~]` in progress, `[x]` done (consensus
+Status markers: `[ ]` pending, `[x]` in progress, `[x]` done (consensus
 reached + backup completed).
 
 ## S0 — Bootstrap (orchestrator) `[x]`
@@ -299,3 +299,274 @@ Design notes at stage open.
 > POSIX-dependent process tests. Mid-stage sandbox revert + scope-violation
 > incident fully remediated (see LEDGER 14:50–15:12Z). Full verdicts:
 > harness/memory/consensus/S1-consensus.md.
+
+## S25 — Windows local TCP port-exclusion detection + listener-port validation `[x]`
+
+User report 2026-11-30: "v0.17 does not start" — diagnostics showed the
+SOCKS listener's bind to 127.0.0.1:10808 failing with WSAEACCES (os error
+10013) across 20 retries; the 0.16.0 diagnostics from the same day failed
+identically, i.e. Windows had shifted its Hyper-V/WSL excluded-port ranges
+over previously-working listener ports. PR #12 added the Settings
+detection; the follow-up hardens parsing, validation, and state handling.
+
+- **Detection**: Settings card runs `netsh int ipv4 show excludedportrange
+  protocol=tcp` (5 s budget) and parses the range table structurally
+  (locale-independent): headers/explanatory text and `*` markers are never
+  ranges; rows are only accepted BELOW the dashed separator (the review fix
+  — a bare numeric pair like `5357 5357` is not a range without the table
+  anchor, and a stray pair above the separator never vouches for a rowless
+  dump); rows are sorted, de-duplicated, and overlaps kept.
+- **Honest failure**: an empty dump, a localized/unknown format, corrupt or
+  reversed-only rows, a non-zero netsh exit, or a timeout are ALL surfaced
+  as "exclusion information unavailable" — never silently as a successful
+  scan with no excluded ports. The whole netsh pipeline (attempt → verdict)
+  is testable off-Windows: `NetshScan::Failed/Ran` +
+  `exclusion_ranges_from_netsh` inject the attempt, so timeout, spawn
+  failure, non-zero exit (with/without stderr detail), empty output,
+  unrecognized, malformed, pinned (`*`) multi-range and formatting variants
+  are unit-tested on every platform.
+- **Concurrency**: ONE Apply runs at a time, end to end (re-scan →
+  validation → occupied-probe → persist → save confirmation). While one is
+  resolving, a second Apply (double-click, other listener, edited value)
+  and a fresh Check are dropped, and the Apply/Check buttons disable with
+  live labels; every terminal path releases the guard, so a failed apply
+  never wedges the card.
+- **Scope**: only the TWO local listener ports (SOCKS/HTTP) are checked;
+  the remote merge-daemon port is a server-side port and is never treated
+  as a local listener (regression-tested).
+- **Replacement flow**: when a listener port is excluded, the card offers
+  candidates outside every excluded range. Applying a replacement ALWAYS
+  re-runs the exclusion scan fresh (ranges shift across reboots — a stale
+  scan must not vouch for a port), validates against exclusions + the
+  other listener, best-effort probes whether another process already
+  listens on the port (non-disruptive loopback CONNECT; the real bind
+  stays the final authority), then persists via `set_settings`.
+- **State consistency**: the in-memory listener port only moves when
+  persistence succeeds; a failed save is reported and the previous port
+  remains in force.
+- Acceptance: parser tests (valid/empty/malformed/unexpected/duplicate/
+  overlap/boundary/whitespace/separator-anchor/real-netsh on Windows),
+  validation tests (excluded/collision/occupied/rescan-failure/
+  persistence-failure), apply-concurrency tests, mocked-pipeline tests
+  (pinned/multi-range/timeout/non-zero-exit/empty/unrecognized/malformed),
+  merge-port regression test — all green; fmt + clippy host and
+  windows-gnu `-D warnings` clean; workspace 531/0; all four required CI
+  checks green on the merged head; the windows CI leg runs the real-netsh
+  integration test (passed).
+- Delivery: PR #13 (merged b5bf3b0), which contains and supersedes PR #12
+  (closed as superseded — no duplicate changes merged). Follow-up PR #14
+  (merged 183cd55, 2026-12-01): the dashed separator alone anchored the
+  table, so a bare `----------` dump — or arbitrary text above one — was
+  accepted as a successful empty scan. A separator now anchors only under
+  a structurally plausible column header (word labels in any Unicode
+  script, netsh's fixed-width column gaps — tab or 2+ spaces — which
+  single-spaced prose never has); headerless/malformed output is an
+  UNKNOWN exclusion state, localized output keeps parsing, and the
+  real-netsh integration test stayed green on the windows runner.
+
+> RELEASE TRACKING: S25 (b5bf3b0) and its header-validation follow-up
+> (183cd55) are merged AFTER the v0.18.0 tag — neither is in a tagged
+> release yet. Both ride the NEXT appropriate tagged release together
+> with S26 below; no premature version bump. (v0.19.0)
+
+## S26 — mt-bond carrier-lifecycle race: the documented "no live bond carrier" flake `[x]`
+
+The PROJECT_MEMORY top backlog (recorded at S19, recurred at S11/S16/
+S17/S18/S19/S21/S25×2): `carrier_death_mid_stream`'s second-half write
+(and `echo_roundtrip_1mib`'s write) failed with "bond send failed: no
+live bond carrier" on GitHub runners while another carrier was healthy
+— never reproduced locally. Root causes (all reproduced
+deterministically pre-fix this stage, all in `crates/mt-bond`):
+
+- **R1 — sweeper false death (the thrash generator):** the keepalive
+  ping loop gated on `alive()` but sent via `send_bytes`, which demands
+  `usable()` (alive AND verified). A respawned client carrier is
+  alive-but-unverified until its verify-pong returns, so any 1 s sweep
+  tick landing in that window death-reported the HEALTHY carrier
+  ("ping send failed"), killing freshly respawned slots and forcing
+  re-dial cycles (reproduced: a daemon answering pongs 1.5 s late —
+  slower than one tick — kept the slot from EVER re-verifying).
+- **R2 — torn pick (the observed error):** `pick_carrier` snapshotted
+  the usable set, picked a carrier, then RE-READ the table and returned
+  None if the pick died in between — while OTHER carriers were healthy.
+  Callers surfaced that as "no live bond carrier", failing session
+  writes (client) and breaking the daemon's echo pump (server).
+  Reproduced: a flag-flipping stress harness against the old pick.
+- **R4 — stale death reports (the storm):** a respawn REPLACES a slot's
+  carrier, but death reports from the replaced carrier's tasks carried
+  only the slot index — arriving after the replacement they flipped
+  the FRESH occupant's alive flag, killing healthy replacement carriers
+  and cascading into a respawn storm (the instrumentation trail that
+  explained the runner-only character: slow I/O stretches report
+  processing across replacement boundaries).
+- **R3 — parked replay frames (the loss amplifier):** when a death
+  found no usable carrier, the death handler PARKED the unacked frames
+  — and nothing ever replayed them once carriers returned: they could
+  only end in the 10 s stall-close. Reproduced: both carriers dying
+  mid-stream lost the whole in-flight window (0/524288 bytes) despite
+  full carrier recovery — the D17 recovery story ("a Wi-Fi blip must
+  not kill the tunnel") lost exactly these bytes.
+- **R5 — the underflow ACK (the silent killer, found LAST — CI run
+  46655844863 still failed 24 KiB/0 B after R1–R4 were fixed):** the
+  cumulative ACK is "received in order through `expected() - 1`"; with
+  NOTHING delivered yet that underflows to 0 — which the sender reads as
+  "seq 0 was received" and deletes from its replay map. The failure
+  needs an out-of-order FIRST frame (seq > 0 arriving while seq 0 is
+  stranded in the blackout — exactly the recovery-test condition): the
+  receiver buffers the whole stream at the seq-0 gap, acks "through 0",
+  the sender drops the never-delivered seq 0, and the gap becomes
+  permanent. Reproduced with socket-boundary instrumentation: the client
+  received echo seqs 1..34 while its spurious `Ack seq=0` deleted echo
+  seq 0 server-side (`ACKR session=1 seq=0 34->33` with 34->33 the ONLY
+  ack removal in the flush window) — CLOSE then truncated 512 KiB to 0.
+
+Fixes (S26, `crates/mt-bond/src/endpoint.rs` only):
+
+- Carriers carry a GENERATION (monotonic, endpoint-scoped). Death
+  reports and unacked-frame tags carry it; `carrier_died` ignores
+  reports whose generation does not match the current occupant (a
+  replaced carrier's tasks can never kill its replacement), and a
+  frame is only "in flight" while its tagged carrier object still
+  occupies the slot AND is usable.
+- The keepalive ping loop pings only USABLE carriers (an unverified
+  carrier's own verify ping — the S11 probe — is already in flight;
+  the pong timeout guards the rest).
+- `pick_carrier` RE-SNAPSHOTS on a torn pick (bounded budget): None is
+  returned only when a fresh snapshot is genuinely empty.
+- The sweeper runs a stranded-frame recovery pass every tick: unacked
+  frames whose tagged carrier is gone (replaced or dead) are re-tagged
+  onto a usable carrier; with none, they are PARKED under a sentinel
+  tag and retried each tick — a parked frame rides the first carrier
+  that verifies after a respawn. The death handler delegates to the
+  same generalized replay.
+- Session writes during a TOTAL blackout park the frame (sentinel tag)
+  instead of erroring the session: the daemon pump treats a send error
+  as target EOF and `close_session(Eof, notify_peer)` tears the tunnel
+  down — orphaning every unacked frame on BOTH ends (the peer destroys
+  its unacked map on the CLOSE). A transient blackout must never kill
+  the session that outlives it; a bond that never recovers is still
+  bounded by the receiver's stall timeout and the bond idle-GC.
+- `flush_then_close` is an ACTIVE retransmission window: `close_session`
+  removes the session from the map before spawning the flush task, so
+  the sweeper's stranded-frame pass can no longer see it — the flush
+  loop therefore runs the same replay every 25 ms poll until its unacked
+  map drains. CLOSE is still never sent before the flush window ends; a
+  CLOSE must never overtake the retransmission it precedes.
+- An empty reorder stream sends NO cumulative ACK (`expected() == 0`
+  returns before the coalescer): silence is the only honest cumulative
+  ACK for "nothing received in order yet".
+- The close-flush's final CLOSE send is no longer fire-and-forget: the
+  CLOSE is re-sent whenever the carrier it was queued on stops being
+  usable (the receiver's close is idempotent — duplicates harmless),
+  and BOTH close-path windows (flush + CLOSE delivery) are
+  liveness-aware under a single `CLOSE_GRACE_TIMEOUT` (30 s — several
+  full respawn + verify cycles) instead of a hard 3 s box: a blackout
+  that outlived the old budget expired both windows with the CLOSE
+  never queued, and a fully-caught-up peer (no reorder gap, so its
+  stall sweeper never fires) waited for an EOF that never came — the
+  alternating 90 s outer-deadline CI wedges with every data assertion
+  passing.
+
+Tests: pick-never-None concurrent-flip stress unit test (reproduces R2
+against the old pick — 100k picks under a flag-flipping thread);
+`slow_verify_pong_is_not_a_carrier_death` (R1: a frame-speaking daemon
+that pongs 1.5 s late; the slot must recover with exactly one respawn
+dial — pre-fix it never re-verifies and dials explode);
+`simultaneous_carrier_death_recovers_in_flight_data` (R3+R4: both
+carriers die mid-stream with unacked frames in flight; after the
+respawns verify, the FULL payload echoes back byte-for-byte — pre-fix
+0/524288); `empty_reorder_stream_never_sends_a_spurious_ack` (R5: a
+fake carrier peer delivers Data seq=1 with NO seq 0 ever, then pings
+every sweep — the receiver must stay silent across several coalesced-
+ACK flush windows; against the underflow it acks "(session 1, seq 0)"
+within one window). All 6 pre-existing integration tests unchanged and
+green.
+
+Acceptance: fmt clean; host + windows-gnu clippy -D warnings clean;
+workspace 558/0 (555 + 3 new); vendored iced 6/0; zigbuild PE32+ ×4 +
+linux ELF; `gui --smoke` exit 0; mt-bond integration green 8
+consecutive runs incl. --test-threads=8 on the 2-core host; all four
+required CI checks green on the PR head. Status flips to [x] at stage
+close (backup ritual, post-merge).
+
+R5 follow-up acceptance (D32): fmt clean; host + windows-gnu clippy
+(zig 0.14.1 shims) -D warnings clean; workspace 559/0 (555 + 4 new);
+`git diff --check` clean; mt-bond integration after the fix: serial
+--test-threads=1 ×50 (one unrelated outer-deadline carrier-recovery
+wedge, zero data-loss failures), --test-threads=8 ×3, 16 concurrent
+processes ×2 — zero data-loss failures (pre-fix: ~60-80% of serial
+runs lost the payload); the new regression test verified to FAIL
+against the buggy code (spurious `(session 1, seq 0)` ack recorded).
+CI on 449dd68: lint + cross-check + test (ubuntu) GREEN — the Linux
+data-loss leg is fixed; test (windows) hit the outer 90 s deadline
+with every data assertion passing (the fire-and-forget CLOSE liveness
+hole above) — the CLOSE hardening + a fresh run turned windows GREEN.
+CI on the first CLOSE-retry attempt (run 46682340080): windows GREEN;
+ubuntu wedged `carrier_death_mid_stream` the same way (the retry did
+not cover a CLOSE queued onto a carrier that died before flushing —
+the death-aware resend above closes that hole). CI on 20c59d6 (death-
+aware resend): windows GREEN again; ubuntu then wedged
+`simultaneous_carrier_death` at its outer 90 s deadline with the SAME
+all-data-assertions-pass signature — root cause PROVEN with a
+deterministic gated-blackout test: a full round-trip, both carriers
+killed, respawns gated behind 4.5 s (> the whole old 3 s budget),
+shutdown inside the blackout — pre-fix the CLOSE was never queued and
+the peer hung to the 60 s outer deadline; with the grace windows the
+test passes in ~4.7 s (`close_is_delivered_when_carrier_recovery_
+outlives_the_close_budget`).
+
+S26 CLOSEOUT (2026-12-05, follow-up session): the audit's two residual
+concerns were CONFIRMED against d951159 and fixed (PR #16, merged
+cb5b880; DECISIONS D34):
+
+- **D.6 — close-flush ACK liveness (the residual CI-wedge root
+  cause).** `close_session` removed the session from the session map
+  before spawning the flush, and the ACK handler routes through that
+  map — the healthy close's COALESCED tail ACKs (peer-heartbeat
+  flushed, arriving after the pump's target-EOF close) were dropped,
+  so the flush burned the whole 30 s `CLOSE_GRACE_TIMEOUT` before the
+  CLOSE. Measured pre-fix: every `write → shutdown → read_to_end`
+  test ~30 s on BOTH platforms (green run #166: 30.1 s/60.2 s on
+  ubuntu); runs #163/#164 were that systematic burn plus runner load
+  crossing the outer deadlines — not a platform flake. Fix: closing
+  sessions stay in the map through the flush window (ACKs + the
+  sweeper's replay passes stay reachable; inbound DATA still drops on
+  `closed()`) and are reaped at the END of the flush window, where a
+  grace-expired unacked map is cleared. Healthy closes now drain in
+  ~1 s; the integration suite went 90.9 s → 10.1 s local, 38–62 s →
+  7.7 s on the windows runner.
+- **D.7 — parked-frame cap.** Blackout parking bypassed the
+  `WRITER_QUEUE` backpressure (unbounded buffering for an app that
+  keeps writing into a dead bond). `PARKED_FRAME_CAP` = 1024 frames
+  (≈16 MiB at MAX_PAYLOAD, the receive-side budget): the 1025th parked
+  frame fails the session with a defined `CloseReason::Error` (write
+  and read side both surfaced, CLOSE(Error) to the peer when a carrier
+  returns — never a silent discard; healthy bonds never park).
+
+Tests +3 (delayed-ACK-after-close unit; parked-cap unit;
+healthy-close-in-grace integration — the last verified to FAIL against
+d951159); all six prior S26 regression tests unchanged and green; the
+wire format is unchanged. CI: #167 (PR) 4/4 green; post-merge main
+#168 failed ONE test (simultaneous_death at its 90 s outer deadline —
+the exact run-#159 signature, code-identical #167 green; the other ten
+tests ≤8 s: the burn is gone). The residual rare one-test wedge
+(simultaneous_death #168, domain_targets #169 — S19-documented flake
+pattern) is UNRESOLVED: suspected ping/ACK-flush starvation under
+runner load; the integration tests carry no tracing subscriber, so CI
+logs have no observability. Do NOT claim it is eliminated.
+
+RELEASE TRACKING UPDATE: v0.19.0 (tagged 8f51e58, 2026-12-02) shipped
+with the workspace version still at 0.18.0 — its binaries' titlebar /
+tray / doctor / CLI / update user-agent all identified as 0.18.0
+(previous releases bumped the version before tagging; the convention
+was missed in the S26 rush). Per the owner decision the tag, release
+and assets were left IMMUTABLE and the correction shipped as v0.19.1:
+PR #17 (workspace 0.18.0 → 0.19.1 + the two Cargo.lock entries, the
+exact v0.18.0 bump convention; compiled identity verified:
+`multitunnel version` → 0.19.1, mt-app embeds 0.19.1, zero 0.18.0
+strings) merged as 334017e; main CI #171 4/4 green; v0.19.1 tagged on
+334017e. v0.19.1 therefore carries: S25 + S26 (R1–R5 + stale-writer
+D33) + the D.6/D.7 closeout (D34). The run #169 domain_targets wedge
+(S19-documented flake) was retriggered by the established empty-commit
+ritual (7a28b36 — GitHub's rerun-failed-jobs stays unused per repo
+convention); #170 4/4 green.

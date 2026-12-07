@@ -164,8 +164,20 @@ stream granularity:
   policy (balanced = least RELATIVE load, priority = user adapter
   order, both saturation-aware since v0.8 — see below), reorders per
   session, and replays unacked frames on a carrier that dies — a Wi-Fi
-  drop mid-download costs zero bytes. Cumulative ACKs bound the replay
-  window; TCP-native backpressure provides flow control. The 1 s
+  drop mid-download costs zero bytes, and a simultaneous death of every
+  carrier parks the in-flight frames until a respawn takes them over
+  (every carrier carries a generation: a death report from a replaced
+  carrier can never kill its healthy replacement, and parked frames ride
+  the first carrier that comes back; a session write during a total
+  blackout parks instead of erroring, and the close flush actively
+  retransmits until every frame is acked — the closing side keeps
+  re-sending its CLOSE through carrier blackouts for a 30 s grace, so
+  the peer's EOF survives a blackout longer than a full respawn +
+  verify cycle). Cumulative ACKs bound
+  the replay window — and a receiver that has delivered nothing sends
+  none at all (an empty stream's "expected − 1" would underflow and
+  falsely acknowledge seq 0); TCP-native backpressure provides flow
+  control. The 1 s
   PING/PONG keepalives piggyback each carrier's measured delivery rate
   (v0.8), so both ends share one honest picture of every path's
   capacity; the reorder buffer is capped at 16 MiB per session with a
@@ -305,6 +317,40 @@ To use **every adapter for a single connection at the same time**, set
 bonding mode to `stream` (Advanced): the bytes of every connection are
 split across all ticked adapters and re-merged by `mt-merge-server` on
 the tunnel server — see "Stream bonding (v0.5)" above.
+
+## Windows TCP port exclusions — when the proxy port cannot bind
+
+Windows reserves ("excludes") TCP port ranges for Hyper-V, WSL and other
+NAT machinery — and those ranges SHIFT across reboots. A listener port that
+worked yesterday can start failing today with error 10013 (WSAEACCES,
+"access forbidden"), which looks exactly like "MultiTunnel does not start":
+the tunnel itself is fine, the local proxy listener simply cannot bind.
+
+MultiTunnel checks its **two local listener ports only** — SOCKS and HTTP
+(Settings → Advanced) — against the machine's actual exclusion table
+(`netsh int ipv4 show excludedportrange protocol=tcp`). The remote
+merge-daemon port lives on the tunnel SERVER, where Windows exclusions do
+not apply, and is never part of this check.
+
+- **Scan failed** (timeout, non-zero netsh exit, unrecognized output): the
+  Settings card says exclusion information is UNAVAILABLE. It never
+  reports "no exclusions" without a successful parse.
+- **Blocked port**: pick a replacement from the suggested candidates (or
+  type one). Applying re-checks the exclusion table fresh, verifies the
+  other listener does not use the port, probes whether something already
+  listens on it, then saves. If any step fails — including the save — the
+  old port stays in force and the card says why.
+- **Resolution outside MultiTunnel**: a reboot usually reshuffles the
+  excluded ranges; `netsh int ipv4 show excludedportrange protocol=tcp`
+  shows them; admins can pin a permanent exclusion for a chosen port with
+  `netsh int ipv4 add excludedportrange protocol=tcp startport=N
+  numberofports=1` (run once AFTER a boot where the range is free).
+- A "free" verdict is a moment-in-time probe: whichever process binds the
+  port first wins, and MultiTunnel's real listener bind remains the final
+  authority.
+
+This is Windows-specific: on other platforms the Settings card simply
+reports that exclusion checks are unavailable there.
 
 ## App identity & tray (v0.9–v0.12) — logo, blended title bar, close-to-tray
 

@@ -75,9 +75,16 @@ pub const MAX_SESSIONS_PER_BOND: usize = 4096;
 /// Server: a session whose OPEN never completes in order within this long
 /// is a zombie (e.g. late DATA for an already-closed id) — closed.
 pub const PENDING_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a closing side waits for its unacked frames to be acked
-/// before sending CLOSE anyway (overtaking protection, D17 §3).
-pub const CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
+/// S26: total grace the close path (the flush window AND the CLOSE
+/// delivery window) may spend waiting through a carrier blackout. Sized
+/// to cover several full respawn + verify cycles (dial budget +
+/// `VERIFY_PONG_TIMEOUT` + the sweep): both windows used to be hard-
+/// boxed at 3 s (`CLOSE_FLUSH_TIMEOUT`, retired by this constant), and a
+/// blackout that outlived them —
+/// exactly what a slow runner's respawn costs — left the CLOSE unqueued
+/// while a fully-caught-up peer (no reorder gap, so its stall sweeper
+/// never fires) waited for an EOF that never came.
+pub const CLOSE_GRACE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Client: carrier respawn attempts after a carrier dies.
 pub const CARRIER_RESPAWN_ATTEMPTS: u32 = 3;
 /// Client: backoff between respawn attempts.
@@ -96,6 +103,43 @@ pub const ACK_COALESCE_FRAMES: usize = 8;
 pub const ACK_COALESCE_WINDOW: Duration = Duration::from_millis(20);
 /// S21 P1: max frames the carrier writer batches into ONE vectored write.
 pub const WRITE_BATCH_MAX: usize = 16;
+/// S26: how many times [`Endpoint::pick_carrier`] re-snapshots when the
+/// carrier it picked dies between the usable-set snapshot and the
+/// handoff (a torn pick). After the budget, `None` is returned — a
+/// death storm that beats the budget is indistinguishable from
+/// "all carriers dead" and the callers' own retry loops + the
+/// stranded-frame replay (sweeper step 0) resolve it.
+const PICK_REPICK_BUDGET: usize = 4;
+/// S26: `unacked` tag of a PARKED frame — one whose carrier died before
+/// a live carrier could take it over. Never a real carrier table index,
+/// so every sweep reads it as stranded and replays it onto the first
+/// usable carrier (see [`Endpoint::replay_stranded`]).
+const PARKED_CARRIER: usize = usize::MAX;
+/// S26: generation paired with [`PARKED_CARRIER`] (never matches a live
+/// carrier's generation).
+const PARKED_GENERATION: u64 = u64::MAX;
+/// S26 follow-up (D.7): per-session cap on PARKED frames — frames parked
+/// in a total blackout bypass the bounded writer-channel backpressure
+/// (`WRITER_QUEUE` only throttles frames actually queued onto a carrier),
+/// so an app that keeps writing into a dead bond parked without bound.
+/// A healthy bond NEVER parks (a park needs `pick_carrier() == None`,
+/// i.e. no usable carrier at that instant), so this cap cannot trip on a
+/// legitimate large transfer. At [`frame::MAX_PAYLOAD`] per frame the cap
+/// bounds the parked backlog at ≈ 16 MiB per session — the same budget as
+/// [`REORDER_CAP`] and [`APP_BACKLOG_CAP`] on the receiving side. When the
+/// cap trips the session is FAILED with `CloseReason::Error` and the
+/// write surfaces an error to the app — a clearly defined failure, never
+/// a silent discard (the parked frames that made it in are still flushed
+/// when a carrier returns).
+const PARKED_FRAME_CAP: usize = 1024;
+
+/// S26: a carrier-death report — the dying carrier's slot index plus
+/// GENERATION (a respawn REPLACES the slot, so the index alone cannot say
+/// which carrier died) and the reason.
+type DeathReport = (usize, u64, &'static str);
+/// S26: one unacked frame — the carrying carrier's slot index plus
+/// GENERATION, and the encoded bytes (see [`Session::unacked`]).
+type UnackedFrame = (usize, u64, Vec<u8>);
 
 /// Inbound message delivered to a session consumer (app side or daemon pump).
 #[derive(Debug)]
@@ -141,6 +185,14 @@ fn now_millis() -> u64 {
 /// Shared stats + writer handle of one carrier connection.
 struct Carrier {
     idx: usize,
+    /// S26: identity of THIS carrier object within its slot. Death
+    /// reports and unacked-frame tags carry it: a respawn REPLACES the
+    /// slot's carrier, and without an identity check a stale report from
+    /// the replaced carrier's tasks (or a frame still tagged to it)
+    /// would act on the fresh occupant — killing healthy replacements
+    /// (the respawn storm behind the documented runner flake) or hiding
+    /// stranded frames as in-flight.
+    generation: u64,
     name: String,
     tx: mpsc::Sender<Vec<u8>>,
     alive: AtomicBool,
@@ -173,9 +225,10 @@ struct Carrier {
 }
 
 impl Carrier {
-    fn new(idx: usize, name: String, tx: mpsc::Sender<Vec<u8>>) -> Arc<Self> {
+    fn new(generation: u64, idx: usize, name: String, tx: mpsc::Sender<Vec<u8>>) -> Arc<Self> {
         Arc::new(Self {
             idx,
+            generation,
             name,
             tx,
             alive: AtomicBool::new(true),
@@ -422,8 +475,13 @@ pub(crate) struct Session {
     pub id: u32,
     /// Outbound direction (my DATA): next seq to assign.
     next_seq: AtomicU64,
-    /// Sent-but-unacked frames: seq → (carrier idx, encoded bytes).
-    unacked: Mutex<BTreeMap<u64, (usize, Vec<u8>)>>,
+    /// Sent-but-unacked frames: seq → (carrier idx, carrier generation,
+    /// encoded bytes). The generation identifies WHICH carrier object
+    /// the frame was queued into (S26): a slot's carrier is REPLACED on
+    /// respawn, so the slot index alone cannot tell an in-flight frame
+    /// (its carrier still occupies the slot) from a stranded one (its
+    /// carrier is gone — replaced or dead).
+    unacked: Mutex<BTreeMap<u64, UnackedFrame>>,
     /// Inbound direction (their DATA): reorder + delivery.
     reorder: Mutex<ReorderBuffer>,
     /// Last in-order delivery (stall detection).
@@ -579,13 +637,19 @@ pub(crate) struct Endpoint {
     shutdown: watch::Sender<bool>,
     /// Carrier-death reports (writer/reader tasks never await
     /// `carrier_died` directly — that would be an opaque-type cycle;
-    /// the sweeper consumes these).
-    death_tx: mpsc::UnboundedSender<(usize, &'static str)>,
-    death_rx: Mutex<Option<mpsc::UnboundedReceiver<(usize, &'static str)>>>,
+    /// the sweeper consumes these). Each report carries the GENERATION
+    /// of the carrier whose task failed (S26): a respawn replaces the
+    /// slot, and a stale report must not act on the fresh occupant.
+    death_tx: mpsc::UnboundedSender<DeathReport>,
+    death_rx: Mutex<Option<mpsc::UnboundedReceiver<DeathReport>>>,
     /// Client only: links carriers are dialed through + merge target.
     links: Vec<Arc<dyn Outbound>>,
     merge_target: Option<mt_net::TargetAddr>,
     next_ping_seq: AtomicU64,
+    /// S26: monotonic carrier identity — every attached carrier (and
+    /// every death report / unacked-frame tag) carries the generation of
+    /// the carrier object it refers to (see [`Carrier::generation`]).
+    next_generation: AtomicU64,
     /// Verify pings in flight: ping seq → carrier idx (S11). A pong
     /// carrying that seq proves THAT carrier's tunnel is bidirectional.
     pending_verify: Mutex<HashMap<u64, usize>>,
@@ -620,6 +684,7 @@ impl Endpoint {
             links,
             merge_target: Some(merge_target),
             next_ping_seq: AtomicU64::new(0),
+            next_generation: AtomicU64::new(1),
             pending_verify: Mutex::new(HashMap::new()),
         })
     }
@@ -650,6 +715,7 @@ impl Endpoint {
             links: Vec::new(),
             merge_target: None,
             next_ping_seq: AtomicU64::new(0),
+            next_generation: AtomicU64::new(1),
             pending_verify: Mutex::new(HashMap::new()),
         })
     }
@@ -678,6 +744,9 @@ impl Endpoint {
         replace_idx: Option<usize>,
     ) -> anyhow::Result<usize> {
         let (tx, rx) = mpsc::channel::<Vec<u8>>(WRITER_QUEUE);
+        // S26: fresh identity for the attached carrier (death reports and
+        // unacked-frame tags refer to it by generation).
+        let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let carrier;
         let idx;
         {
@@ -688,12 +757,12 @@ impl Endpoint {
                         anyhow::bail!("carrier replace index {i} out of range (len {})", cs.len());
                     }
                     idx = i;
-                    carrier = Carrier::new(i, name, tx);
+                    carrier = Carrier::new(generation, i, name, tx);
                     cs[i] = carrier.clone();
                 }
                 None => {
                     idx = cs.len();
-                    carrier = Carrier::new(idx, name, tx);
+                    carrier = Carrier::new(generation, idx, name, tx);
                     cs.push(carrier.clone());
                 }
             }
@@ -708,18 +777,20 @@ impl Endpoint {
         .encode_to_vec();
         let (rh, wh) = tokio::io::split(stream);
         let this = Arc::clone(self);
+        let writer_carrier = Arc::clone(&carrier);
         tokio::spawn(async move {
             // HELLO must precede everything else on this carrier.
             let mut wh = wh;
             if let Err(e) = wh.write_all(&hello).await {
                 tracing::debug!(carrier = idx, error = %e, "bond carrier hello failed");
-                let _ = this.death_tx.send((idx, "hello write failed"));
+                let _ = this.death_tx.send((idx, generation, "hello write failed"));
                 return;
             }
-            this.writer_task(idx, wh, rx).await;
+            this.writer_task(idx, generation, writer_carrier, wh, rx)
+                .await;
         });
         let this = Arc::clone(self);
-        tokio::spawn(async move { this.reader_task(idx, rh).await });
+        tokio::spawn(async move { this.reader_task(idx, generation, rh).await });
         if self.is_server {
             // The server has no dial-phantom problem: freedom handed it the
             // stream, so the tunnel demonstrably exists. Verified at attach.
@@ -741,7 +812,7 @@ impl Endpoint {
             )
             .encode_to_vec();
             if carrier.tx.send(ping).await.is_err() {
-                let _ = self.death_tx.send((idx, "verify ping failed"));
+                let _ = self.death_tx.send((idx, generation, "verify ping failed"));
             }
         }
         Ok(idx)
@@ -762,7 +833,7 @@ impl Endpoint {
                 let i = cs.len();
                 let (tx, rx) = mpsc::channel::<Vec<u8>>(1);
                 drop(rx); // dead channel: sends fail
-                let placeholder = Carrier::new(i, format!("slot-{i}"), tx);
+                let placeholder = Carrier::new(0, i, format!("slot-{i}"), tx);
                 placeholder.alive.store(false, Ordering::Relaxed);
                 cs.push(placeholder);
             }
@@ -815,6 +886,8 @@ impl Endpoint {
     async fn writer_task(
         self: Arc<Self>,
         idx: usize,
+        generation: u64,
+        carrier: Arc<Carrier>,
         mut w: tokio::io::WriteHalf<ProxyStream>,
         mut rx: mpsc::Receiver<Vec<u8>>,
     ) {
@@ -844,16 +917,22 @@ impl Endpoint {
             let flushed = write_all_vectored(&mut w, batch).await;
             // S11: the bytes left the writer queue either way (a failed
             // write kills the carrier — a fresh Carrier with a zeroed
-            // counter replaces it on respawn).
-            if let Some(c) = self.carrier_of(idx) {
-                c.queued.fetch_sub(total as u64, Ordering::Relaxed);
-                if flushed.is_ok() {
-                    c.bytes_up.fetch_add(total as u64, Ordering::Relaxed);
-                }
+            // counter replaces it on respawn). S26: account on the EXACT
+            // carrier object whose writer owns this queue — by the time
+            // this batch completes, `carrier_of(idx)` can already be the
+            // slot's REPLACEMENT (death → respawn → attach all fit inside
+            // one slow socket write), and a fetch_sub against the fresh
+            // occupant's zeroed counter underflows it while a successful
+            // write credits the old bytes to the new carrier — both
+            // corrupting the scheduler's backlog scoring exactly when a
+            // bond recovers.
+            carrier.queued.fetch_sub(total as u64, Ordering::Relaxed);
+            if flushed.is_ok() {
+                carrier.bytes_up.fetch_add(total as u64, Ordering::Relaxed);
             }
             if let Err(e) = flushed {
                 tracing::debug!(carrier = idx, error = %e, "bond carrier write failed");
-                let _ = self.death_tx.send((idx, "write failed"));
+                let _ = self.death_tx.send((idx, generation, "write failed"));
                 break;
             }
         }
@@ -861,7 +940,12 @@ impl Endpoint {
     }
 
     /// Carrier reader: decodes frames and routes them.
-    async fn reader_task(self: Arc<Self>, idx: usize, mut r: tokio::io::ReadHalf<ProxyStream>) {
+    async fn reader_task(
+        self: Arc<Self>,
+        idx: usize,
+        generation: u64,
+        mut r: tokio::io::ReadHalf<ProxyStream>,
+    ) {
         let mut shutdown = self.shutdown.subscribe();
         loop {
             let frame = tokio::select! {
@@ -879,7 +963,7 @@ impl Endpoint {
                         // means the peer (or the tunnel under us) closed our
                         // write direction — never swallow it silently.
                         tracing::debug!(carrier = idx, error = %e, "bond carrier read ended");
-                        let _ = self.death_tx.send((idx, "read failed"));
+                        let _ = self.death_tx.send((idx, generation, "read failed"));
                         break;
                     }
                 },
@@ -1080,7 +1164,23 @@ impl Endpoint {
         // and close path never stall on a coalesced ACK). The lock guard
         // is scoped BEFORE the await (Send rule: std guards never span
         // suspension points).
-        let ack_seq = lock(&session.reorder).expected().saturating_sub(1);
+        //
+        // S26: with NOTHING received in order yet (`expected() == 0`) the
+        // `expected() - 1` underflows to 0 — a cumulative ACK that LIES
+        // ("received through seq 0"). The sender's ACK handler deletes seq
+        // 0 from its replay map although this end never saw it: the frame
+        // is stranded in a carrier blackout (exactly when replays matter)
+        // and its deletion makes the receiver's reorder gap PERMANENT —
+        // every later frame buffers behind it and the session ends by
+        // truncation (the `simultaneous_carrier_death_recovers_in_flight_data`
+        // 0-byte / truncated-echo signature: the receiver held the WHOLE
+        // stream at the seq-0 gap while the sender believed it acked).
+        // Silence is the only honest cumulative ACK for an empty stream.
+        let expected = lock(&session.reorder).expected();
+        if expected == 0 {
+            return Ok(());
+        }
+        let ack_seq = expected - 1;
         let flush_now = {
             let mut ac = lock(&session.ack_coalesce);
             let first_pending = ac.pending.is_none();
@@ -1193,9 +1293,30 @@ impl Endpoint {
     /// RETRY: a carrier can die between the pick and the queue (the death
     /// raced our snapshot of the alive set); re-pick and re-tag instead of
     /// erroring the session (the receiver drops duplicates).
+    ///
+    /// S26: when NO carrier is usable (total blackout) — or every retry
+    /// lost its pick to a death storm — the frame is PARKED under the
+    /// [`PARKED_CARRIER`] tag and `Ok` is returned: the frame stays owned
+    /// by the replay map and the sweeper's stranded-frame pass sends it
+    /// the moment a carrier verifies again. Erroring here used to kill
+    /// the SESSION instead: the daemon pump treats a send error as target
+    /// EOF and `close_session(Eof, notify_peer)` tears the tunnel down —
+    /// orphaning every unacked frame on both ends (the peer destroys its
+    /// unacked map on the CLOSE) — which is exactly the silent data loss
+    /// `simultaneous_carrier_death_recovers_in_flight_data` caught: the
+    /// blackout is TRANSIENT (carriers respawn), the session must outlive
+    /// it. A bond that never recovers is still bounded by the receiver's
+    /// stall timeout and the bond idle-GC.
+    ///
+    /// S26 follow-up (D.7): the one exception is the parked backlog cap
+    /// (see [`PARKED_FRAME_CAP`]) — a write that would park the session's
+    /// [`PARKED_FRAME_CAP`]+1st frame fails the session instead of
+    /// buffering it without bound (an unbounded park silently bypasses
+    /// the writer-channel backpressure); that is a defined failure, not
+    /// a silent discard.
     pub(crate) async fn send_tracked(
-        &self,
-        session: &Session,
+        self: &Arc<Self>,
+        session: &Arc<Session>,
         kind: Kind,
         seq: u64,
         payload: Vec<u8>,
@@ -1209,35 +1330,76 @@ impl Endpoint {
     /// bytes are cloned once for the replay map (`unacked` needs its own
     /// copy for carrier-death replay; the queue consumes the original).
     pub(crate) async fn send_tracked_slice(
-        &self,
-        session: &Session,
+        self: &Arc<Self>,
+        session: &Arc<Session>,
         kind: Kind,
         seq: u64,
         payload: &[u8],
     ) -> anyhow::Result<()> {
         let bytes = Frame::encode_session_borrowed(kind, self.bond_id, session.id, seq, payload);
-        let mut last_err = None;
         for _ in 0..4 {
-            let Some((idx, _c)) = self.pick_carrier() else {
+            let Some((idx, c)) = self.pick_carrier() else {
                 break;
             };
-            lock(&session.unacked).insert(seq, (idx, bytes.clone()));
+            lock(&session.unacked).insert(seq, (idx, c.generation, bytes.clone()));
             match self.send_bytes(idx, bytes.clone()).await {
-                Ok(()) => return Ok(()),
-                Err(e) => {
+                Ok(sent_generation) => {
+                    // In the (rare) replacement race the bytes were queued
+                    // into the CURRENT occupant — tag the frame with the
+                    // carrier that actually owns it (S26).
+                    if sent_generation != c.generation {
+                        lock(&session.unacked).insert(seq, (idx, sent_generation, bytes));
+                    }
+                    return Ok(());
+                }
+                Err(_) => {
                     // The pick went stale — the entry stays in `unacked`
-                    // (the death handler replays it onto a live carrier).
-                    last_err = Some(e);
+                    // tagged to the dying carrier; the stranded-frame
+                    // replay (sweeper step 0) replays it onto a live one.
                 }
             }
         }
-        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no live bond carrier")))
+        // No usable carrier (or every pick went stale): PARK the frame —
+        // still owned by the replay map, replayed by the sweeper's next
+        // pass once any carrier verifies. Report failure only when the
+        // parked cap below trips: otherwise the session must outlive the
+        // blackout (see the doc comment).
+        //
+        // D.7: a blackout must not turn into unbounded parking — the
+        // writer-channel backpressure is bypassed here, so an app that
+        // keeps writing into a dead bond would buffer without bound.
+        // Cap the parked backlog per session (PARKED frames only —
+        // in-flight frames are already bounded by the writer queues):
+        // the LAST frame over the cap fails the session with a defined
+        // Error (surfaced to the app's write AND read side, and to the
+        // peer when a carrier returns) instead of growing `unacked`
+        // forever. The check lives in the park path only — a healthy
+        // bond never parks, so a legitimate large transfer cannot trip
+        // it, and frames already parked below the cap keep their
+        // recover-on-respawn semantics.
+        {
+            let over_cap = {
+                let un = lock(&session.unacked);
+                un.values().filter(|(c, _, _)| *c == PARKED_CARRIER).count() >= PARKED_FRAME_CAP
+            };
+            if over_cap {
+                self.close_session(session, CloseReason::Error, true).await;
+                return Err(anyhow::anyhow!(
+                    "bond parked-frame cap exceeded ({} frames ≈ {} MiB) — \
+                     no usable carrier for the whole write window",
+                    PARKED_FRAME_CAP,
+                    PARKED_FRAME_CAP * frame::MAX_PAYLOAD / (1024 * 1024)
+                ));
+            }
+        }
+        lock(&session.unacked).insert(seq, (PARKED_CARRIER, PARKED_GENERATION, bytes));
+        Ok(())
     }
 
     /// Client session open: OPEN is seq 0 of the client→server direction.
     pub(crate) async fn open_remote(
-        &self,
-        session: &Session,
+        self: &Arc<Self>,
+        session: &Arc<Session>,
         target: &mt_net::TargetAddr,
     ) -> anyhow::Result<()> {
         let seq = session.next_seq.fetch_add(1, Ordering::Relaxed);
@@ -1247,7 +1409,11 @@ impl Endpoint {
     }
 
     /// Split `bytes` into ≤MAX_PAYLOAD DATA frames and send them.
-    pub(crate) async fn send_data(&self, session: &Session, bytes: &[u8]) -> anyhow::Result<()> {
+    pub(crate) async fn send_data(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        bytes: &[u8],
+    ) -> anyhow::Result<()> {
         if bytes.is_empty() || session.closed() {
             return Ok(());
         }
@@ -1264,11 +1430,27 @@ impl Endpoint {
         Ok(())
     }
 
-    /// Close a session: idempotent; removes it, delivers EOF locally, and
-    /// (when `notify_peer`) sends CLOSE AFTER flushing unacked frames — a
-    /// CLOSE must never overtake in-flight DATA on another carrier, so we
-    /// wait for the cumulative ACKs of everything we sent (bounded by
-    /// [`CLOSE_FLUSH_TIMEOUT`]).
+    /// Close a session: idempotent; delivers EOF locally, and (when
+    /// `notify_peer`) sends CLOSE AFTER flushing unacked frames — a CLOSE
+    /// must never overtake in-flight DATA on another carrier, so we wait
+    /// for the cumulative ACKs of everything we sent (liveness-aware
+    /// through carrier blackouts, hard-bounded by
+    /// [`CLOSE_GRACE_TIMEOUT`]).
+    ///
+    /// S26 follow-up (D.6): the session stays IN the session map while the
+    /// flush runs and is reaped by [`Endpoint::flush_then_close`] at the
+    /// end of its flush window. The old code removed it HERE — and the ACK
+    /// handler looks sessions up through that map, so the tail ACKs of a
+    /// healthy close arrived AFTER the removal and were dropped: the
+    /// flush then waited on an impossible drain and burned the WHOLE
+    /// 30 s grace on every small-tail close (measured: every
+    /// `write → shutdown → read_to_end` integration test took ~30 s on
+    /// BOTH platforms — the residual 60 s/90 s outer-deadline CI failures
+    /// were this burn plus runner load, not a platform flake). A closing
+    /// session is still `closed()` — inbound DATA is dropped for it and
+    /// the sweeper's stall/backlog passes no-op on the swap guard — only
+    /// ACK processing (and the stranded-frame replay, which the flush
+    /// loop also runs itself) stays reachable.
     pub(crate) async fn close_session(
         self: &Arc<Self>,
         session: &Arc<Session>,
@@ -1278,24 +1460,37 @@ impl Endpoint {
         if session.closed.swap(true, Ordering::Relaxed) {
             return;
         }
-        lock(&self.sessions).remove(&session.id);
         let _ = session.inbound_tx.send(Inbound::Eof(reason));
         if notify_peer {
             let session = Arc::clone(session);
             let this = Arc::clone(self);
-            // Detached: the flush may legitimately take a moment.
+            // Detached: the flush may legitimately take a moment. The
+            // session is reaped at the END of the flush window (see the
+            // D.6 note above); the half-close variant never reaps (the
+            // session keeps reading).
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
-                    this.flush_then_close(session, reason).await;
+                    this.flush_then_close(session, reason, true).await;
                 });
+            } else {
+                // No runtime to run the flush in: nothing will reap it —
+                // degrade to the old immediate removal.
+                lock(&self.sessions).remove(&session.id);
             }
+        } else {
+            // No flush toward the peer (peer-initiated close / pre-dial
+            // failures): nobody else will remove it.
+            lock(&self.sessions).remove(&session.id);
         }
     }
 
     /// Client write-close: no more DATA will be sent on this session, but
     /// the read side keeps flowing until the daemon's final CLOSE. The
     /// CLOSE frame is sent only after our forward data is fully acked
-    /// (overtaking protection — CLOSE is not sequenced).
+    /// (overtaking protection — CLOSE is not sequenced). The session
+    /// STAYS in the session map (it is still reading; the daemon's final
+    /// CLOSE reaps it), so ACKs for its forward tail remain processed —
+    /// the flush drains on the peer's next heartbeat ACK.
     pub(crate) fn half_close_session(self: &Arc<Self>, session: &Arc<Session>) {
         if session.closed.load(Ordering::Relaxed)
             || session.write_closed.swap(true, Ordering::Relaxed)
@@ -1306,24 +1501,115 @@ impl Endpoint {
         let this = Arc::clone(self);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
-                this.flush_then_close(session, CloseReason::Eof).await;
+                this.flush_then_close(session, CloseReason::Eof, false)
+                    .await;
             });
         }
     }
 
     /// Wait until `session`'s unacked frames are acked (bounded), then send
     /// the CLOSE frame.
-    async fn flush_then_close(&self, session: Arc<Session>, reason: CloseReason) {
-        let deadline = Instant::now() + CLOSE_FLUSH_TIMEOUT;
+    ///
+    /// S26 follow-up (D.6): `reap` moves the session's removal out of
+    /// `close_session` to the END of the flush window. The old code removed
+    /// the session before spawning the flush, which made the tail ACKs of a
+    /// HEALTHY close unreachable (the ACK handler routes through the
+    /// session map) — the flush then drained nothing and burned the whole
+    /// 30 s grace on every small-tail close. With `reap`, the session stays
+    /// ACK-reachable through the flush (a healthy close drains on the
+    /// peer's next heartbeat ACK, ~1 s) and is removed the moment the
+    /// window ends. The half-close variant passes `reap = false`: its
+    /// session is still reading — the daemon's final CLOSE reaps it.
+    async fn flush_then_close(
+        self: &Arc<Self>,
+        session: Arc<Session>,
+        reason: CloseReason,
+        reap: bool,
+    ) {
+        // The flush window is liveness-aware, not hard-boxed: while unacked
+        // frames remain AND every carrier is blacked out, CLOSE must not
+        // fire (it would overtake recoverable data — silent truncation).
+        // [`CLOSE_GRACE_TIMEOUT`] bounds the wait through several full
+        // respawn + verify cycles; a healthy close drains on the first
+        // pass and proceeds immediately.
+        let deadline = Instant::now() + CLOSE_GRACE_TIMEOUT;
         while Instant::now() < deadline {
+            if self.is_shutting_down() {
+                return;
+            }
+            // S26: the flush window is an ACTIVE retransmission window —
+            // the loop replays stranded frames every 25 ms poll itself (a
+            // parked frame retransmits onto the first carrier that
+            // verifies after a respawn), so the unacked map actually drains
+            // instead of waiting on frames nobody will retransmit. Since
+            // the D.6 fix the sweeper's and `carrier_died`'s replay passes
+            // can ALSO see a closing session (it stays in the session map
+            // through this window) — a concurrent replay is harmless: the
+            // receiver drops duplicates by design (D17). `replay_stranded`
+            // drains everything on one pass when a carrier is usable and
+            // parks (then returns) when none is, so polling it costs
+            // nothing once the map is clean.
+            self.replay_stranded(&session).await;
             if lock(&session.unacked).is_empty() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+        if reap {
+            // End of the flush window — drained, or the grace expired
+            // (nothing more will be retransmitted for this session:
+            // free the replay bytes, then take the session out of the
+            // map so nothing can look it up anymore). Late ACKs from
+            // here on are moot: the unacked map is empty or abandoned.
+            if !lock(&session.unacked).is_empty() {
+                lock(&session.unacked).clear();
+            }
+            lock(&self.sessions).remove(&session.id);
+        }
         let close = Frame::session(Kind::Close, self.bond_id, session.id, 0, vec![reason as u8])
             .encode_to_vec();
-        let _ = self.schedule_bytes(close).await;
+        // S26: the CLOSE is the peer's ONLY EOF signal on this session,
+        // and the flush task is its ONLY sender — the sweeper's replay and
+        // `carrier_died`'s passes only retransmit DATA, never this CLOSE. A
+        // CLOSE that was never queued (no usable carrier at this instant)
+        // or was queued onto a carrier that died BEFORE its writer flushed
+        // used to hang a fully-caught-up peer FOREVER: its reorder has no
+        // gap, so the stall sweeper never fires and its read waits for an
+        // EOF that never comes (the 90 s outer-deadline wedges the CI
+        // runners hit). The in-flight rule applies: the CLOSE is delivered
+        // when it sits on a carrier that still occupies its slot usable;
+        // the moment that stops being true it is re-sent (the receiver's
+        // close is idempotent — duplicates are harmless). The delivery
+        // window spans [`CLOSE_GRACE_TIMEOUT`] — long enough to outwait
+        // full respawn + verify cycles on a slow runner; a truly dead
+        // bond still ends by the peer's stall timeout (gapped streams)
+        // or its application giving up.
+        let deadline = Instant::now() + CLOSE_GRACE_TIMEOUT;
+        let mut in_flight: Option<(usize, u64)> = None;
+        while Instant::now() < deadline {
+            if self.is_shutting_down() {
+                return;
+            }
+            let delivered = in_flight.is_some_and(|(idx, gen)| {
+                self.carrier_of(idx)
+                    .is_some_and(|c| c.generation == gen && c.usable())
+            });
+            if delivered {
+                // The CLOSE sits on a carrier that stayed usable across
+                // the grace beat — the writer flushed it.
+                return;
+            }
+            match self.pick_carrier() {
+                Some((idx, c)) => {
+                    in_flight = Some((idx, c.generation));
+                    // A failed send (stale pick) keeps the tag: the next
+                    // pass re-sends onto a live carrier.
+                    let _ = self.send_bytes(idx, close.clone()).await;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                None => tokio::time::sleep(Duration::from_millis(250)).await,
+            }
+        }
     }
 
     /// Pick a live VERIFIED carrier under the endpoint's scheduling
@@ -1331,47 +1617,60 @@ impl Endpoint {
     /// capacity-aware in S14 — see [`pick_carrier_index`]). Unverified
     /// (phantom-live) carriers are never schedulable: bytes queued into
     /// them are lost when the tunnel never actually came up.
+    ///
+    /// S26: a carrier death may land BETWEEN the usable-set snapshot and
+    /// the handoff below. The old code returned `None` for that torn
+    /// pick — surfacing "no live bond carrier" to a session write while
+    /// OTHER carriers were healthy (the runner flake documented since
+    /// S11; `carrier_death_mid_stream`'s second-half write failing with
+    /// the healthy carrier never picked). The pick now RE-SNAPSHOTS: a
+    /// dead pick re-enters with a fresh usable set, and `None` is
+    /// returned only when a fresh snapshot is genuinely empty.
     fn pick_carrier(&self) -> Option<(usize, Arc<Carrier>)> {
-        let cs = self.carriers.read().expect("carrier lock");
-        let assign: Vec<f64> = {
-            // Snapshot the assignment EWMA under the (short-held) stats
-            // lock; a missing entry (fresh carrier) reads as 0.
-            let rates = lock(&self.rates);
-            cs.iter()
-                .map(|c| rates.assign_ewma.get(c.idx).copied().unwrap_or(0.0))
-                .collect()
-        };
-        let slots: Vec<CarrierSlot> = cs
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.usable())
-            .map(|(i, c)| CarrierSlot {
-                idx: c.idx,
-                queued: c.queued.load(Ordering::Relaxed),
-                rtt_ms: c.rtt_ms.load(Ordering::Relaxed),
-                assign_bps: assign[i],
-                deliver_bps: c.deliver_bps.load(Ordering::Relaxed) as f64,
-            })
-            .collect();
-        drop(cs);
-        // Best-effort fairness cursor: concurrent senders may lose a
-        // tie-rotation increment (both pick the same carrier — harmless,
-        // one extra frame there); correctness never depends on it.
-        let mut cursor = self.rr.load(Ordering::Relaxed);
-        let idx = pick_carrier_index(self.carrier_policy, &slots, &mut cursor)?;
-        self.rr.store(cursor, Ordering::Relaxed);
-        let carrier = self
-            .carriers
-            .read()
-            .expect("carrier lock")
-            .get(idx)
-            .cloned()
-            .filter(|c| c.usable())?;
-        Some((idx, carrier))
+        for _ in 0..PICK_REPICK_BUDGET {
+            let cs = self.carriers.read().expect("carrier lock");
+            // Best-effort fairness cursor: concurrent senders may lose a
+            // tie-rotation increment (both pick the same carrier —
+            // harmless, one extra frame there); correctness never
+            // depends on it.
+            let slots: Vec<CarrierSlot> = {
+                // Snapshot the assignment EWMA under the (short-held)
+                // stats lock; a missing entry (fresh carrier) reads as 0.
+                let rates = lock(&self.rates);
+                cs.iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.usable())
+                    .map(|(_, c)| CarrierSlot {
+                        idx: c.idx,
+                        queued: c.queued.load(Ordering::Relaxed),
+                        rtt_ms: c.rtt_ms.load(Ordering::Relaxed),
+                        assign_bps: rates.assign_ewma.get(c.idx).copied().unwrap_or(0.0),
+                        deliver_bps: c.deliver_bps.load(Ordering::Relaxed) as f64,
+                    })
+                    .collect()
+            };
+            if slots.is_empty() {
+                return None; // genuinely no usable carrier right now
+            }
+            let mut cursor = self.rr.load(Ordering::Relaxed);
+            let idx = pick_carrier_index(self.carrier_policy, &slots, &mut cursor)?;
+            self.rr.store(cursor, Ordering::Relaxed);
+            // Handoff under the SAME guard that produced the snapshot: a
+            // usable() flip mid-pick fails the filter and RETRIES with a
+            // fresh snapshot (which excludes the dead carrier) instead of
+            // reporting "no live carrier" while healthy ones exist.
+            if let Some(carrier) = cs.get(idx).cloned().filter(|c| c.usable()) {
+                return Some((idx, carrier));
+            }
+        }
+        None // every pick in the budget lost its carrier to a death storm
     }
 
-    /// Queue encoded bytes on a specific carrier.
-    async fn send_bytes(&self, carrier_idx: usize, bytes: Vec<u8>) -> anyhow::Result<()> {
+    /// Queue encoded bytes on a specific carrier. Returns the GENERATION
+    /// of the carrier the bytes were queued into (S26): the caller tags
+    /// tracked frames with it, so an in-flight frame stays distinguishable
+    /// from a stranded one across a slot replacement.
+    async fn send_bytes(&self, carrier_idx: usize, bytes: Vec<u8>) -> anyhow::Result<u64> {
         let carrier = self
             .carriers
             .read()
@@ -1403,7 +1702,7 @@ impl Endpoint {
             carrier.queued.store(0, Ordering::Relaxed);
             return Err(anyhow::anyhow!("carrier {carrier_idx} writer gone"));
         }
-        Ok(())
+        Ok(carrier.generation)
     }
 
     /// Queue encoded bytes on the scheduler's carrier pick (retrying past
@@ -1415,7 +1714,7 @@ impl Endpoint {
                 break;
             };
             match self.send_bytes(idx, bytes.clone()).await {
-                Ok(()) => return Ok(()),
+                Ok(_) => return Ok(()),
                 Err(e) => last_err = Some(e),
             }
         }
@@ -1425,46 +1724,43 @@ impl Endpoint {
     /// Carrier death: mark dead, replay its unacked frames elsewhere,
     /// (client) schedule a respawn attempt — even when ALL carriers died
     /// (the recovery story of D17: a Wi-Fi blip must not kill the tunnel).
-    pub(crate) async fn carrier_died(self: &Arc<Self>, idx: usize, why: &'static str) {
+    ///
+    /// S26: `generation` identifies WHICH carrier object died — a respawn
+    /// REPLACES the slot, and a report from the replaced carrier's tasks
+    /// (or an equivalent stale report arriving late) must be ignored: it
+    /// used to flip the FRESH occupant's alive flag, killing healthy
+    /// replacement carriers and cascading into a respawn storm (the
+    /// instrumentation trail behind the documented runner flake).
+    pub(crate) async fn carrier_died(
+        self: &Arc<Self>,
+        idx: usize,
+        generation: u64,
+        why: &'static str,
+    ) {
         let Some(carrier) = self.carrier_of(idx) else {
             return;
         };
+        if carrier.generation != generation {
+            tracing::debug!(
+                carrier = idx,
+                generation,
+                current = carrier.generation,
+                why,
+                "stale bond carrier death report ignored (carrier replaced)"
+            );
+            return; // the report predates the current occupant
+        }
         if !carrier.alive.swap(false, Ordering::Relaxed) {
             return; // already handled
         }
         tracing::info!(carrier = idx, why, "bond carrier down");
-        // Replay unacked frames that were queued on the dead carrier.
+        // Replay the dead carrier's unacked frames (S26: the generalized
+        // stranded-frame replay — the dead carrier is now !usable, so
+        // exactly its frames are stranded; frames tagged to healthy
+        // carriers are never touched).
         let sessions: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
-        for s in sessions {
-            let replay: Vec<(u64, Vec<u8>)> = {
-                let mut un = lock(&s.unacked);
-                let doomed: Vec<u64> = un
-                    .iter()
-                    .filter(|(_, (c, _))| *c == idx)
-                    .map(|(seq, _)| *seq)
-                    .collect();
-                doomed
-                    .into_iter()
-                    .map(|seq| (seq, un.remove(&seq).expect("just checked").1))
-                    .collect()
-            };
-            for (seq, bytes) in replay {
-                match self.pick_carrier() {
-                    Some((new_idx, _)) => {
-                        lock(&s.unacked).insert(seq, (new_idx, bytes.clone()));
-                        if self.send_bytes(new_idx, bytes).await.is_err() {
-                            // That carrier died too — the sweeper/stall path
-                            // finishes the session if nothing recovers.
-                        }
-                    }
-                    None => {
-                        // No live carrier: park the frame; the respawn (or,
-                        // failing that, the stall timeout) resolves it.
-                        lock(&s.unacked).insert(seq, (idx, bytes));
-                        break;
-                    }
-                }
-            }
+        for s in &sessions {
+            self.replay_stranded(s).await;
         }
         if !self.is_server && !self.is_shutting_down() {
             let this = Arc::clone(self);
@@ -1479,6 +1775,72 @@ impl Endpoint {
                 this.respawn_carrier(idx, links, target).await;
             });
             tokio::spawn(respawn);
+        }
+    }
+
+    /// S26: replay one session's STRANDED unacked frames — frames whose
+    /// tagged carrier is no longer usable (a death parked them when no
+    /// carrier was live, or their carrier died while they sat queued).
+    /// Frames tagged to a USABLE carrier are never touched (they are in
+    /// flight, not stranded). Each stranded frame is re-tagged onto a
+    /// usable carrier and sent; with no usable carrier it is PARKED under
+    /// the [`PARKED_CARRIER`] tag and the next sweep pass retries it (the
+    /// stall timeout backstops a bond that never recovers).
+    ///
+    /// Callers: `carrier_died` (the death handler) and the sweeper's
+    /// per-tick recovery pass — so a parked frame rides the FIRST usable
+    /// carrier after a respawn verifies, instead of ending in the 10 s
+    /// stall-close (the D17 recovery story previously lost exactly these
+    /// bytes).
+    async fn replay_stranded(self: &Arc<Self>, session: &Arc<Session>) {
+        loop {
+            // Take ONE stranded frame under scoped locks (never across an
+            // await); a concurrent ACK of the same seq simply loses its
+            // race with us — the receiver drops duplicates by design
+            // (D17), so a double send is always safe.
+            let taken = {
+                let cs = self.carriers.read().expect("carrier lock");
+                let mut un = lock(&session.unacked);
+                let mut stranded = None;
+                for (seq, (c, gen, _)) in un.iter() {
+                    // In flight only while the SAME carrier object still
+                    // occupies the slot AND is usable (S26: a replaced
+                    // carrier can never deliver a frame tagged to it).
+                    if !cs
+                        .get(*c)
+                        .is_some_and(|k| k.generation == *gen && k.usable())
+                    {
+                        stranded = Some(*seq);
+                        break;
+                    }
+                }
+                match stranded {
+                    Some(seq) => {
+                        let (_, _, bytes) = un.remove(&seq).expect("just found");
+                        Some((seq, bytes))
+                    }
+                    None => None,
+                }
+            };
+            let Some((seq, bytes)) = taken else {
+                return; // nothing stranded on this session
+            };
+            match self.pick_carrier() {
+                Some((new_idx, new_c)) => {
+                    lock(&session.unacked).insert(seq, (new_idx, new_c.generation, bytes.clone()));
+                    if self.send_bytes(new_idx, bytes).await.is_err() {
+                        // The pick went stale mid-replay: the frame is
+                        // already re-tagged to the dying carrier — the next
+                        // sweep pass (or that carrier's death handling)
+                        // replays it again.
+                    }
+                }
+                None => {
+                    // No usable carrier: park the frame for the next pass.
+                    lock(&session.unacked).insert(seq, (PARKED_CARRIER, PARKED_GENERATION, bytes));
+                    return;
+                }
+            }
         }
     }
 
@@ -1555,8 +1917,8 @@ impl Endpoint {
                     continue;
                 }
                 death = deaths.recv() => match death {
-                    Some((idx, why)) => {
-                        self.carrier_died(idx, why).await;
+                    Some((idx, generation, why)) => {
+                        self.carrier_died(idx, generation, why).await;
                         continue;
                     }
                     None => break,
@@ -1564,6 +1926,19 @@ impl Endpoint {
                 _ = tick.tick() => "tick",
             };
             let _ = woke;
+            // 0) S26 stranded-frame recovery: unacked frames whose tagged
+            //    carrier is no longer usable (parked by a death that found
+            //    no live carrier, or stranded when their carrier died
+            //    after the pick) are replayed onto a usable carrier. One
+            //    pass per tick, both ends — a parked frame rides the first
+            //    carrier that verifies after a respawn instead of ending
+            //    in the stall sweeper.
+            {
+                let sessions: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
+                for s in &sessions {
+                    self.replay_stranded(s).await;
+                }
+            }
             // 1) S14 rate sweep: difference every carrier's assigned /
             //    received counters into EWMA rates (the scheduler's input
             //    on this end) and snapshot the per-carrier inbound EWMA
@@ -1622,15 +1997,28 @@ impl Endpoint {
                 let Some(c) = self.carrier_of(idx) else {
                     continue;
                 };
-                if !c.alive() {
+                // S26: keepalive pings ride only USABLE carriers. An
+                // unverified client carrier is mid-verify — its own
+                // verify ping is in flight (the S11 probe) and the pong
+                // timeout guards the rest. The old `alive()`-only gate
+                // made `send_bytes` (which demands `usable()`) fail for
+                // every carrier whose pong was merely slow, and the
+                // resulting "ping send failed" death report killed
+                // healthy freshly respawned slots — the respawn thrash
+                // behind the runner flake (LEDGER: "no live bond carrier",
+                // S11–S25).
+                if !c.usable() {
                     continue;
                 }
                 let seq = self.next_ping_seq.fetch_add(1, Ordering::Relaxed);
                 let mut payload = now_millis().to_le_bytes().to_vec();
                 payload.extend_from_slice(&inbound_bps.to_le_bytes());
                 let ping = Frame::control(Kind::Ping, self.bond_id, seq, payload).encode_to_vec();
+                let pinged_generation = c.generation;
                 if self.send_bytes(c.idx, ping).await.is_err() {
-                    let _ = self.death_tx.send((c.idx, "ping send failed"));
+                    let _ = self
+                        .death_tx
+                        .send((c.idx, pinged_generation, "ping send failed"));
                 }
             }
             // 2) Carrier liveness: nothing received for PONG_TIMEOUT.
@@ -1647,7 +2035,7 @@ impl Endpoint {
                     && now.saturating_sub(c.last_rx_ms.load(Ordering::Relaxed))
                         > PONG_TIMEOUT.as_millis() as u64
                 {
-                    let _ = self.death_tx.send((c.idx, "pong timeout"));
+                    let _ = self.death_tx.send((c.idx, c.generation, "pong timeout"));
                 }
             }
             // 3) Session stall + backlog + pending-open sweeps.
@@ -2055,5 +2443,329 @@ mod scheduling_tests {
         // Unreported rate → the probe floor drains the queue: 32 KiB/s.
         let silent = cap_slot(1, 32_768, 10, 0.0, 0.0);
         assert!((ecf_completion_ms(&silent) - 1010.0).abs() < 1e-6);
+    }
+
+    /// S26 (R2): a carrier death landing BETWEEN the usable-set snapshot
+    /// and the carrier handoff used to surface as `None` from
+    /// `pick_carrier` while OTHER carriers were healthy — the "no live
+    /// bond carrier" runner flake (the mid-stream death test's second-half
+    /// write failing with the surviving carrier never picked). The
+    /// re-picking pick makes `None` reachable ONLY when a fresh snapshot
+    /// has no usable carrier: flip one carrier's alive flag from a live
+    /// thread while another stays usable, and pick continuously —
+    /// `None` is a bug, deterministically.
+    #[test]
+    fn pick_carrier_never_returns_none_while_a_usable_carrier_exists() {
+        let ep = Endpoint::server(7);
+        {
+            let mut cs = ep.carriers.write().expect("carrier lock");
+            for i in 0..2 {
+                let (tx, _rx) = mpsc::channel(4);
+                let c = Carrier::new(u64::try_from(i).unwrap_or(0) + 1, i, format!("c{i}"), tx);
+                c.verified.store(true, Ordering::Relaxed);
+                cs.push(c);
+            }
+        }
+        let flipper = ep.carrier_of(0).expect("carrier 0");
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let churn_target = Arc::clone(&flipper);
+        let churn = std::thread::spawn(move || {
+            while !stop_flag.load(Ordering::Relaxed) {
+                // Death-storm the first carrier's alive flag — exactly the
+                // atomic flips a concurrent carrier_died performs.
+                let now = !churn_target.alive.load(Ordering::Relaxed);
+                churn_target.alive.store(now, Ordering::Relaxed);
+            }
+        });
+        for (picks, _) in (0..100_000).enumerate() {
+            assert!(
+                ep.pick_carrier().is_some(),
+                "pick_carrier returned None while carrier 1 stayed usable \
+                 (pick {picks} — the torn-pick flake)"
+            );
+        }
+        stop.store(true, Ordering::Relaxed);
+        churn.join().expect("flipper thread");
+        // Sanity: with the churned carrier parked dead, picks keep flowing.
+        flipper.alive.store(false, Ordering::Relaxed);
+        assert!(ep.pick_carrier().is_some_and(|(i, c)| i == 1 && c.usable()));
+        // And a genuinely empty usable set is an honest None.
+        flipper.alive.store(false, Ordering::Relaxed);
+        if let Some(c1) = ep.carrier_of(1) {
+            c1.alive.store(false, Ordering::Relaxed);
+        }
+        assert!(ep.pick_carrier().is_none(), "all dead must be None");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// S26 stale-writer accounting
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod writer_accounting_tests {
+    use super::*;
+
+    /// A writer task's post-batch accounting used `carrier_of(idx)` — a
+    /// SLOT lookup — after each completed write. A batch that completes
+    /// after the slot was replaced (carrier death → respawn → attach all
+    /// fit inside one slow socket write) subtracted the OLD queue's bytes
+    /// from the REPLACEMENT's zeroed counter (unsigned underflow of the
+    /// scheduler's backlog input) and credited the old bytes to the new
+    /// carrier's `bytes_up`.
+    ///
+    /// Deterministic sequence — no timing sleeps as synchronization: the
+    /// old writer's batch is queued and only then the slot is replaced
+    /// (the production race with the interleaving compressed), then the
+    /// old writer finishes and must account to ITS OWN carrier object.
+    /// The completion sync point is the old carrier's own counter
+    /// draining to zero; the deadline-bounded poll keeps a regression
+    /// loud instead of hung.
+    #[tokio::test]
+    async fn stale_writer_accounts_to_its_own_carrier_not_the_replacement() {
+        let ep = Endpoint::server(7);
+
+        // A real loopback socket pair for the OLD writer: its writes must
+        // succeed so the batch flows through the full accounting path.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let old_client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let _old_peer = listener.accept().await.unwrap().0;
+        let old_stream: ProxyStream = Box::new(old_client);
+        let (_old_r, old_w) = tokio::io::split(old_stream);
+
+        // Carrier 1 occupies slot 0; its writer task is spawned exactly
+        // as attach_carrier spawns it.
+        let (tx1, rx1) = mpsc::channel::<Vec<u8>>(WRITER_QUEUE);
+        let old_carrier = Carrier::new(1, 0, "old".into(), tx1.clone());
+        ep.carriers
+            .write()
+            .expect("carrier lock")
+            .push(Arc::clone(&old_carrier));
+        tokio::spawn(Arc::clone(&ep).writer_task(0, 1, Arc::clone(&old_carrier), old_w, rx1));
+
+        // The replacement occupies the same slot BEFORE the old writer
+        // finishes its batch — exactly the respawn-replaces-slot race.
+        let (tx2, rx2) = mpsc::channel::<Vec<u8>>(WRITER_QUEUE);
+        let new_carrier = Carrier::new(2, 0, "new".into(), tx2.clone());
+        ep.carriers.write().expect("carrier lock")[0] = Arc::clone(&new_carrier);
+        assert!(ep.carrier_of(0).is_some_and(|c| c.generation == 2));
+
+        // Queue a batch on the OLD carrier (send_bytes's accounting: the
+        // bytes sit in the old writer's channel) and hand it over.
+        let payload = vec![0xA5u8; 4096];
+        old_carrier
+            .queued
+            .fetch_add(payload.len() as u64, Ordering::Relaxed);
+        tx1.send(payload.clone()).await.expect("old writer alive");
+
+        // Sync on the OLD carrier's own counter draining: the corrected
+        // accounting lands here; against the buggy code the fetch_sub
+        // hit the replacement and this deadline fires.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while old_carrier.queued.load(Ordering::Relaxed) != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the stale writer never accounted to its own carrier — \
+                 its batch was charged to the replacement"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // The replacement's counters were never touched: no underflow of
+        // `queued`, no stolen `bytes_up`.
+        assert_eq!(
+            new_carrier.queued.load(Ordering::Relaxed),
+            0,
+            "the stale writer corrupted the replacement's backlog counter"
+        );
+        assert_eq!(
+            new_carrier.bytes_up.load(Ordering::Relaxed),
+            0,
+            "the stale writer credited its bytes to the replacement"
+        );
+        // Normal accounting for the old writer: its own delivery stats.
+        assert_eq!(
+            old_carrier.bytes_up.load(Ordering::Relaxed),
+            payload.len() as u64,
+            "the old writer must still credit its own carrier"
+        );
+
+        // And the replacement's own writer still accounts normally.
+        let new_client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let _new_peer = listener.accept().await.unwrap().0;
+        let new_stream: ProxyStream = Box::new(new_client);
+        let (_new_r, new_w) = tokio::io::split(new_stream);
+        tokio::spawn(Arc::clone(&ep).writer_task(0, 2, Arc::clone(&new_carrier), new_w, rx2));
+        let payload2 = vec![0x5Au8; 2048];
+        new_carrier
+            .queued
+            .fetch_add(payload2.len() as u64, Ordering::Relaxed);
+        tx2.send(payload2).await.expect("new writer alive");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while new_carrier.queued.load(Ordering::Relaxed) != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the replacement writer's own accounting never ran"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            new_carrier.bytes_up.load(Ordering::Relaxed),
+            2048,
+            "the replacement writer must credit its own carrier"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// S26 follow-up: close-flush ACK liveness (D.6) + parked-frame cap (D.7)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod close_flush_tests {
+    use super::*;
+
+    /// D.6 regression: the tail ACK of a closing session must stay
+    /// reachable. The old `close_session` removed the session from the
+    /// session map BEFORE spawning the flush, and the ACK handler routes
+    /// through that map — the delayed tail ACK of a healthy close was
+    /// dropped, the flush waited on an impossible drain, and the CLOSE
+    /// went out only after the WHOLE 30 s grace burned (measured: every
+    /// small-tail `write → shutdown → read_to_end` integration test took
+    /// ~30 s on both platforms; the residual CI outer-deadline failures
+    /// were that burn plus runner load).
+    ///
+    /// Deterministic probe: one real TCP carrier, one tracked tail frame
+    /// (unacked), a close with notify_peer, and the tail ACK written by
+    /// the peer AFTER the close began. The CLOSE must arrive on the
+    /// carrier within the 5 s window — against the pre-fix removal the
+    /// ACK is dropped and the CLOSE only exists at t+30 s, so this
+    /// deadline is loud.
+    #[tokio::test]
+    async fn delayed_ack_after_close_still_drains_and_closes() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let ep = Endpoint::server(7);
+
+        // A real loopback socket pair as the carrier: the endpoint's
+        // writer flushes frames to `peer`, and the peer's injected ACK is
+        // processed by the endpoint's reader task (the production path).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let carrier_conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut peer = listener.accept().await.unwrap().0;
+        let carrier_stream: ProxyStream = Box::new(carrier_conn);
+        ep.attach_carrier(carrier_stream, "peer-0".into(), None)
+            .await
+            .expect("carrier attached");
+
+        // A remote session with one unacked tail frame (server→client).
+        let s = ep.create_remote_session(7);
+        ep.send_tracked_slice(&s, Kind::Data, 0, b"tail")
+            .await
+            .expect("tracked tail send");
+
+        // Close toward the peer: the flush window starts with seq 0
+        // unacked and the session still ACK-reachable.
+        ep.close_session(&s, CloseReason::Eof, true).await;
+        assert!(s.closed(), "close_session marks the session closed");
+        assert_eq!(
+            ep.session_count(),
+            1,
+            "still in the map while flushing (D.6)"
+        );
+
+        // The tail ACK arrives AFTER the close began — the coalescer's
+        // heartbeat flush is exactly this shape in production (≤1 s late).
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let ack = Frame::session(Kind::Ack, 7, 7, 0, Vec::new()).encode_to_vec();
+        peer.write_all(&ack).await.unwrap();
+
+        // The CLOSE must ride the carrier promptly. Frames arrive in
+        // write order (HELLO, the tail DATA, then CLOSE) — CLOSE never
+        // overtakes DATA, so seeing DATA before CLOSE also pins the
+        // ordering invariant on the record.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut saw_data = false;
+        let mut saw_close = false;
+        while !saw_close {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the CLOSE never arrived — the delayed tail ACK was dropped \
+                 for the closing session and the flush burned the grace (D.6)"
+            );
+            let read = tokio::time::timeout(
+                Duration::from_millis(250),
+                crate::frame::read_frame(&mut peer),
+            )
+            .await;
+            match read {
+                Ok(Ok(f)) => match f.kind {
+                    Kind::Data => {
+                        assert_eq!(f.seq, 0, "the tail DATA precedes the CLOSE");
+                        saw_data = true;
+                    }
+                    Kind::Close => saw_close = true,
+                    _ => {} // HELLO / PING / PONG traffic
+                },
+                Ok(Err(_)) | Err(_) => {
+                    // EOF would be a defect (the carrier is alive); a
+                    // per-read timeout just loops the deadline poll.
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        }
+        assert!(saw_data, "the CLOSE must never overtake the unacked DATA");
+
+        // The flush window ended → the session was reaped (D.6): nothing
+        // can look it up anymore, so the map is clean.
+        let reap_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while ep.session_count() != 0 {
+            assert!(
+                std::time::Instant::now() < reap_deadline,
+                "the closing session was never reaped after its flush"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// D.7 regression: parking bypasses the bounded writer-channel
+    /// backpressure, so an app that keeps writing into a total blackout
+    /// used to buffer without bound. The parked-frame cap fails the
+    /// session with a defined Error instead — never a silent discard (the
+    /// write surfaces the error; the session is closed for both sides).
+    #[tokio::test]
+    async fn parked_frame_cap_fails_the_session_instead_of_growing_unbounded() {
+        let ep = Endpoint::server(9);
+        // No carrier attached at all: every pick is None, every frame parks.
+        let s = ep.create_remote_session(1);
+        let mut last = Ok(());
+        for seq in 0..=(PARKED_FRAME_CAP as u64) {
+            last = ep
+                .send_tracked_slice(&s, Kind::Data, seq, &[0xA5u8; 1024])
+                .await;
+            if last.is_err() {
+                break;
+            }
+        }
+        let err = last.expect_err("the parked-frame cap must trip");
+        assert!(
+            err.to_string().contains("parked-frame cap exceeded"),
+            "a defined cap failure was expected, got: {err}"
+        );
+        assert!(s.closed(), "the capped session is failed, not parked");
+        assert_eq!(
+            lock(&s.unacked).len(),
+            PARKED_FRAME_CAP,
+            "the parked backlog stays bounded at exactly the cap"
+        );
+        assert!(
+            lock(&s.unacked)
+                .values()
+                .all(|(c, _, _)| *c == PARKED_CARRIER),
+            "the bounded backlog is parked (replayable once a carrier returns)"
+        );
     }
 }

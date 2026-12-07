@@ -585,3 +585,225 @@ lot of blank space in their individual blocks."
    write_vectored; quarantine last-resort fallback (a probe can no
    longer blackhole the only link); production prober uses the
    user-configured probe target.
+
+## D31 — S26: the carrier-lifecycle race (generation-tagged carriers, honest picks, parked-frame recovery)
+
+The PROJECT_MEMORY top backlog since S19, reproduced 8+ times on GitHub
+runners as `carrier_death_mid_stream` / `echo_roundtrip_1mib` failing with
+"bond send failed: no live bond carrier" while another carrier was healthy.
+Root causes found by reproducing all of them deterministically pre-fix:
+
+1. **False keepalive deaths (R1).** The sweeper's keepalive ping loop gated
+   on `alive()` but sent via `send_bytes`, which demands `usable()` (alive
+   AND verified). A respawned carrier is alive-but-unverified until its
+   verify-pong returns; a sweep tick landing in that window
+   death-reported the HEALTHY carrier, killing the fresh slot and
+   forcing another dial cycle. Fix: the keepalive loop pings only
+   USABLE carriers (an unverified carrier's verify ping is already the
+   probe; PONG_TIMEOUT guards the rest).
+2. **Torn picks (R2).** `pick_carrier` snapshot the usable set, picked a
+   carrier, re-read the table, and returned None when the pick died in
+   between — surfacing "no live bond carrier" to session writes while
+   other carriers were healthy. Fix: a torn pick RE-SNAPSHOTS (bounded
+   4×); None only when a fresh snapshot is genuinely empty.
+3. **Stale death reports (R4, the storm).** A respawn REPLACES a slot's
+   carrier; death reports from the replaced carrier's tasks carried
+   only the slot index, so a report processed after the replacement
+   flipped the FRESH occupant's alive flag — killing healthy
+   replacements, each kill spawning another respawn and more stale
+   reports (the runner character: slow I/O stretches report processing
+   across replacement boundaries; a fast host never sees it). Fix:
+   every carrier carries a monotonic GENERATION; reports and
+   unacked-frame tags carry it; `carrier_died` ignores reports whose
+   generation does not match the current occupant.
+4. **Unrecoverable parked frames (R3).** A death with no usable carrier
+   parked the session's unacked frames — and NOTHING replayed them once
+   carriers returned; they could only end in the 10 s stall-close
+   (both carriers dying mid-stream lost the whole in-flight window,
+   0/524288 bytes, despite full recovery). Fix: the sweeper's per-tick
+   stranded-frame pass replays every unacked frame whose tagged carrier
+   (by generation) no longer occupies its slot usable; with no carrier
+   it parks under a sentinel tag and retries each tick — a parked frame
+   rides the first carrier that verifies after a respawn. The death
+   handler delegates to the same generalized replay.
+
+In-flight identity is now precise: a frame is in flight ONLY while its
+tagged carrier object still occupies the slot AND is usable — slot
+index alone could never say that across a replacement (a frame queued
+into the dying carrier gen G is stranded the moment gen G+1 attaches,
+even if the bytes were mid-write in G's writer).
+
+Regression tests: pick-never-None concurrent-flip stress (R2 — fails
+against the old pick), slow-pong daemon (R1 — pre-fix the slot never
+re-verifies and dials explode), simultaneous both-carrier death with
+in-flight data (R3+R4 — pre-fix 0/524288, post-fix full byte-for-byte
+recovery).
+
+## D32 — S26 follow-up: the underflow ACK, parked session writes, and the active close-flush window
+
+CI run 46655844863 still failed `simultaneous_carrier_death_recovers_in_
+flight_data` on Linux (24,576/524,288 bytes; earlier local runs 0 bytes)
+AFTER the D31 fixes — the carrier lifecycle was honest, the BOOKKEEPING
+was not. Root causes, reproduced with socket-boundary instrumentation
+(writer/reader/replay/ACK traces on both endpoints):
+
+1. **The underflow ACK (R5, the data-loss mechanism).** The cumulative
+   ACK is "received in order through `expected() - 1`"; with nothing
+   delivered yet, `0u64.saturating_sub(1)` yields 0 — a lie ("seq 0 was
+   received"). The sender's ACK handler deletes seq 0 from its replay
+   map although the receiver never saw it. The failure needs an
+   out-of-order FIRST frame (seq > 0 while seq 0 is stranded in the
+   blackout — exactly the recovery-test condition): the receiver then
+   holds the ENTIRE stream at the seq-0 gap while the sender believes
+   seq 0 acked; the gap is unrecoverable and the session ends in
+   truncation (the 24 KiB CI variant is the same defect with a partially
+   drained prefix). Evidence: the client received echo seqs 1..34 while
+   its spurious `Ack seq=0` was the only ack removal in the server's
+   flush window (`ACKR session=1 seq=0 34->33`). Fix: an empty reorder
+   stream (`expected() == 0`) sends NO cumulative ACK — silence is the
+   only honest cumulative ACK for "nothing received in order yet"; the
+   coalescer never parks the underflow value. Regression test:
+   `empty_reorder_stream_never_sends_a_spurious_ack` (deterministic:
+   fake peer sends Data seq=1 with no seq 0, pings every sweep; the
+   receiver must record ZERO Ack frames — against the bug it acks
+   `(session 1, seq 0)` within one flush window).
+2. **Session writes errored the session during a total blackout.**
+   `send_tracked_slice` returned "no live bond carrier" when no carrier
+   was usable; the daemon pump treats a send error as target EOF and
+   `close_session(Eof, notify_peer)` tears the tunnel down — orphaning
+   every unacked frame on BOTH ends (the peer destroys its unacked map
+   on the CLOSE). A transient blackout must not kill the session that
+   outlives it. Fix: with no usable carrier (or every pick stale) the
+   frame is PARKED under the sentinel tag and `Ok` is returned — the
+   replay map keeps ownership; the sweeper (and the close-flush window)
+   retransmits it once any carrier verifies. A bond that never recovers
+   is still bounded by the receiver's stall timeout and the bond idle-GC.
+3. **The close-flush window waited on an impossible drain.**
+   `close_session` removes the session from the map BEFORE spawning
+   `flush_then_close`, so the sweeper's stranded-frame pass (and
+   carrier_died's replay) can no longer reach that session's parked or
+   stranded frames — the flush loop just timed out and sent
+   `CLOSE(Eof)`, which the peer reads as a clean EOF: silent truncation
+   of everything still unacked. Fix: `flush_then_close` runs the same
+   stranded-frame replay on every 25 ms poll inside its window (the
+   session's replay map stays fully usable via the Arc), so unacked
+   frames are actively retransmitted until acked or the grace budget
+   expires. CLOSE still never overtakes the retransmission it precedes.
+4. **The CLOSE was fire-and-forget (the wedged-read liveness hole).**
+   The final `let _ = schedule_bytes(close)` dropped the CLOSE when
+   every carrier was momentarily unusable at flush end (a respawning
+   bond on a slow runner). The peer that already received the full echo
+   has NO reorder gap, so its stall sweeper never fires and its
+   `read_to_end` waits for an EOF that never comes — the windows
+   runner's 90 s outer-deadline wedge (CI run 46680065813; all data
+   assertions passed there, the session just never ended), and again on
+   ubuntu for `carrier_death_mid_stream` (run 46682340080 — same
+   signature, a different test). Fix: the CLOSE is delivered with the
+   in-flight rule inside the flush task — it is re-sent whenever the
+   carrier it was queued on no longer occupies its slot usable (the
+   receiver's close is idempotent, duplicates are harmless), watched for
+   the same budget as the flush; respawn verification
+   (PONG_TIMEOUT + the sweep) resolves inside it. A truly dead bond
+   still ends by the receiver's stall timeout (gapped streams).
+5. **Both close-path windows were hard-boxed at 3 s (the surviving
+   wedge).** CI on the death-aware resend (20c59d6) turned windows GREEN
+   but ubuntu wedged `simultaneous_carrier_death` at its outer 90 s
+   deadline with the SAME all-data-assertions-pass signature (run
+   46684953967). Root cause PROVEN with a deterministic gated-blackout
+   test (`close_is_delivered_when_carrier_recovery_outlives_the_close_
+   budget`): full round-trip, both carriers killed, respawns gated
+   behind 4.5 s (> the whole old budget), shutdown INSIDE the blackout —
+   pre-fix both the flush window and the CLOSE window expired with the
+   CLOSE never queued (no EOF, peer hung to its 60 s outer deadline);
+   with the fix the test passes in ~4.7 s. Fix: one liveness-aware
+   `CLOSE_GRACE_TIMEOUT` (30 s — several full respawn + verify cycles)
+   bounds BOTH the flush window and the CLOSE delivery window; a healthy
+   close still proceeds immediately. `CLOSE_FLUSH_TIMEOUT` is retired.
+
+## D33 — S26 stale-writer accounting: charge the batch to the carrier object that owns the queue (2026-12-01)
+
+`writer_task()`'s post-batch accounting looked the carrier up by SLOT
+INDEX (`carrier_of(idx)`) after each completed socket write. A respawn
+REPLACES the slot's carrier (death → respawn → attach can all fit
+inside one slow socket write), so a batch finishing after the
+replacement `fetch_sub`'d the old queue's bytes from the REPLACEMENT's
+zeroed `queued` counter (unsigned underflow of `pick_carrier`'s
+backlog input — the scheduler then bypassed the healthy carrier) and
+credited the old bytes to the new carrier's `bytes_up`. Fix (424c0d2):
+`attach_carrier` clones the `Arc<Carrier>` into its own writer task, and
+the accounting lands on the EXACT carrier object whose writer owns the
+queue — a replaced slot's counters are never touched by its
+predecessor's tasks. No other path changed. Regression:
+`stale_writer_accounts_to_its_own_carrier_not_the_replacement` (unit,
+`writer_accounting_tests`): the batch is queued on the old carrier, the
+slot is replaced mid-write, and the old carrier's own `queued` draining
+to zero is the sync point — against the slot-lookup code the deadline
+assert fires (the batch was charged to the replacement) and the
+replacement's counters are proven untouched.
+
+## D34 — S26 closeout: closing sessions stay ACK-reachable through the flush; parked blackout writes are capped (2026-12-05)
+
+The post-audit D.6/D.7 concerns, both CONFIRMED against d951159 and
+fixed in PR #16 (merged cb5b880):
+
+1. **Close-flush ACK liveness (D.6 — the residual CI-wedge root
+   cause).** `close_session` removed the session from the session map
+   BEFORE spawning `flush_then_close`, and the ACK handler routes
+   through that map. A healthy close's tail ACKs are COALESCED (S21 P1:
+   flushed by the peer's 1 s heartbeat), so they arrive AFTER the
+   daemon pump observes the target EOF and removes the session — and
+   are dropped. The flush then waited on an impossible drain and burned
+   the ENTIRE `CLOSE_GRACE_TIMEOUT` (30 s) before sending the CLOSE.
+   Every `write → shutdown → read_to_end` exchange took ~30 s on BOTH
+   platforms (measured pre-fix: domain_targets/one_dead_link at
+   exactly 30 s locally; green CI run #166 showed the same burns
+   30.1 s/60.2 s on ubuntu — runs #163/#164 were this systematic burn
+   plus runner load crossing the 60 s/90 s outer deadlines, NOT a
+   platform flake). Fix: the session stays IN the session map through
+   the flush window — ACKs and the sweeper's/`carrier_died`'s
+   stranded-frame replay passes stay reachable for the closing session
+   (a closing session is `closed()`, so inbound DATA still drops and
+   the stall/backlog sweeps no-op on the swap guard) — and is REAPED at
+   the END of the flush window, where a grace-expired `unacked` map is
+   also CLEARED (those frames will never be retransmitted; the bytes
+   are freed). The half-close variant keeps its session (it is still
+   reading; the daemon's final CLOSE reaps it); the `notify_peer=false`
+   paths remove immediately as before. A healthy close now drains on
+   the peer's next heartbeat ACK (~1 s); the integration suite went
+   90.9 s → 10.1 s local and 38–62 s → 7.7 s on the windows runner.
+2. **Parked-frame cap (D.7).** Parking (S26's blackout write path)
+   bypasses the bounded writer-channel backpressure — `WRITER_QUEUE`
+   only throttles frames actually queued onto a carrier — so an app
+   that keeps writing into a prolonged total blackout parked without
+   bound (`tokio::io::copy` from a fast local source can buffer
+   hundreds of MiB in seconds). `PARKED_FRAME_CAP` (1024 frames ≈
+   16 MiB at `MAX_PAYLOAD` — the same budget as `REORDER_CAP` and
+   `APP_BACKLOG_CAP` on the receiving side): the frame that would park
+   the session's 1025th parked frame FAILS the session with a defined
+   `CloseReason::Error` surfaced to the app's write AND read side (and
+   `CLOSE(Error)` to the peer when a carrier returns) — a defined
+   failure, never a silent discard. A healthy bond never parks (a park
+   needs `pick_carrier() == None`), so a legitimate large transfer
+   cannot trip it; frames parked below the cap keep their
+   recover-on-respawn semantics.
+
+Tests: `delayed_ack_after_close_still_drains_and_closes` (unit — the
+tail ACK injected AFTER the close began must still drain the flush and
+deliver the CLOSE ≤5 s; against the old removal the CLOSE only exists
+at t+30 s), `parked_frame_cap_fails_the_session_instead_of_growing_
+unbounded` (unit), `healthy_close_completes_well_inside_the_grace_
+period` (integration — verified to FAIL against d951159 at the 25 s
+outer deadline, passes ~2 s fixed). All six prior S26 regression tests
+unchanged and green; wire format unchanged (behavior only).
+
+Residual (explicit, unresolved): the rare ONE-TEST outer-deadline
+wedges (simultaneous_death on #168, domain_targets on #169 — both
+code-identical-green in sibling runs) survive: the systematic D.6 burn
+is gone (the other ten tests finish ≤8 s in every run since), but a
+rare stall remains — suspected ping/ACK-flush starvation under runner
+load (a two-burn close ≈60 s matches the signatures); the integration
+tests initialize no tracing subscriber, so CI logs carry no
+observability. Follow-up: init tracing in the tests and correlate one
+wedge. A stall-CLOSE dropped by a blackout outliving both grace
+windows still leaves a no-gap peer's read hanging until its app gives
+up (D32 item 4, unchanged).

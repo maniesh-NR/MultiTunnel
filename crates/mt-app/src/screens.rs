@@ -7,15 +7,16 @@
 //! Adapters screen).
 
 use iced::widget::{
-    button, canvas, checkbox, column, container, horizontal_space, image, mouse_area, pick_list,
-    row, scrollable, stack, text, text_input, toggler, vertical_space, Canvas,
+    button, canvas, checkbox, column, combo_box, container, horizontal_space, image, mouse_area,
+    pick_list, row, scrollable, stack, text, text_input, toggler, vertical_space, Canvas,
 };
 use iced::{Length, Padding};
 use mt_service::{ProfileView, ServiceState, ThemeMode};
 
 use crate::app::{
-    App, EditField, LatencyState, LogFilter, Message, RuleRow, Screen, TitleMenuItem, BOND_MODES,
-    LOG_LEVELS, MERGE_POLICIES, RATE_HISTORY_LEN, RULE_ACTIONS, RULE_KINDS,
+    App, EditField, LatencyState, LocalPortKind, LogFilter, Message, RuleRow, Screen,
+    TitleMenuItem, BOND_MODES, LOG_LEVELS, MERGE_POLICIES, RATE_HISTORY_LEN, RULE_ACTIONS,
+    RULE_KINDS,
 };
 use crate::graph::{RateGraph, RateGraphStyle};
 use crate::theme as t3;
@@ -249,11 +250,15 @@ fn scaffold_fixed<'a>(app: &'a App, title: &'a str, body: Element<'a>) -> Elemen
     .spacing(16)
     .width(Length::Fill)
     .height(Length::Fill);
-    container(inner)
+    let content = container(inner)
         .padding(24)
         .width(Length::Fill)
         .height(Length::Fill)
-        .max_width(980)
+        .max_width(980);
+    container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(iced::Alignment::Center)
         .into()
 }
 
@@ -267,11 +272,14 @@ fn scaffold<'a>(app: &'a App, title: &'a str, body: Element<'a>) -> Element<'a> 
     ]
     .spacing(16)
     .width(Length::Fill);
+    let content = container(inner)
+        .padding(24)
+        .width(Length::Fill)
+        .max_width(980);
     scrollable(
-        container(inner)
-            .padding(24)
+        container(content)
             .width(Length::Fill)
-            .max_width(980),
+            .align_x(iced::Alignment::Center),
     )
     .width(Length::Fill)
     .height(Length::Fill)
@@ -1273,12 +1281,9 @@ fn profile_card<'a>(app: &'a App, p: &'a ProfileView) -> Element<'a> {
             s.tertiary_container,
             s.on_tertiary_container,
         ),
-        Some(LatencyState::Done(Err(e))) => chip(
-            format!("test failed: {e}"),
-            app,
-            s.error_container,
-            s.on_error_container,
-        ),
+        Some(LatencyState::Done(Err(_))) => {
+            chip("test failed", app, s.error_container, s.on_error_container)
+        }
         None => chip(
             "untested",
             app,
@@ -1349,25 +1354,25 @@ fn profile_card<'a>(app: &'a App, p: &'a ProfileView) -> Element<'a> {
     .spacing(8)
     .align_y(iced::Alignment::Center);
 
+    let mut details = column![row1].spacing(6);
     if !p.remark.is_empty() {
-        return container(
-            column![
-                row1,
-                text(p.remark.clone())
-                    .size(ts.body_s.size)
-                    .color(s.on_surface_variant)
-                    .width(Length::Fill),
-                endpoint,
-                actions,
-            ]
-            .spacing(6),
-        )
-        .padding(14)
-        .style(t3::card(s, s.surface_container_low))
-        .width(Length::Fill)
-        .into();
+        details = details.push(
+            text(p.remark.clone())
+                .size(ts.body_s.size)
+                .color(s.on_surface_variant)
+                .width(Length::Fill),
+        );
     }
-    container(column![row1, endpoint, actions].spacing(6))
+    details = details.push(endpoint);
+    if let Some(LatencyState::Done(Err(error))) = app.latency.get(&p.id) {
+        details = details.push(
+            text(format!("Latency test failed: {error}"))
+                .size(ts.body_s.size)
+                .color(s.error)
+                .width(Length::Fill),
+        );
+    }
+    container(details.push(actions))
         .padding(14)
         .style(t3::card(s, s.surface_container_low))
         .width(Length::Fill)
@@ -2416,6 +2421,136 @@ pub fn settings(app: &App) -> Element<'_> {
         .spacing(10)
         .align_y(iced::Alignment::Center)
     }
+    let mut port_exclusion_card = column![
+        row![
+            text("local TCP port reservations")
+                .size(ts.body_m.size)
+                .color(s.on_surface_variant)
+                .width(Length::Fixed(210.0)),
+            m3_button(
+                if app.checking_tcp_port_ranges {
+                    "Checking…"
+                } else if app.port_replacement_in_flight {
+                    "Applying…"
+                } else {
+                    "Check reserved ports"
+                },
+                !app.checking_tcp_port_ranges && !app.port_replacement_in_flight,
+                ButtonKind::Outlined,
+                Message::CheckExcludedTcpPorts,
+                app
+            ),
+        ]
+        .spacing(10)
+        .align_y(iced::Alignment::Center),
+        text(app.port_exclusion_status.as_deref().unwrap_or(
+            "Checks the local Windows SOCKS and HTTP listener ports against TCP ranges reserved by Windows. Applying a replacement re-checks exclusions, the other listener, and whether something already listens on the port before saving.",
+        ))
+        .size(ts.body_s.size)
+        .color(s.on_surface_variant),
+    ]
+    .spacing(8);
+    if let Some(Ok(ranges)) = app.excluded_tcp_port_ranges.as_ref() {
+        let range_summary = if ranges.is_empty() {
+            "Windows reported no excluded TCP port ranges.".to_string()
+        } else {
+            format!(
+                "Excluded TCP ranges: {}",
+                ranges
+                    .iter()
+                    .map(|range| {
+                        if range.start == range.end {
+                            range.start.to_string()
+                        } else {
+                            format!("{}-{}", range.start, range.end)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        port_exclusion_card = port_exclusion_card.push(
+            text(range_summary)
+                .size(ts.body_s.size)
+                .color(s.on_surface_variant),
+        );
+        for (kind, label, port, combo, input) in [
+            (
+                LocalPortKind::Socks,
+                "SOCKS",
+                app.settings.socks_port,
+                &app.socks_port_combo,
+                &app.socks_port_replacement,
+            ),
+            (
+                LocalPortKind::Http,
+                "HTTP",
+                app.settings.http_port,
+                &app.http_port_combo,
+                &app.http_port_replacement,
+            ),
+        ] {
+            let blocked = port != 0 && ranges.iter().any(|range| range.contains(port));
+            port_exclusion_card = port_exclusion_card.push(
+                text(format!(
+                    "{label} listener port {port}: {}",
+                    if blocked {
+                        "blocked by Windows"
+                    } else {
+                        "not in an excluded range"
+                    }
+                ))
+                .size(ts.body_s.size)
+                .color(if blocked {
+                    s.error
+                } else {
+                    s.on_surface_variant
+                }),
+            );
+            if blocked {
+                let on_input = move |value| Message::PortReplacementChanged(kind, value);
+                let options = combo_box::ComboBox::new(
+                    combo,
+                    "Choose or type an unexcluded port",
+                    None,
+                    move |value| Message::PortReplacementChanged(kind, value),
+                )
+                .on_input(on_input)
+                .padding(6)
+                .width(Length::Fixed(250.0));
+                port_exclusion_card = port_exclusion_card.push(
+                    row![
+                        text(format!("Replace {label} port"))
+                            .size(ts.body_m.size)
+                            .color(s.on_surface_variant)
+                            .width(Length::Fixed(210.0)),
+                        options,
+                        m3_button(
+                            if app.checking_tcp_port_ranges || app.port_replacement_in_flight {
+                                "Applying…"
+                            } else {
+                                "Apply"
+                            },
+                            !input.trim().is_empty()
+                                && !app.checking_tcp_port_ranges
+                                && !app.port_replacement_in_flight,
+                            ButtonKind::Filled,
+                            Message::ApplyPortReplacement(kind),
+                            app,
+                        ),
+                    ]
+                    .spacing(10)
+                    .align_y(iced::Alignment::Center),
+                );
+            }
+        }
+    } else if let Some(Err(error)) = app.excluded_tcp_port_ranges.as_ref() {
+        port_exclusion_card = port_exclusion_card.push(
+            text(format!("Excluded TCP ranges could not be read: {error}"))
+                .size(ts.body_s.size)
+                .color(s.error),
+        );
+    }
     let bond_mode_row = row![
         text("bonding mode")
             .size(ts.body_m.size)
@@ -2453,6 +2588,7 @@ pub fn settings(app: &App) -> Element<'_> {
             .color(s.on_surface_variant),
         port_field(s, &ts, "SOCKS port (0 = ephemeral)", app.settings.socks_port, Message::SocksPortChanged),
         port_field(s, &ts, "HTTP port (0 = ephemeral)", app.settings.http_port, Message::HttpPortChanged),
+        port_exclusion_card,
         port_field(s, &ts, "server merge port (stream mode)", app.settings.merge_port, Message::MergePortChanged),
         bond_mode_row,
         text(

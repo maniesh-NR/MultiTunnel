@@ -308,7 +308,8 @@ pub fn decode_target(payload: &[u8]) -> io::Result<TargetAddr> {
     let rest = &payload[1..];
     let (host, rest) = match atyp {
         ATYP_DOMAIN => {
-            let len = u16::from_be_bytes([rest[0], rest[1]]) as usize;
+            let len_bytes = need(rest, 2)?;
+            let len = u16::from_be_bytes([len_bytes[0], len_bytes[1]]) as usize;
             if len == 0 || len > 253 || rest.len() < 2 + len {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -340,7 +341,8 @@ pub fn decode_target(payload: &[u8]) -> io::Result<TargetAddr> {
             ))
         }
     };
-    let port = u16::from_be_bytes([rest[0], rest[1]]);
+    let port_bytes = need(rest, 2)?;
+    let port = u16::from_be_bytes([port_bytes[0], port_bytes[1]]);
     Ok(TargetAddr { host, port })
 }
 
@@ -467,6 +469,22 @@ mod tests {
         assert!(decode_target(&[0x04, 1, 2]).is_err()); // truncated v4
         assert!(decode_target(&[0x99, 0, 0]).is_err()); // bad atyp
         assert!(decode_target(&[0x01, 0x00, 0x20, b'a']).is_err()); // domain len lies
+    }
+
+    #[test]
+    fn target_rejects_truncated_domain_length_and_port() {
+        for payload in [
+            &[ATYP_DOMAIN][..],
+            &[ATYP_DOMAIN, 0][..],
+            &[ATYP_DOMAIN, 0, 1, b'a'][..],
+            &[ATYP_IPV4, 192, 0, 2, 1][..],
+            &[ATYP_IPV6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1][..],
+        ] {
+            assert!(
+                decode_target(payload).is_err(),
+                "truncated OPEN payload must return an error: {payload:?}"
+            );
+        }
     }
 
     #[tokio::test]

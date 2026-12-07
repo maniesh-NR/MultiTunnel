@@ -28,6 +28,7 @@ pub mod elevate;
 pub mod error;
 pub mod fsutil;
 pub mod netmerge;
+pub mod port_exclusions;
 pub mod profiles;
 pub mod real_service;
 pub mod supervisor;
