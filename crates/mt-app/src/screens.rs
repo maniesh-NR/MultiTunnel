@@ -1010,7 +1010,7 @@ pub fn status(app: &App) -> Element<'_> {
     let mut adapters_col = column![].spacing(8);
     if app.adapters.is_empty() {
         adapters_col = adapters_col.push(
-            text("no adapters found — check the Adapters tab")
+            empty_state(app, empty_states::no_adapters_status()),
                 .size(ts.body_m.size)
                 .color(s.on_surface_variant),
         );
@@ -3200,3 +3200,4 @@ pub fn logs(app: &App) -> Element<'_> {
 
     scaffold_fixed(app, "Logs", card.into())
 }
+
