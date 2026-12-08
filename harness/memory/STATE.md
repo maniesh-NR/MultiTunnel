@@ -1,4 +1,4 @@
-# STATE — rewritten at the end of every stage. Last update: S26 closeout + v0.19.1 release correction (2026-12-05)
+# STATE — rewritten at the end of every stage. Last update: Foundation Phase baseline committed and reconciled (2026-12-08)
 
 ## Current position
 - Stage: S26 CLOSED (PR #15 → 8f51e58) + the one-session closeout
@@ -33,11 +33,12 @@
   LEDGER record (zip 903a6154…, x86_64 9e300757…, aarch64 36c21a3b…).
 
 ## Execution 21 (2026-12-08) - UI foundation
-- Branch `feat/ui-foundation-phase` at `ea82c94` + uncommitted UI-10/UI-25 work
-  in `crates/mt-app/src/{theme.rs,screens.rs,app.rs}`.
-- UI-07 COMPLETION LANDS HERE TOO: `ea82c94` references `empty_states::*` without
-  defining the module, so it does not build on its own. The Foundation commit
-  adds the module and the five screen integrations.
+- Branch `feat/ui-foundation-phase`. The UI-10/UI-12/UI-25 work in
+  `crates/mt-app/src/{theme.rs,screens.rs,app.rs}` and the docs are COMMITTED as
+  `7edbd55` (see the Execution 22 entry below); the working tree is clean.
+- UI-07 COMPLETION LANDED IN THE SAME COMMIT: `ea82c94` references
+  `empty_states::*` without defining the module, so it does not build on its own.
+  The Foundation commit `7edbd55` added the module and the five screen integrations.
 - UI-10 DONE: 11 shared text-role helpers in `theme.rs`; 55 inline
   size/color sites converted in `screens.rs` (68 helper call sites in total);
   both scaffolds use `screen_title`.
@@ -65,7 +66,20 @@
 - EXECUTION 22 (2026-12-08) PRE-COMMIT AUDIT: independent review verdict COMMIT
   WITH NOTES - all notes addressed (UI-07 scope stated; em-dashes restored in 6
   user-visible strings; duplicate banner comment removed; counts corrected;
-  Xvfb check recorded as deferred). Commit awaits explicit user authorization.
+  Xvfb check recorded as deferred). The user then authorized the commit.
+- FOUNDATION PHASE COMMITTED (Execution 22, 2026-12-08):
+  `7edbd553cd4b7c3bc7c5ac086a5c719d71abdd38`
+  `feat(ui): complete foundation visual hierarchy and UI state improvements`,
+  parent `ea82c94`, on `feat/ui-foundation-phase`; integrated baseline `c02181a`
+  remains an ancestor. Exactly 8 files, 852 insertions, 347 deletions; working
+  tree clean after the commit. Author identity recorded neutrally as the
+  configured `Copilot App <223556219+Copilot@users.noreply.github.com>` (not
+  changed, commit not rewritten). Post-commit checkpoint
+  `multitunnel-checkpoint-22-postcommit` verified: bundle okay, 20 manifest
+  entries, 0 mismatches. NO push, tag, merge, publication or history rewrite.
+- Execution 23 (2026-12-08) reconciled this file and the LEDGER with the commit
+  above; documentation only, no source change.
+
 ## Next actions
 1. Merge this docs closeout PR (branch s26-closeout-docs) once all four
    required CI checks are green; then harness/backup.sh s26-closeout
