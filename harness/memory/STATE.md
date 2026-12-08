@@ -32,6 +32,40 @@
   UNCHANGED: tag → 8f51e58, 3 assets, digests match the 2026-12-02
   LEDGER record (zip 903a6154…, x86_64 9e300757…, aarch64 36c21a3b…).
 
+## Execution 21 (2026-12-08) - UI foundation
+- Branch `feat/ui-foundation-phase` at `ea82c94` + uncommitted UI-10/UI-25 work
+  in `crates/mt-app/src/{theme.rs,screens.rs,app.rs}`.
+- UI-07 COMPLETION LANDS HERE TOO: `ea82c94` references `empty_states::*` without
+  defining the module, so it does not build on its own. The Foundation commit
+  adds the module and the five screen integrations.
+- UI-10 DONE: 11 shared text-role helpers in `theme.rs`; 55 inline
+  size/color sites converted in `screens.rs` (68 helper call sites in total);
+  both scaffolds use `screen_title`.
+- UI-25 PARTIAL BY DESIGN: iced 0.13 has no focus traversal, focus ring or
+  accessibility tree, so Tab order / focus visibility / accessible names cannot
+  be implemented with public APIs. Shipped an Escape safety net (topmost overlay
+  dismissal, one layer per press) with 4 tests. Do NOT claim full keyboard
+  accessibility.
+- UI-12 DECIDED (D35): keep the public-API tooltip + inline captions (A/C);
+  `advanced` NOT enabled (B rejected - no focus manager). Tooltip is hover-only.
+- CRITICAL GUI CRASH FIXED: `empty_state` filled the scroll axis inside page
+  scrollables -> iced panic on real launch. Now `Length::Shrink`. The headless
+  `--smoke` path cannot catch layout panics (it never enters the iced runtime).
+- GATES: fmt clean; diff --check clean; workspace 588/0; clippy --all-targets
+  clean; release build OK; `--smoke` exit 0 (debug+release); real GUI launch
+  alive 8-10 s with empty stderr (debug+release).
+- INDEPENDENT ACCEPTANCE: PASS. Two read-only audit rounds; all High/Medium
+  findings fixed and re-verified (Escape keeps an in-flight import preview / a
+  saving Edit draft - 2 more tests; help_icon is a non-interactive container and
+  sits beside its control; duplicate always-on-top switch removed; stale comments
+  corrected). Open Low/Info: paste text survives paste-preview Escape; Escape
+  auto-repeat dismisses per tick; ~70 inline text sites (mostly component labels).
+- Xvfb rig pixel check: DEFERRED (no rig on this host); owed before the next
+  release because the Settings rows shifted.
+- EXECUTION 22 (2026-12-08) PRE-COMMIT AUDIT: independent review verdict COMMIT
+  WITH NOTES - all notes addressed (UI-07 scope stated; em-dashes restored in 6
+  user-visible strings; duplicate banner comment removed; counts corrected;
+  Xvfb check recorded as deferred). Commit awaits explicit user authorization.
 ## Next actions
 1. Merge this docs closeout PR (branch s26-closeout-docs) once all four
    required CI checks are green; then harness/backup.sh s26-closeout

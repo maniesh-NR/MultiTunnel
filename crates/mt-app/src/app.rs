@@ -393,6 +393,11 @@ pub enum Message {
     TitleContext,
     /// A click landed outside the open window menu (close it).
     TitleContextDismiss,
+    /// UI-25: the Escape key was pressed - dismiss the topmost overlay
+    /// (window menu, Edit dialog, import preview, paste preview) or disarm
+    /// the two-click reset. iced 0.13 has no widget focus traversal, so
+    /// this is the keyboard safety net for mouse-only dismiss paths.
+    Escape,
     /// A window-menu entry was picked.
     TitleMenu(TitleMenuItem),
     /// "always on top" toggled (window menu or Settings).
@@ -2748,6 +2753,31 @@ impl App {
                 ));
             }
             Message::TitleContextDismiss => self.title_menu = None,
+            Message::Escape => {
+                // Dismiss exactly ONE layer per press, topmost first, so a
+                // user can back out of stacked overlays one Escape at a time.
+                if self.title_menu.take().is_some() {
+                    // window menu closed
+                } else if self.edit.is_some() {
+                    // A saving draft stays open: the write is already in
+                    // flight and its EditSaved result needs the dialog for
+                    // the error path; otherwise close like EditCancel.
+                    if !self.edit.as_ref().is_some_and(|d| d.saving) {
+                        self.edit = None;
+                    }
+                } else if self.settings_import_preview.is_some() {
+                    // While an apply is in flight the preview is the retry
+                    // surface; keep it until the apply resolves.
+                    if !self.settings_import_busy {
+                        self.settings_import_preview = None;
+                        self.settings_status = Some("settings import cancelled".to_string());
+                    }
+                } else if self.paste_preview.take().is_some() {
+                    // paste preview dismissed; the paste field is untouched
+                } else {
+                    self.reset_armed = false;
+                }
+            }
             Message::TitleMenu(item) => {
                 self.title_menu = None;
                 return match item {
@@ -3011,6 +3041,13 @@ impl App {
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                     iced::mouse::Button::Left,
                 )) => Some(Message::WheelReleased),
+                // UI-25: Escape dismisses the topmost overlay. iced 0.13 has
+                // no widget focus traversal or focus-ring API, so this is the
+                // keyboard path for every mouse-only "close" affordance.
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Message::Escape),
                 _ => None,
             }),
             tray_events,
@@ -5235,5 +5272,107 @@ mod tests {
         let groups = app.adapter_groups();
         let labels: Vec<&str> = groups.iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(labels, vec!["Wired", "Wireless"]);
+    }
+    /// UI-25: Escape dismisses exactly ONE overlay per press, topmost first,
+    /// so stacked layers can be backed out one keypress at a time.
+    #[cfg(feature = "mock")]
+    #[test]
+    fn escape_dismisses_one_overlay_per_press() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::new(service, Flags::default());
+
+        // Nothing open: a no-op that must not panic.
+        drop(app.update(Message::Escape));
+
+        // The window menu sits above an armed destructive reset.
+        app.title_menu = Some(iced::Point::new(10.0, 44.0));
+        app.reset_armed = true;
+        drop(app.update(Message::Escape));
+        assert!(app.title_menu.is_none(), "topmost overlay closed");
+        assert!(app.reset_armed, "only one layer per press");
+
+        // The next press reaches the reset arming.
+        drop(app.update(Message::Escape));
+        assert!(!app.reset_armed, "two-click reset disarmed");
+    }
+
+    /// UI-25: Escape cancels the Edit dialog (same as EditCancel) and the
+    /// settings-import preview, leaving persisted settings untouched.
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn escape_cancels_edit_and_import_preview() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::init_async(service, Flags::default()).await;
+        let id = app.profiles[0].id.clone();
+
+        drop(app.update(Message::EditServer(id.clone())));
+        let details = app.service.profile_details(&id).await.expect("details");
+        drop(app.update(Message::EditLoaded(id, Ok(details))));
+        assert!(app.edit.is_some(), "dialog open");
+        drop(app.update(Message::Escape));
+        assert!(app.edit.is_none(), "Escape closes the Edit dialog");
+
+        let original = app.settings.clone();
+        let target = SettingsView {
+            theme_seed: 0xABCDEF,
+            ..SettingsView::default()
+        };
+        let json = settings_io::export_json(&target, "0.17.0", 1).expect("export");
+        let preview = settings_io::parse_preview(&json, "portable.json", &original).expect("parse");
+        drop(app.update(Message::SettingsImported(Ok(Some(preview)))));
+        assert!(app.settings_import_preview.is_some());
+        drop(app.update(Message::Escape));
+        assert!(app.settings_import_preview.is_none(), "preview dismissed");
+        assert_eq!(app.settings, original, "nothing was applied");
+    }
+
+    /// Execution 21 acceptance (audit High): while an apply is in flight the
+    /// preview is the retry surface, so Escape must leave it (and the busy
+    /// flag) alone; the failure path still finds it for a retry.
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn escape_keeps_import_preview_while_apply_in_flight() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::init_async(service, Flags::default()).await;
+        let original = app.settings.clone();
+        let target = SettingsView {
+            theme_seed: 0x123456,
+            ..SettingsView::default()
+        };
+        let json = settings_io::export_json(&target, "portable.json", 1).expect("export");
+        let preview = settings_io::parse_preview(&json, "portable.json", &original).expect("parse");
+        drop(app.update(Message::SettingsImported(Ok(Some(preview)))));
+        drop(app.update(Message::SettingsImportConfirmed));
+        assert!(app.settings_import_busy, "apply in flight");
+
+        drop(app.update(Message::Escape));
+        assert!(
+            app.settings_import_preview.is_some(),
+            "in-flight preview kept for the retry path"
+        );
+        assert!(app.settings_import_busy, "busy flag untouched");
+        assert_eq!(app.settings, original, "nothing applied yet");
+    }
+
+    /// Execution 21 acceptance (audit Low): Escape does not discard an Edit
+    /// draft whose save is already in flight; EditSaved still has a dialog.
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn escape_keeps_edit_dialog_while_saving() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::init_async(service, Flags::default()).await;
+        let id = app.profiles[0].id.clone();
+
+        drop(app.update(Message::EditServer(id.clone())));
+        let details = app.service.profile_details(&id).await.expect("details");
+        drop(app.update(Message::EditLoaded(id, Ok(details))));
+        drop(app.update(Message::EditSave));
+        assert!(
+            app.edit.as_ref().is_some_and(|d| d.saving),
+            "save in flight"
+        );
+
+        drop(app.update(Message::Escape));
+        assert!(app.edit.is_some(), "saving draft stays open");
     }
 }

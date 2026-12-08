@@ -807,3 +807,42 @@ observability. Follow-up: init tracing in the tests and correlate one
 wedge. A stall-CLOSE dropped by a blackout outliving both grace
 windows still leaves a no-gap peer's read hanging until its app gives
 up (D32 item 4, unchanged).
+
+## D35 - Execution 21: UI-10 hierarchy helpers, UI-25 keyboard limits, UI-12 help approach (2026-12-08)
+
+1. UI-10: text roles are expressed ONLY through the `theme.rs` helpers
+   (`screen_title`, `section_heading`, `card_heading`, `primary_text`,
+   `secondary_text`, `metadata_text`, `small_metadata_text`, `warning_text`,
+   `error_text`, `success_text`, `hint_text`). Each helper binds exactly one M3
+   type-scale role and one M3 color role. Screens must not reintroduce inline
+   `text(...).size(...).color(...)` pairs for these roles; component-internal
+   labels (button/chip/table/graph text) keep their widget-level styles.
+2. UI-25: iced 0.13 has no focus traversal, no focus-ring API and no
+   accessibility tree. Full keyboard accessibility is NOT claimed. The app
+   ships an Escape safety net (topmost overlay dismissal, one layer per press)
+   because every dismiss affordance was mouse-only. Tab order, focus visibility
+   and accessible names remain open until a framework upgrade (iced >= 0.14
+   AccessKit) or an `advanced` custom-widget layer; the latter was evaluated
+   and rejected for this execution (no focus manager even with `advanced`).
+3. UI-12: approach C (existing public-API tooltip + visible inline captions)
+   is the shipped decision. Enabling `advanced` (approach B) adds widget
+   internals but no accessibility or focus benefit, so it stays OFF. Tooltip
+   copy must state it is hover-only.
+4. GUI verification contract addition: `mt-app --smoke` exercises model/update/
+   view construction but NEVER the iced runtime, so layout panics (scroll-axis
+   fill) are invisible to it. Every GUI-affecting change also needs a real
+   launch smoke: start the binary, confirm the process stays alive with empty
+   stderr, then terminate.
+5. The empty-state crash (height Fill inside a page scrollable) is the
+   precedent for rule 4: fixed by making `empty_state` content-sized
+   (`Length::Shrink`); empty states live inside scrollables by design.6. Acceptance outcome (Execution 21): PASS after two audit rounds. Rule
+   added: an iced 0.13 utton without on_press renders Status::Disabled,
+   so non-interactive affordances (help icons) must be containers, and every
+   help icon sits in a ow! beside the control it explains. Row-wrapping
+   existing controls must be diffed for duplicates (the always-on-top switch
+   was briefly rendered twice).
+7. Foundation baseline: the Execution 22 commit, not `ea82c94`. `ea82c94`
+   references `empty_states::*` without defining the module and does not build
+   on its own; a stage is only "complete" once the tree builds and passes the
+   full gate. Low-severity findings are deferred, not patched, when the fix adds
+   a new failure mode (Escape auto-repeat: a key-release latch can stick).

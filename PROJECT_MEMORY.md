@@ -425,6 +425,14 @@
   2026-11-20 while CI + 408 loaded local runs were green — if it recurs,
   capture the hung job's logs BEFORE rerunning).
 
+- **UI foundation (Execution 21, 2026-12-08)**: visual hierarchy is helper-only
+  (`theme.rs`: screen_title / section_heading / card_heading / primary_text /
+  secondary_text / metadata_text / small_metadata_text / warning_text /
+  error_text / success_text / hint_text; 55 inline sites converted, 68 helper
+  call sites in total). iced 0.13
+  has NO focus traversal, focus ring or accessibility tree - keyboard
+  accessibility is NOT claimed; an Escape safety net dismisses the topmost
+  overlay one layer per press. `advanced` stays OFF (D35).
 ## Verification Contracts
 
 Every change closes only after ALL of these (CI runs them too):
@@ -432,12 +440,16 @@ Every change closes only after ALL of these (CI runs them too):
 1. `cargo fmt --all -- --check` — clean.
 2. `cargo clippy --workspace --all-targets -- -D warnings` — clean, host AND
    windows-gnu (use cargo/zig-cc shims in `cargo/`).
-3. `cargo test --workspace` — 0 failed (current baseline: 396 tests; E2E rig
+3. `cargo test --workspace` — 0 failed (current baseline: 588 tests; E2E rig
    `tests/e2e_real_xray.rs` gated by `MT_E2E_XRAY=1`).
 4. Vendored iced tests: 6/0 green.
 5. `cargo zigbuild --release --target x86_64-pc-windows-gnu --workspace` —
    PE32+ ×4 (multitunnel, tray, mt-app, mt-merge-server) + linux ELF.
-6. GUI: `mt-app --smoke` exit 0; visual changes verified in the Xvfb rig
+6. GUI: `mt-app --smoke` exit 0 AND a real launch smoke (start the binary,
+   process stays alive with empty stderr, then terminate) - `--smoke` never
+   enters the iced runtime, so layout panics are invisible to it (Execution 21
+   lesson: `empty_state` filled a scrollable axis and crashed only on real
+   launch). Visual changes verified in the Xvfb rig
    (`scripts/gui_drive.py`, pixel-verified, sf=1.0 AND sf=1.5).
 7. GUI-affecting bugs: reproduce FIRST in the rig, fix, re-verify (no symptom
    patches); user-reported crashes get a regression test.

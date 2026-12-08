@@ -570,3 +570,83 @@ D33) + the D.6/D.7 closeout (D34). The run #169 domain_targets wedge
 (S19-documented flake) was retriggered by the established empty-commit
 ritual (7a28b36 — GitHub's rerun-failed-jobs stays unused per repo
 convention); #170 4/4 green.
+
+## S29 - UI foundation: visual hierarchy + keyboard safety net (Execution 21) `[x]`
+
+Scope: UI-10 (systematic visual hierarchy), UI-25 (keyboard/accessibility) and
+UI-12 (help approach decision), on `feat/ui-foundation-phase` atop `ea82c94`.
+The same commit also completes UI-07: `ea82c94` references
+`empty_states::no_adapters_status()` / `no_adapters()` but does not define the
+`empty_states` module, so that commit does not build on its own. The
+`empty_states` module, the Servers/Routing/Logs/Status integrations and the
+`Length::Shrink` fix below land here; `ea82c94` is not a buildable "UI-07
+complete" point.
+
+### UI-10 - visual hierarchy
+- Shared helpers in `crates/mt-app/src/theme.rs`: `screen_title`,
+  `section_heading`, `card_heading`, `primary_text`, `secondary_text`,
+  `metadata_text`, `small_metadata_text`, `warning_text`, `error_text`,
+  `success_text`, `hint_text`. Each returns `iced::widget::Text` carrying one
+  M3 type-scale role and one M3 color role.
+- 55 inline `text(...).size(...).color(...)` sites in `screens.rs` were replaced
+  by helper calls; `screens.rs` now has 68 helper call sites in total (some
+  predate the conversion, e.g. in the UI-07 empty state). Both screen
+  scaffolds render `screen_title`.
+- Intended visual deltas from the conversion: screen titles moved from
+  `headline_s` to `title_l`; the Status card's profile and meta lines are now
+  neutral body text (the `state` headline above them keeps the state color, so
+  status is not colour-only); the Edit dialog's REALITY label moved from
+  `label_l` to `label_m`.
+- Helpers take `impl Into<String>` so content is owned; the first cut returned
+  `Text<'a>` tied to a borrowed `&str` and hit E0515 at the scaffold return.
+- Component-internal labels (buttons, chips, table cells, graph labels) keep
+  their widget styles; the converted roles no longer carry arbitrary pairs.
+
+### UI-25 - keyboard safety net
+- iced 0.13 has NO widget focus traversal, NO focus-ring API and NO
+  accessibility tree (no AccessKit in iced 0.13.1). Tab/Shift-Tab order, focus
+  visibility and accessible names are therefore NOT implementable through
+  public APIs in this version - documented, not claimed as done.
+- Implemented: `Message::Escape` dismisses the topmost overlay (window menu,
+  Edit dialog, settings-import preview, paste preview) or disarms the
+  two-click reset, exactly one layer per press; wired via
+  `iced::event::listen_with` on `KeyPressed` Escape. Tests:
+  `escape_dismisses_one_overlay_per_press`, `escape_cancels_edit_and_import_preview`.
+
+### UI-12 - help approach decision (D35)
+- A (existing public APIs: tooltips + help icons) and C (inline accessible
+  help) are the same shipped path; B (enable `advanced`) was rejected because it
+  exposes widget internals but adds no focus manager. The tooltip comments were
+  corrected: the help trigger is hover-only and NOT keyboard reachable.
+
+### Critical GUI crash fixed
+- `empty_state` used `height(Length::Fill)` inside page scrollables; iced
+  panics ("scrollable content must not fill its vertical scrolling axis") on a
+  real GUI launch (Status screen, no adapters). `--smoke` never enters the iced
+  runtime, so it could not catch this. Changed to `Length::Shrink` with a comment.
+
+### Verification (2026-12-08)
+- `cargo fmt --all -- --check` clean; `git diff --check` clean (CRLF warnings only).
+- `cargo test --workspace`: 588 passed, 0 failed (584 baseline + 4 Escape tests).
+- `cargo clippy --workspace --all-targets`: clean.
+- `cargo build --release --workspace`: succeeded.
+- `mt-app --smoke`: exit 0 (debug and release); real GUI launch: process alive
+  8-10 s with empty stderr (debug and release).
+- Keyboard traversal / accessible names: NOT verified by GUI testing - not
+  possible in iced 0.13; documented limitation.
+- Xvfb rig pixel comparison (sf=1.0 and 1.5): NOT run - no rig on this Windows
+  host. DEFERRED. The Settings rows shifted when help icons moved beside their
+  controls, so a rig pass is owed before the next release; the real launch
+  smoke above shows no layout panic but is not a pixel check.
+
+- Independent acceptance: PASS after two read-only audit rounds. Fixed from the
+  audits: Escape keeps an in-flight settings-import preview and a saving Edit
+  draft (tests `escape_keeps_import_preview_while_apply_in_flight`,
+  `escape_keeps_edit_dialog_while_saving`); `help_icon` is a non-interactive
+  container (a button without `on_press` renders Disabled in iced 0.13) and
+  every icon sits in a row beside its control; a duplicate always-on-top switch
+  introduced by the row wrap was removed. Open Low/Info: paste text survives a
+  paste-preview Escape, Escape auto-repeat dismisses one layer per tick, and
+  72 inline `.size(ts.*)` sites remain in `screens.rs` - mostly component-internal
+  labels (buttons, chips, table cells, graph labels) that the convention exempts,
+  plus some secondary-role body text not yet converted (follow-up, not a defect).
