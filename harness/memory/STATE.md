@@ -1,4 +1,4 @@
-# STATE - last update: Execution 41, S29 implementation committed; acceptance open (2026-12-09)
+# STATE - last update: Execution 43, S29 complete within documented scope
 
 ## Current position
 - Stage: S26 CLOSED (PR #15 → 8f51e58) + the one-session closeout
@@ -93,8 +93,11 @@
   correlated process identity and runtime screen with each PNG, and both
   Settings runs moved 720 logical pixels. See the Execution 39 screenshot
   matrix and Execution 40 independent audit. AI-assisted review passed 8/8;
-  human visual acceptance is pending. These captures do not test Open
-  Adapters interaction or hardware reappearance.
+  the owner subsequently confirmed personal inspection and acceptance of all
+  eight original PNGs in Execution 42. Execution 43 records S29 closure.
+  These fixture-only captures do not test Open Adapters interaction, serve
+  as a reference-image comparison, or demonstrate production hardware-loss
+  recovery.
 - Native Windows gates passed on the completed 593-test full rerun after a
   domain-target timeout in the initial run. The recurring failures are open
   under the roadmap's **S26 follow-up - mt-bond integration deadlines**.
@@ -102,15 +105,16 @@
   `multitunnel-checkpoint-39-status-empty-state-remediation`,
   `multitunnel-checkpoint-40-precommit-audit`, and
   `multitunnel-checkpoint-41-commit-and-reconciliation`.
+- Owner confirmation and closeout: `multitunnel-checkpoint-42-foundation-closeout-audit`
+  and `multitunnel-checkpoint-43-s29-closure-integration-readiness`.
 
 ## Next actions
 
-1. Obtain explicit owner human acceptance of the eight original Execution 39
-   PNGs and record it before closing S29. The documented visual check is for
-   the deterministic mock states; it does not establish production behavior.
+1. S29 and the documented Foundation implementation scope are complete.
+   Verify required checks for the exact integration candidate before merging;
+   S29 closure does not establish merge or release readiness.
 2. Keep keyboard accessibility beyond Escape and the existing non-blocking
-   UI improvements deferred. Foundation closeout and any merge require
-   separate authorization.
+   UI improvements deferred. Any merge requires separate authorization.
 3. Investigate the `mt-bond` deadlines before declaring release readiness;
    explicitly assess the unresolved risk for merge readiness.
 

@@ -591,9 +591,10 @@ convention); #170 4/4 green.
   isolated S29 implementation commit; review this unresolved risk explicitly
   for merge readiness and investigate before declaring release readiness.
 
-## S29 - UI foundation: visual hierarchy + keyboard safety net (Execution 21) `[ ]`
+## S29 - UI foundation: visual hierarchy + keyboard safety net (Execution 21) `[x]`
 
-Foundation implementation committed; follow-up visual acceptance remains open.
+Foundation implementation and documented visual acceptance complete. This
+status does not establish merge or release readiness.
 
 Scope: UI-10 (systematic visual hierarchy), UI-25 (keyboard/accessibility) and
 UI-12 (help approach decision), on `feat/ui-foundation-phase` atop `ea82c94`.
@@ -671,7 +672,7 @@ complete" point.
   labels (buttons, chips, table cells, graph labels) that the convention exempts,
   plus some secondary-role body text not yet converted (follow-up, not a defect).
 
-### Executions 38–41 — verification follow-up and acceptance
+### Executions 38–43 — verification follow-up and acceptance
 
 - `e40e65841cff2f094601e6ad37e14bfa1777a78f` adds the standalone
   `mt-app --fixture no-adapters` startup state. The dedicated Status card
@@ -702,8 +703,10 @@ complete" point.
   failures remain tracked under the S26 follow-up above. See
   `multitunnel-checkpoint-40-precommit-audit` for the independent audit and
   `multitunnel-checkpoint-41-commit-and-reconciliation` for the commit record.
-- **Closure pending:** record explicit owner human visual acceptance of all
-  eight original Execution 39 PNGs before marking S29 complete. AI-assisted
-  review is not human acceptance. UI-25 remains Escape-only overlay dismissal;
-  full keyboard accessibility and the existing non-blocking UI follow-ups
-  remain deferred.
+- **Closure:** in Execution 42 the owner confirmed personal inspection and
+  acceptance of all eight original Execution 39 PNGs at both scales, separate
+  from the independent AI-assisted 8/8 review. The verbatim confirmation is
+  preserved in `multitunnel-checkpoint-42-foundation-closeout-audit/01-initial/owner-acceptance.txt`.
+  Execution 43 records closure within the verified fixture scope. UI-25
+  remains Escape-only overlay dismissal; full keyboard accessibility and the
+  existing non-blocking UI follow-ups remain deferred.
