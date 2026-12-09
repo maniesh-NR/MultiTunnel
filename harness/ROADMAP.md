@@ -571,7 +571,29 @@ D33) + the D.6/D.7 closeout (D34). The run #169 domain_targets wedge
 ritual (7a28b36 — GitHub's rerun-failed-jobs stays unused per repo
 convention); #170 4/4 green.
 
-## S29 - UI foundation: visual hierarchy + keyboard safety net (Execution 21) `[x]`
+## S26 follow-up - mt-bond integration deadlines `[ ]`
+
+- **Intermittent failure with unresolved cause.** In Execution 40 the normal
+  integration suite reproduced the 60-second `domain_targets_dial_through_the_daemon`
+  timeout. Four isolated executions passed. The serialized suite passed that
+  test but hit the separate 25-second deadline in
+  `healthy_close_completes_well_inside_the_grace_period`. Serialization did
+  not establish suite reliability.
+- Execution 38 and 39 initial workspace runs also hit the domain-target
+  timeout; the completed Execution 39 full rerun passed 593 tests. These
+  passes do not establish a fix, and no evidence links the failures to S29.
+- Evidence: `multitunnel-checkpoint-38-fixture-remediation`,
+  `multitunnel-checkpoint-39-status-empty-state-remediation`, and
+  `multitunnel-checkpoint-40-precommit-audit/04-timeout/`.
+- Next: obtain phase timing for carrier setup, dial, write/half-close and EOF,
+  and correlate close, ACK and carrier events on both endpoints. Keep the
+  existing deadlines and assertions. Not an established blocker to the
+  isolated S29 implementation commit; review this unresolved risk explicitly
+  for merge readiness and investigate before declaring release readiness.
+
+## S29 - UI foundation: visual hierarchy + keyboard safety net (Execution 21) `[ ]`
+
+Foundation implementation committed; follow-up visual acceptance remains open.
 
 Scope: UI-10 (systematic visual hierarchy), UI-25 (keyboard/accessibility) and
 UI-12 (help approach decision), on `feat/ui-foundation-phase` atop `ea82c94`.
@@ -634,10 +656,8 @@ complete" point.
   8-10 s with empty stderr (debug and release).
 - Keyboard traversal / accessible names: NOT verified by GUI testing - not
   possible in iced 0.13; documented limitation.
-- Xvfb rig pixel comparison (sf=1.0 and 1.5): NOT run - no rig on this Windows
-  host. DEFERRED. The Settings rows shifted when help icons moved beside their
-  controls, so a rig pass is owed before the next release; the real launch
-  smoke above shows no layout panic but is not a pixel check.
+- The Xvfb check was deferred on this Windows host at the time. The
+  Execution 39 follow-up below supplies both scales.
 
 - Independent acceptance: PASS after two read-only audit rounds. Fixed from the
   audits: Escape keeps an in-flight settings-import preview and a saving Edit
@@ -650,3 +670,40 @@ complete" point.
   72 inline `.size(ts.*)` sites remain in `screens.rs` - mostly component-internal
   labels (buttons, chips, table cells, graph labels) that the convention exempts,
   plus some secondary-role body text not yet converted (follow-up, not a defect).
+
+### Executions 38–41 — verification follow-up and acceptance
+
+- `e40e65841cff2f094601e6ad37e14bfa1777a78f` adds the standalone
+  `mt-app --fixture no-adapters` startup state. The dedicated Status card
+  requires a loaded disconnected snapshot, an empty adapter list and bonded
+  selection, and no links. Default mock and real-service Status retain their
+  existing layouts and behavior.
+- The documented follow-up is the two-scale visual check for Foundation Status
+  and Settings, using deterministic mock states. S29 does not specify an
+  equivalent dedicated production hardware-loss layout. The original UI-07
+  Status integration remains in place; production hardware-loss or
+  reappearance behavior was not verified by these captures.
+- Execution 39 preserved eight original PNGs: default Status, no-adapters
+  Status, Settings initial and Settings scrolled, at 1920×1440 (1.0) and
+  2080×1750 (1.5). All use one ELF, SHA-256
+  `29e7babcf9ae66674855e64ee64f5119c5857c9df3ade14e4c832b6ec6fc0e93`.
+  Execution 40 reverified runtime identity, hashes and dimensions. All eight
+  decoded RGB hashes are distinct; six images match Execution 38 exactly
+  after decoding. The owner-supplied independent AI-assisted review passed
+  8/8. The originals and evidence matrix are in
+  `multitunnel-checkpoint-39-status-empty-state-remediation`.
+- The rig records executable/argv, runtime screen, current-run coordinates
+  and Settings offsets, verifies PNGs and checks for duplicates. Its :99 display
+  and Linux dependencies are host assumptions; window matching uses title and
+  viewability. It is not reference-image regression or interaction testing.
+  Source and tests establish the Open Adapters dispatch and enumeration, not
+  a replayed GUI click or adapter reappearance.
+- Native validation passed on the completed 593-test rerun; the initial
+  failures remain tracked under the S26 follow-up above. See
+  `multitunnel-checkpoint-40-precommit-audit` for the independent audit and
+  `multitunnel-checkpoint-41-commit-and-reconciliation` for the commit record.
+- **Closure pending:** record explicit owner human visual acceptance of all
+  eight original Execution 39 PNGs before marking S29 complete. AI-assisted
+  review is not human acceptance. UI-25 remains Escape-only overlay dismissal;
+  full keyboard accessibility and the existing non-blocking UI follow-ups
+  remain deferred.

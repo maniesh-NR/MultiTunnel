@@ -846,3 +846,21 @@ up (D32 item 4, unchanged).
    on its own; a stage is only "complete" once the tree builds and passes the
    full gate. Low-severity findings are deferred, not patched, when the fix adds
    a new failure mode (Escape auto-repeat: a key-release latch can stick).
+
+### D35 follow-up — S29 fixture and acceptance (Executions 38–41)
+
+- Use `mt-app --fixture no-adapters` with the standalone in-memory mock so
+  capture setup does not touch physical adapters, real-service state or
+  persistent user configuration. Show the dedicated Status card only for
+  the fixture with a loaded disconnected snapshot, zero adapter rows and
+  bonded IDs, and zero links. Production Status retains the earlier UI-07
+  integration and normal connection controls.
+- Require a real iced launch and capture the eight original Status/Settings
+  states from one verified executable at both scales. Runtime diagnostics,
+  decoded pixels and AI-assisted visual review are distinct forms of
+  evidence. These screenshots are not reference-image regression tests or
+  proof of button interaction or hardware reappearance. Record owner
+  acceptance of the originals separately before closing S29.
+- UI-25 is still one-overlay-per-Escape dismissal. iced 0.13 lacks focus
+  traversal, a focus-ring API and an accessibility tree; the visual review
+  does not establish full keyboard accessibility.

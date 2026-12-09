@@ -440,8 +440,10 @@ Every change closes only after ALL of these (CI runs them too):
 1. `cargo fmt --all -- --check` — clean.
 2. `cargo clippy --workspace --all-targets -- -D warnings` — clean, host AND
    windows-gnu (use cargo/zig-cc shims in `cargo/`).
-3. `cargo test --workspace` — 0 failed (current baseline: 588 tests; E2E rig
-   `tests/e2e_real_xray.rs` gated by `MT_E2E_XRAY=1`).
+3. `cargo test --workspace` - 0 failed (Execution 39 native Windows full rerun:
+   593 passed, 0 failed or ignored; historical Foundation baseline: 588).
+   The preceding run hit the unresolved `mt-bond` deadline tracked in the
+   roadmap. `tests/e2e_real_xray.rs` remains gated by `MT_E2E_XRAY=1`.
 4. Vendored iced tests: 6/0 green.
 5. `cargo zigbuild --release --target x86_64-pc-windows-gnu --workspace` —
    PE32+ ×4 (multitunnel, tray, mt-app, mt-merge-server) + linux ELF.
@@ -450,7 +452,11 @@ Every change closes only after ALL of these (CI runs them too):
    enters the iced runtime, so layout panics are invisible to it (Execution 21
    lesson: `empty_state` filled a scrollable axis and crashed only on real
    launch). Visual changes verified in the Xvfb rig
-   (`scripts/gui_drive.py`, pixel-verified, sf=1.0 AND sf=1.5).
+   (`scripts/gui_drive.py`, sf=1.0 AND sf=1.5). For S29, retain original
+   PNGs from one verified executable, runtime fixture/screen and Settings
+   scroll evidence, and full file and decoded RGB hashes. These are state
+   captures, not reference-image regression tests. AI-assisted review does
+   not replace the owner's visual acceptance.
 7. GUI-affecting bugs: reproduce FIRST in the rig, fix, re-verify (no symptom
    patches); user-reported crashes get a regression test.
 8. Release: tag `v*` → release.yml; verify assets by download+unzip; record in

@@ -1,4 +1,4 @@
-# STATE — rewritten at the end of every stage. Last update: Foundation Phase baseline committed and reconciled (2026-12-08)
+# STATE - last update: Execution 41, S29 implementation committed; acceptance open (2026-12-09)
 
 ## Current position
 - Stage: S26 CLOSED (PR #15 → 8f51e58) + the one-session closeout
@@ -61,8 +61,8 @@
   sits beside its control; duplicate always-on-top switch removed; stale comments
   corrected). Open Low/Info: paste text survives paste-preview Escape; Escape
   auto-repeat dismisses per tick; ~70 inline text sites (mostly component labels).
-- Xvfb rig pixel check: DEFERRED (no rig on this host); owed before the next
-  release because the Settings rows shifted.
+- Xvfb rig pixel check: deferred at this baseline; completed in Execution 39
+  (see the follow-up below).
 - EXECUTION 22 (2026-12-08) PRE-COMMIT AUDIT: independent review verdict COMMIT
   WITH NOTES - all notes addressed (UI-07 scope stated; em-dashes restored in 6
   user-visible strings; duplicate banner comment removed; counts corrected;
@@ -80,18 +80,39 @@
 - Execution 23 (2026-12-08) reconciled this file and the LEDGER with the commit
   above; documentation only, no source change.
 
+## Execution 41 (2026-12-09) - S29 follow-up
+
+- Local implementation commit `e40e65841cff2f094601e6ad37e14bfa1777a78f`
+  on `feat/ui-foundation-phase` matches the Execution 40 audited patch and
+  Execution 39 validated source. The standalone `mt-app --fixture no-adapters`
+  starts with 0 available, selected, and bonded adapters and 0 links.
+  The dedicated card is fixture-only and disconnected; real-service behavior
+  is unchanged.
+- The Xvfb deferral is resolved. Eight originals from one ELF cover default
+  and empty Status plus initial and scrolled Settings at both scales. The rig
+  correlated process identity and runtime screen with each PNG, and both
+  Settings runs moved 720 logical pixels. See the Execution 39 screenshot
+  matrix and Execution 40 independent audit. AI-assisted review passed 8/8;
+  human visual acceptance is pending. These captures do not test Open
+  Adapters interaction or hardware reappearance.
+- Native Windows gates passed on the completed 593-test full rerun after a
+  domain-target timeout in the initial run. The recurring failures are open
+  under the roadmap's **S26 follow-up - mt-bond integration deadlines**.
+- Evidence: `multitunnel-checkpoint-38-fixture-remediation`,
+  `multitunnel-checkpoint-39-status-empty-state-remediation`,
+  `multitunnel-checkpoint-40-precommit-audit`, and
+  `multitunnel-checkpoint-41-commit-and-reconciliation`.
+
 ## Next actions
-1. Merge this docs closeout PR (branch s26-closeout-docs) once all four
-   required CI checks are green; then harness/backup.sh s26-closeout
-   and push; update_memory.py at session close.
-2. Backlog (top): root-cause the RARE residual one-test outer-deadline
-   wedge (simultaneous_death #168 windows; domain_targets #169 ubuntu —
-   code-identical sibling runs green, the S19-documented flake
-   pattern; NOT the D.6 burn, which is verified gone). Suspected
-   ping/ACK-flush starvation under runner load; the integration tests
-   carry no tracing subscriber — init one (env-gated), catch a wedge on
-   a runner, correlate the trace. ~1-in-3 runs on 2026-12-05; costs an
-   empty-commit retrigger each time.
+
+1. Obtain explicit owner human acceptance of the eight original Execution 39
+   PNGs and record it before closing S29. The documented visual check is for
+   the deterministic mock states; it does not establish production behavior.
+2. Keep keyboard accessibility beyond Escape and the existing non-blocking
+   UI improvements deferred. Foundation closeout and any merge require
+   separate authorization.
+3. Investigate the `mt-bond` deadlines before declaring release readiness;
+   explicitly assess the unresolved risk for merge readiness.
 
 ## Watch items (updated)
 - ANOTHER sandbox recycle hit after the closeout docs branch was
