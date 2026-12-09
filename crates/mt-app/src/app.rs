@@ -187,6 +187,21 @@ pub enum LatencyState {
 pub struct Flags {
     /// `--smoke`: run the update loop headlessly, then exit 0.
     pub smoke: bool,
+    /// `--fixture`: select a mock fixture for deterministic testing.
+    pub fixture: Fixture,
+    /// Emit capture diagnostics; enabled only by the stand-alone mock binary.
+    #[cfg(feature = "mock")]
+    pub mock_diagnostics: bool,
+}
+
+/// Mock fixture selection for deterministic testing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fixture {
+    /// Default mock with three bonded adapters.
+    #[default]
+    Default,
+    /// No available or bonded adapters and no synthetic links.
+    NoAdapters,
 }
 
 impl Flags {
@@ -198,9 +213,26 @@ impl Flags {
         S: AsRef<str>,
     {
         let mut flags = Flags::default();
-        for a in args {
-            if a.as_ref() == "--smoke" {
+        let mut args_iter = args.into_iter().peekable();
+        while let Some(a) = args_iter.next() {
+            let s = a.as_ref();
+            if s == "--smoke" {
                 flags.smoke = true;
+            } else if s == "--fixture" {
+                flags.fixture = match args_iter.next_if(|arg| !arg.as_ref().starts_with('-')) {
+                    Some(val) => match val.as_ref() {
+                        "default" => Fixture::Default,
+                        "no-adapters" => Fixture::NoAdapters,
+                        other => {
+                            eprintln!("Unknown fixture '{}', using default", other);
+                            Fixture::Default
+                        }
+                    },
+                    None => {
+                        eprintln!("Missing fixture value, using default");
+                        Fixture::Default
+                    }
+                };
             }
         }
         flags
@@ -223,6 +255,9 @@ pub struct SmokeReport {
 pub enum Message {
     /// Periodic refresh tick (1 s subscription).
     Tick,
+    /// Settings viewport movement observed by the mock capture rig.
+    #[cfg(feature = "mock")]
+    MockSettingsScrolled(f32),
     /// A service event arrived (broadcast bridge).
     Event(ServiceEvent),
     /// Switch the active screen.
@@ -1427,6 +1462,12 @@ impl App {
                     _ => iced::Task::none(),
                 };
             }
+            #[cfg(feature = "mock")]
+            Message::MockSettingsScrolled(y) => {
+                if self.flags.mock_diagnostics && self.screen == Screen::Settings {
+                    eprintln!("GUI-RIG scroll screen=Settings offset_y={y}");
+                }
+            }
             Message::ConnectToggle(on) => {
                 let cur = self
                     .status
@@ -1456,6 +1497,21 @@ impl App {
             }
             Message::StatusLoaded(s) => {
                 self.sample_adapter_rates(&s);
+                #[cfg(feature = "mock")]
+                if self.flags.mock_diagnostics {
+                    eprintln!(
+                        "GUI-RIG state fixture={:?} screen={:?} state={:?} available={} selected={} bonded={} links={} status_empty={}",
+                        self.flags.fixture,
+                        self.screen,
+                        s.state,
+                        self.adapters.len(),
+                        self.adapters.iter().filter(|row| row.selected).count(),
+                        self.settings.bonded_adapters.len(),
+                        s.links.len(),
+                        self.screen == Screen::Status
+                            && crate::screens::status_empty_state(self, Some(&s)).is_some(),
+                    );
+                }
                 self.status = Some(s);
             }
             Message::ProfilesLoaded(p) => self.profiles = p,
@@ -4020,7 +4076,14 @@ mod tests {
     #[tokio::test]
     async fn smoke_run_drives_app_with_mock() {
         let service = Arc::new(crate::mock::MockService::new());
-        let mut app = App::init_async(service, Flags { smoke: true }).await;
+        let mut app = App::init_async(
+            service,
+            Flags {
+                smoke: true,
+                ..Flags::default()
+            },
+        )
+        .await;
         assert!(app.status.is_some());
         assert_eq!(app.profiles.len(), 3, "mock seeds three synthetic profiles");
         assert_eq!(

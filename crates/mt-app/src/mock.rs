@@ -84,6 +84,15 @@ pub struct MockService {
 impl MockService {
     /// Builds the mock with plausible defaults (settings, profiles, rules).
     pub fn new() -> Self {
+        Self::with_adapters(true)
+    }
+
+    /// Builds the disconnected S29 fixture without adapters or link telemetry.
+    pub fn new_no_adapters() -> Self {
+        Self::with_adapters(false)
+    }
+
+    fn with_adapters(seed_network: bool) -> Self {
         let (tx, _) = broadcast::channel(512);
         let profiles = seed_profiles();
         let active = profiles.first().map(|p| p.id.clone());
@@ -96,11 +105,15 @@ impl MockService {
         // Cellular) — the "one adapter hogs everything" shape the
         // balanced policy exists to fix.
         let settings = SettingsView {
-            bonded_adapters: vec![
-                "mock-wifi".to_string(),
-                "mock-ethernet".to_string(),
-                "mock-cellular".to_string(),
-            ],
+            bonded_adapters: if seed_network {
+                vec![
+                    "mock-wifi".into(),
+                    "mock-ethernet".into(),
+                    "mock-cellular".into(),
+                ]
+            } else {
+                Vec::new()
+            },
             ..SettingsView::default()
         };
         let inner = Inner {
@@ -109,13 +122,21 @@ impl MockService {
             profiles,
             rules: seed_rules(),
             settings,
-            links: seed_links(0),
+            links: if seed_network {
+                seed_links(0)
+            } else {
+                Vec::new()
+            },
             logs: VecDeque::new(),
             up_since: None,
             restarts: 0,
             gen: 0,
             rng: 0x853c_49e6_748f_ea9b,
-            adapters: seed_adapters(),
+            adapters: if seed_network {
+                seed_adapters()
+            } else {
+                Vec::new()
+            },
             occupied_ports: Vec::new(),
             settings_save_error: None,
             excluded_ports: Vec::new(),
@@ -127,7 +148,12 @@ impl MockService {
             inner: Arc::new(Mutex::new(inner)),
             tx,
         };
-        svc.log("INFO", "mock: service ready (standalone data)");
+        let ready = if seed_network {
+            "mock: service ready (standalone data)"
+        } else {
+            "mock: service ready (no-adapters fixture)"
+        };
+        svc.log("INFO", ready);
         svc
     }
 
@@ -459,6 +485,9 @@ impl MtService for MockService {
     async fn connect(&self) {
         let cancel = {
             let mut g = self.inner.lock().await;
+            if g.adapters.is_empty() {
+                return;
+            }
             if matches!(g.state, ServiceState::Connected | ServiceState::Connecting) {
                 return;
             }

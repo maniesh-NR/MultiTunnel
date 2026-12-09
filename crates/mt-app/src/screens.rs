@@ -391,14 +391,20 @@ fn scaffold<'a>(app: &'a App, title: &'a str, body: Element<'a>) -> Element<'a> 
         .padding(24)
         .width(Length::Fill)
         .max_width(980);
-    scrollable(
+    let viewport = scrollable(
         container(content)
             .width(Length::Fill)
             .align_x(iced::Alignment::Center),
     )
     .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    .height(Length::Fill);
+    #[cfg(feature = "mock")]
+    let viewport = if app.flags.mock_diagnostics && app.screen == Screen::Settings {
+        viewport.on_scroll(|view| Message::MockSettingsScrolled(view.absolute_offset().y))
+    } else {
+        viewport
+    };
+    viewport.into()
 }
 
 /// A color at reduced opacity (graph fills / grid).
@@ -458,6 +464,24 @@ enum ButtonKind {
 // Status
 // ---------------------------------------------------------------------------
 
+/// Dedicated Status presentation for the standalone, disconnected empty fixture.
+pub(crate) fn status_empty_state(
+    app: &App,
+    snapshot: Option<&mt_service::StatusSnapshot>,
+) -> Option<EmptyStateConfig> {
+    (app.flags.fixture == crate::Fixture::NoAdapters
+        && app.adapters.is_empty()
+        && app.settings.bonded_adapters.is_empty()
+        && snapshot.is_some_and(|status| {
+            status.state == ServiceState::Disconnected && status.links.is_empty()
+        }))
+    .then(|| {
+        EmptyStateConfig::no_items("⊘", "No network adapters available")
+            .with_hint("Connect a network adapter, then open Adapters to refresh the list.")
+            .with_action("Open Adapters", Message::Screen(Screen::Adapters))
+    })
+}
+
 /// Status screen (S9 / D19, D22, S13): ONE connection frame on top —
 /// tunnel state text, the connect toggle and the server picker stacked
 /// in a fixed-width left column, with the global bandwidth graph filling
@@ -469,6 +493,17 @@ enum ButtonKind {
 /// adapter rows at the space left after three stacked cards).
 pub fn status(app: &App) -> Element<'_> {
     let s = app.theme.scheme;
+    if let Some(config) = status_empty_state(app, app.status.as_ref()) {
+        let card = container(empty_state(app, config))
+            .style(t3::card(s, s.surface_container_low))
+            .width(Length::Fill)
+            .max_width(560);
+        let body = container(card)
+            .width(Length::Fill)
+            .align_x(iced::Alignment::Center);
+        return scaffold(app, "Status", body.into());
+    }
+
     let ts = app.theme.ts;
 
     let (state, state_bg, state_fg) = match app.status.as_ref().map(|x| x.state) {
@@ -3209,4 +3244,53 @@ pub fn logs(app: &App) -> Element<'_> {
     .height(Length::Fill);
 
     scaffold_fixed(app, "Logs", card.into())
+}
+
+#[cfg(all(test, feature = "mock"))]
+mod tests {
+    use super::*;
+    use crate::{Fixture, Flags, MockService};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn status_empty_fixture_shows_adapter_setup_instead_of_traffic_instructions() {
+        let flags = Flags {
+            fixture: Fixture::NoAdapters,
+            ..Flags::default()
+        };
+        let app = App::init_async(Arc::new(MockService::new_no_adapters()), flags).await;
+        let config = status_empty_state(&app, app.status.as_ref()).unwrap();
+        assert_eq!(config.title, "No network adapters available");
+        assert_eq!(
+            config.hint,
+            Some("Connect a network adapter, then open Adapters to refresh the list.")
+        );
+        assert!(matches!(
+            config.action,
+            Some(("Open Adapters", Message::Screen(Screen::Adapters)))
+        ));
+        drop(status(&app));
+
+        assert!(status_empty_state(&app, None).is_none());
+        let mut snapshot = app.status.clone().unwrap();
+        snapshot.state = ServiceState::Connecting;
+        assert!(status_empty_state(&app, Some(&snapshot)).is_none());
+    }
+
+    #[tokio::test]
+    async fn status_empty_fixture_does_not_replace_default_or_nonempty_status() {
+        let app = App::init_async(Arc::new(MockService::new()), Flags::default()).await;
+        assert!(status_empty_state(&app, app.status.as_ref()).is_none());
+        drop(status(&app));
+
+        let flags = Flags {
+            fixture: Fixture::NoAdapters,
+            ..Flags::default()
+        };
+        let app = App::init_async(Arc::new(MockService::new()), flags).await;
+        assert!(status_empty_state(&app, app.status.as_ref()).is_none());
+
+        let app = App::init_async(Arc::new(MockService::new_no_adapters()), Flags::default()).await;
+        assert!(status_empty_state(&app, app.status.as_ref()).is_none());
+    }
 }

@@ -826,7 +826,10 @@ fn cmd_gui(args: &[String]) -> Result<(), multitunnel::Error> {
 /// without a display; that surfaces as a clean `gui: ...` error exit —
 /// accepted for v0.3 (use `--smoke` for CI/headless runs).
 fn cmd_gui_inner(args: &[String]) -> Result<(), multitunnel::Error> {
-    let flags = mt_app::Flags::from_args(args.iter());
+    let flags = mt_app::Flags {
+        smoke: mt_app::Flags::from_args(args.iter()).smoke,
+        ..mt_app::Flags::default()
+    };
     let service: std::sync::Arc<dyn mt_service::MtService> =
         std::sync::Arc::new(multitunnel::RealService::new());
 

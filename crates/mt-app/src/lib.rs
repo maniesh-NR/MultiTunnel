@@ -66,7 +66,7 @@ pub mod tray_win;
 pub mod mock;
 
 pub use app::{
-    run_app, run_smoke, AdapterRow, App, EditDraft, EditField, Flags, LogFilter, Message,
+    run_app, run_smoke, AdapterRow, App, EditDraft, EditField, Fixture, Flags, LogFilter, Message,
     ParsedPreview, RuleRow, Screen, SmokeReport,
 };
 pub use theme::MtTheme;
