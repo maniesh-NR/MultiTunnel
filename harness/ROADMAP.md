@@ -585,11 +585,22 @@ convention); #170 4/4 green.
 - Evidence: `multitunnel-checkpoint-38-fixture-remediation`,
   `multitunnel-checkpoint-39-status-empty-state-remediation`, and
   `multitunnel-checkpoint-40-precommit-audit/04-timeout/`.
-- Next: obtain phase timing for carrier setup, dial, write/half-close and EOF,
-  and correlate close, ACK and carrier events on both endpoints. Keep the
-  existing deadlines and assertions. Not an established blocker to the
-  isolated S29 implementation commit; review this unresolved risk explicitly
-  for merge readiness and investigate before declaring release readiness.
+- **S26 transport remediation (Execution 53, commit 8591183):** terminal
+  handoff + session ownership correction. Failed OPEN/DATA handoff claims
+  terminal state under reorder guard; async finish_close(Error, true) after
+  release; DATA backlog reserved before enqueue, rolled back on failure;
+  instance-specific ownership (pump retains Arc<Session>; cleanup uses
+  Arc::ptr_eq); SessionRegistry with active/pending_close maps, atomic
+  conditional removal; session ID allocator stops at zero (try_update), fresh
+  bond on exhaustion; upstream pump calls account_read on DATA dequeue.
+  12 focused regressions (7 ordering + 3 handoff wire + 1 stale cleanup + 1
+  stale writer). Mutation protection: lock-held assertion. Windows 600/600,
+  WSL 633/633, mt-bond integration 11/11 both platforms. Linux Clippy
+  unavailable; Ubuntu smoke blocked by WSL ERROR_NO_SYSTEM_RESOURCES.
+- S26 follow-up remains OPEN pending exact-candidate hosted verification.
+- Next: hosted CI on Foundation PR; if green, merge; if deadline recurs,
+  obtain phase timing and correlate events. Linux Clippy and Ubuntu smoke
+  gaps to be addressed in hosted CI.
 
 ## S29 - UI foundation: visual hierarchy + keyboard safety net (Execution 21) `[x]`
 

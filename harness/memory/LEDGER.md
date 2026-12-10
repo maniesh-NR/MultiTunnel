@@ -1,6 +1,6 @@
 # LEDGER — append-only. One line per event: `<UTC timestamp> | <event>`
 
-2026-11-12T13:18Z | env | Go toolchain probe; proxy.golang.org reachable (pre-pivot)
+2026-12-10T10:00Z | s26 | S26 TRANSPORT REMEDIATION (Execution 53): terminal handoff + session ownership correction committed as 8591183 on `feat/ui-foundation-phase`. Failed OPEN/DATA handoff claims terminal state under reorder guard; async finish_close(Error, true) after release; DATA backlog reserved before enqueue, rolled back on failure; instance-specific ownership (pump retains Arc<Session>; cleanup uses Arc::ptr_eq); SessionRegistry with active/pending_close maps, atomic conditional removal; session ID allocator stops at zero (try_update), fresh bond on exhaustion; upstream pump calls account_read on DATA dequeue. 12 focused regressions (7 ordering + 3 handoff wire + 1 stale cleanup + 1 stale writer). Mutation protection: lock-held assertion. Windows 600/600, WSL 633/633, mt-bond integration 11/11 both platforms. Linux Clippy unavailable; Ubuntu smoke blocked by WSL ERROR_NO_SYSTEM_RESOURCES. S26 follow-up OPEN pending hosted CI; S29 CLOSED.
 2026-11-12T13:30Z | pivot | USER DIRECTIVE: rewrite in Rust; harness+memory on github.com/maniesh-NR/MultiTunnel; backup after every stage; parallel adversarial agents w/ consensus gates; releases to GitHub
 2026-11-12T13:45Z | env | repo exists, PUBLIC, EMPTY (ls-remote exit 0); no push credentials at that time
 2026-11-12T13:50Z | env | Rust 1.99.1 + zig 0.17.1 installed under tools/ (rootless); mingw impossible (no sudo)

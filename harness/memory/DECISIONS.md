@@ -864,3 +864,43 @@ up (D32 item 4, unchanged).
 - UI-25 is still one-overlay-per-Escape dismissal. iced 0.13 lacks focus
   traversal, a focus-ring API and an accessibility tree; the visual review
   does not establish full keyboard accessibility.
+
+### D36 — S26 transport remediation: terminal handoff + session ownership (Execution 53, 2026-12-10)
+
+Two adoption blockers from Execution 51, both resolved:
+
+**Blocker A — failed handoff can advance ACK and leak backlog.**
+Original `session_inbound` published OPEN/DATA, then released the reorder guard,
+then computed the cumulative ACK from `expected - 1`. Failed sends were ignored,
+backlog charged before enqueue, and the failed batch could ACK frames the pump
+never received. Correction (Execution 52):
+- `handoff_failed` flag set under the reorder guard on decode error or send
+  failure.
+- `closed` claimed atomically under the guard; async `finish_close(Error, true)`
+  executes after guard release.
+- DATA backlog reserved (`fetch_add`) before `send`; on `Err` the exact bytes
+  are `fetch_sub` rolled back; successful prefix preserved.
+- Failed batch stops the drain loop; `expected` advanced for the whole batch
+  but session irrevocably marked `closed` before another reader can ACK that
+  frontier.
+- Three wire regressions observe peer `CLOSE(Error)` + `PONG` with no ACK
+  covering the failed sequence.
+
+**Blocker B — cleanup could act on a replacement session.**
+Pump retained numeric ID + receiver; after await, looked up current session by
+ID. If ID was reused, cleanup could close the replacement. Correction:
+- `SessionRegistry` with `active` and `pending_close` maps under one mutex.
+- `owns(map, &Arc<Session>)` via `Arc::ptr_eq` on the current map entry.
+- Pump retains original `Arc<Session>` before awaiting; `remove_active`
+  returns `true` only if the map entry still points to that instance.
+- `flush_then_close` checks ownership before queuing terminal CLOSE.
+- Allocator exhaustion: `next_session_id.try_update` returns `Err` at zero;
+  `open_local_session` surfaces "session IDs exhausted; a fresh bond is
+  required". No tombstone registry needed.
+- Upstream pump calls `account_read(bytes.len())` on each DATA dequeue.
+
+12 focused regressions (7 original ordering + 3 handoff wire + 1 stale cleanup
++ 1 stale writer). Mutation protection: `PUBLISH_LOCK_HELD` assertion catches
+publication-outside-lock regression. Windows 600/600, WSL 633/633, mt-bond
+integration 11/11 both platforms. S26 follow-up remains OPEN pending hosted CI;
+S29 CLOSED.

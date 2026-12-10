@@ -1,36 +1,33 @@
 # STATE - last update: Execution 43, S29 complete within documented scope
 
 ## Current position
-- Stage: S26 CLOSED (PR #15 → 8f51e58) + the one-session closeout
-  complete: residual CI root cause fixed (D.6 close-flush ACK liveness,
-  PR #16 → cb5b880), parked-frame memory growth capped (D.7, same PR),
-  v0.19.0 version mismatch corrected as v0.19.1 (PR #17 → 334017e, tag
-  v0.19.1 on 334017e). Main HEAD 334017e; main CI #171 4/4 green;
-  release run #30 triggered by the tag.
-- v0.19.1 content: everything since v0.18.0 — S25 (b5bf3b0 +
-  183cd55), S26 (R1–R5 + stale-writer D33) + D.6/D.7 closeout (D34).
-  Compiled identity verified pre-tag: `multitunnel version` →
-  "multitunnel 0.19.1", CLI banner 0.19.1, mt-app embeds 0.19.1 with
-  zero 0.18.0 strings, `mt-app --smoke` exit 0.
-- Workspace 564/0; fmt + clippy --workspace -D warnings clean; mt-bond
-  integration 11/11 ×5 (3 serial ~18 s + 2 parallel ~11 s — was
-  90.9 s before D.6: the systematic 30 s close-flush grace burn is
-  GONE, both OS runners now finish the suite in ≤8 s).
-- v0.19.0, its tag, release and assets are UNTOUCHED (owner decision);
-  the mismatch is documented (tag cut from a tree whose manifest still
-  said 0.18.0 — the bump-before-tag convention was missed in the S26
-  rush; every previous release bumped first: v0.17.0→cae3f87,
-  v0.18.0→f12e013).
-- RELEASE VERIFIED (2026-12-05, post-tag audit in a fresh sandbox):
-  run #30 (47508379867, tag v0.19.1 → 334017e) SUCCESS, both legs; 3
-  assets download-verified — multitunnel.exe PE32+ x64 identifies as
-  0.19.1 (7 strings, e.g. "MultiTunnel 0.19.1 diagnostics"), ZERO
-  0.18.0 strings, tray PE32+ x64, both merge-server ELFs
-  digest-verified (aarch64 d098830b…, x86_64 7c8d0119…, zip cd42c105…
-  — match the release API digests); release notes hand-patched via the
-  API (4708 chars, the v0.18.0 notes format). v0.19.0 re-audited
-  UNCHANGED: tag → 8f51e58, 3 assets, digests match the 2026-12-02
-  LEDGER record (zip 903a6154…, x86_64 9e300757…, aarch64 36c21a3b…).
+- Stage: S26 transport remediation IMPLEMENTED AND LOCALLY VERIFIED
+  (Execution 53, commit 8591183 on `feat/ui-foundation-phase`). The S26
+  follow-up remains OPEN pending exact-candidate hosted verification.
+  The S26 carrier-lifecycle race (R1-R5) was fixed in PR #15; the D.6/D.7
+  closeout fixed the residual CI wedges in PR #16; the v0.19.0 version
+  mismatch corrected as v0.19.1 in PR #17.
+- Execution 53 adds the terminal handoff and session ownership
+  corrections: failed OPEN/DATA handoff claims terminal state under the
+  reorder guard; async finish_close(Error, true) after release; DATA
+  backlog reserved before enqueue, rolled back on failure; instance-
+  specific session ownership (pump retains original Arc<Session>;
+  cleanup uses Arc::ptr_eq); SessionRegistry with active/pending_close
+  maps and atomic conditional removal; session ID allocator stops at
+  zero (try_update), fresh bond required on exhaustion; upstream pump
+  calls account_read on DATA dequeue.
+- 12 focused regressions: 7 original ordering + 3 handoff wire (failed
+  OPEN, failed DATA, partial batch) + 1 stale cleanup + 1 stale writer.
+  Mutation protection: structural lock-held assertion catches publication-
+  outside-lock regression.
+- Windows: fmt clean, diff-check clean, 600/600 workspace, clippy -D
+  warnings clean, release build OK, mt-bond integration 11/11.
+- WSL: 633/633 workspace (--test-threads=2), mt-bond integration 11/11.
+- Linux Clippy unavailable (component not installed); Ubuntu CLI smoke
+  blocked by WSL ERROR_NO_SYSTEM_RESOURCES. Both are documented gaps for
+  hosted CI.
+- S29 CLOSED (Execution 43). Foundation branch `feat/ui-foundation-phase`
+  at 8591183. No push, merge, or release yet.
 
 ## Execution 21 (2026-12-08) - UI foundation
 - Branch `feat/ui-foundation-phase`. The UI-10/UI-12/UI-25 work in
