@@ -252,7 +252,7 @@ impl BondOutbound {
         budget: Duration,
     ) -> anyhow::Result<BondStream> {
         self.ensure_carriers(budget).await?;
-        let (session, rx) = self.endpoint.open_local_session();
+        let (session, rx) = self.endpoint.open_local_session()?;
         self.endpoint.open_remote(&session, target).await?;
         Ok(BondStream {
             endpoint: Arc::clone(&self.endpoint),

@@ -494,6 +494,8 @@ pub(crate) struct Session {
     /// pump takes it when the new-session notifier fires.
     inbound_tx: mpsc::UnboundedSender<Inbound>,
     inbound_rx: Mutex<Option<mpsc::UnboundedReceiver<Inbound>>>,
+    #[cfg(test)]
+    close_rx_after_next_data: AtomicBool,
     /// Bytes queued for the app that the app has not read yet.
     backlog: AtomicUsize,
     /// Server-side: session creation time (pending-open zombie sweep).
@@ -521,6 +523,34 @@ struct AckCoalescer {
     last_sent: u64,
 }
 
+#[derive(Default)]
+struct SessionRegistry {
+    active: HashMap<u32, Arc<Session>>,
+    // Only final CLOSE tasks inside their bounded delivery window. Reusing
+    // an ID revokes the previous task's permission to enqueue, permanently.
+    pending_close: HashMap<u32, Arc<Session>>,
+}
+
+fn owns(map: &HashMap<u32, Arc<Session>>, session: &Arc<Session>) -> bool {
+    map.get(&session.id)
+        .is_some_and(|owner| Arc::ptr_eq(owner, session))
+}
+
+impl SessionRegistry {
+    fn insert(&mut self, session: &Arc<Session>) {
+        self.pending_close.remove(&session.id);
+        self.active.insert(session.id, Arc::clone(session));
+    }
+
+    fn remove_active(&mut self, session: &Arc<Session>) -> bool {
+        if !owns(&self.active, session) {
+            return false;
+        }
+        self.active.remove(&session.id);
+        true
+    }
+}
+
 impl Session {
     fn new(id: u32) -> Arc<Self> {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -532,6 +562,8 @@ impl Session {
             last_progress: Mutex::new(Instant::now()),
             inbound_tx: tx,
             inbound_rx: Mutex::new(Some(rx)),
+            #[cfg(test)]
+            close_rx_after_next_data: AtomicBool::new(false),
             backlog: AtomicUsize::new(0),
             created: Mutex::new(None),
             ack_coalesce: Mutex::new(AckCoalescer::default()),
@@ -629,7 +661,7 @@ pub(crate) struct Endpoint {
     /// S14: assignment/inbound rate EWMA state (sweeper-written,
     /// pick_carrier-read).
     rates: Mutex<RateState>,
-    sessions: Mutex<HashMap<u32, Arc<Session>>>,
+    sessions: Mutex<SessionRegistry>,
     /// Monotonic LOCAL session id (client side; starts at 1).
     next_session_id: AtomicU32,
     /// Server mode: notifies the daemon pump of newly announced sessions.
@@ -675,7 +707,7 @@ impl Endpoint {
             rr: AtomicU64::new(0),
             carrier_policy,
             rates: Mutex::new(RateState::default()),
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(SessionRegistry::default()),
             next_session_id: AtomicU32::new(1),
             new_session_tx: Mutex::new(None),
             shutdown,
@@ -706,7 +738,7 @@ impl Endpoint {
             rr: AtomicU64::new(0),
             carrier_policy: mt_net::MergePolicy::Balanced,
             rates: Mutex::new(RateState::default()),
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(SessionRegistry::default()),
             next_session_id: AtomicU32::new(1),
             new_session_tx: Mutex::new(None),
             shutdown,
@@ -987,6 +1019,18 @@ impl Endpoint {
             .cloned()
     }
 
+    /// Test-only: drive one frame read from a duplex carrier straight through
+    /// the real routing path, so a probe can control carrier-reader scheduling.
+    #[cfg(test)]
+    pub(crate) async fn read_ordering_probe(
+        self: &Arc<Self>,
+        carrier: usize,
+        mut reader: tokio::io::DuplexStream,
+    ) -> anyhow::Result<()> {
+        let frame = frame::read_frame(&mut reader).await?;
+        self.handle_frame(carrier, frame).await
+    }
+
     /// Frame routing (see module docs for the sequencing rules).
     async fn handle_frame(
         self: &Arc<Self>,
@@ -1073,7 +1117,13 @@ impl Endpoint {
                     // ends, the reverse stream keeps flowing until OUR
                     // final CLOSE. The session stays open.
                     s.write_closed.store(true, Ordering::Relaxed);
-                    let _ = s.inbound_tx.send(Inbound::Eof(CloseReason::Eof));
+                    let _sent = s.inbound_tx.send(Inbound::Eof(CloseReason::Eof));
+                    #[cfg(test)]
+                    let _ = crate::daemon::ordering_probe::HALF_CLOSE_ENQUEUE.try_with(|result| {
+                        if let Some(result) = result.take() {
+                            let _ = result.send(_sent.is_ok());
+                        }
+                    });
                 } else {
                     // Full close (peer-initiated — never notify back).
                     self.close_session(&s, reason, false).await;
@@ -1109,100 +1159,200 @@ impl Endpoint {
         // Bounded by REORDER_PAUSE_MAX (soft insert, at most one frame
         // of overshoot per budget) and by the stall sweeper.
         let payload = frame.payload;
+        // Test-only: a probe may pause an accepted OPEN before it is inserted so
+        // that a later DATA frame can be read first. The pause is deliberately
+        // OUTSIDE the reorder lock: holding a std Mutex across an await would
+        // make the reader future non-Send (and deadlock the probe).
+        #[cfg(test)]
+        let mut open_gate_enqueued: Option<tokio::sync::oneshot::Sender<bool>> = None;
+        #[cfg(test)]
+        if let Some(gate) = crate::daemon::ordering_probe::OPEN_GATE
+            .try_with(|gate| gate.take())
+            .ok()
+            .flatten()
+        {
+            let _ = gate.claimed.send(());
+            gate.resume.await?;
+            open_gate_enqueued = Some(gate.enqueued);
+        }
         let mut waited = Duration::ZERO;
-        let insert_result = loop {
-            let fits = {
-                let reorder = lock(&session.reorder);
-                !reorder.would_overflow(payload.len())
-            };
-            if fits {
-                break {
-                    let mut reorder = lock(&session.reorder);
-                    reorder.insert(frame.seq, payload)
-                };
+        let mut ack_bytes_opt = None;
+        let mut overflowed = false;
+        let mut handoff_failed = false;
+        loop {
+            // One reorder-lock scope for the capacity probe, the insert and the
+            // synchronous publication of every payload it delivers. No await
+            // happens inside this scope, so a concurrent carrier reader of the
+            // same session cannot publish a later DATA frame before an
+            // already-accepted OPEN.
+            //
+            // Lock hierarchy (do not invert): reorder → last_progress →
+            // ack_coalesce. The channel send is safe under the guard only
+            // because the pump channel is unbounded (send never awaits).
+            {
+                let mut reorder = lock(&session.reorder);
+                if session.closed() {
+                    return Ok(());
+                }
+                let fits = !reorder.would_overflow(payload.len());
+                if fits || waited >= REORDER_PAUSE_MAX || self.is_shutting_down() {
+                    if !fits && waited >= REORDER_PAUSE_MAX {
+                        tracing::warn!(
+                            session = session.id,
+                            waited_ms = waited.as_millis() as u64,
+                            "bond reorder overflow — pause budget exhausted"
+                        );
+                    }
+                    // `would_overflow` and `insert` share this guard, so the
+                    // Overflow arm below is unreachable for a fitting frame — no
+                    // benign probe/insert race can tear the session down.
+                    let delivered = match reorder.insert(frame.seq, payload) {
+                        Ok(delivered) => delivered,
+                        Err(ReorderError::Overflow) => {
+                            overflowed = true;
+                            break;
+                        }
+                    };
+                    let made_progress = !delivered.is_empty();
+                    for payload in delivered.0 {
+                        // The first in-order payload of a server session is the OPEN
+                        // target; everything after is DATA.
+                        if self.is_server && !session.opened_delivered.load(Ordering::Relaxed) {
+                            let target = match frame::decode_target(&payload) {
+                                Ok(target) => target,
+                                Err(error) => {
+                                    // A malformed OPEN is a failed startup: without a
+                                    // target the pump can never dial, and marking the
+                                    // session opened would hide it from the zombie
+                                    // sweep too. Reap it and notify the peer.
+                                    tracing::warn!(
+                                        session = session.id,
+                                        error = %error,
+                                        "bond OPEN target decode failed — closing session"
+                                    );
+                                    handoff_failed = true;
+                                    break;
+                                }
+                            };
+                            #[cfg(test)]
+                            let lock_held = crate::daemon::ordering_probe::PUBLISH_LOCK_HELD
+                                .try_with(|result| result.take())
+                                .ok()
+                                .flatten();
+                            #[cfg(test)]
+                            if let Some(result) = lock_held {
+                                // We are inside the reorder guard: a same-thread
+                                // try_lock must fail while the lock is held.
+                                let held = session.reorder.try_lock().is_err();
+                                let _ = result.send(held);
+                            }
+                            let sent = session.inbound_tx.send(Inbound::Opened(target));
+                            #[cfg(test)]
+                            if let Some(enqueued) = open_gate_enqueued.take() {
+                                let _ = enqueued.send(sent.is_ok());
+                            }
+                            if sent.is_err() {
+                                handoff_failed = true;
+                                break;
+                            }
+                            session.opened_delivered.store(true, Ordering::Relaxed);
+                        } else {
+                            let len = payload.len();
+                            session.backlog.fetch_add(len, Ordering::Relaxed);
+                            let sent = session.inbound_tx.send(Inbound::Data(payload));
+                            #[cfg(test)]
+                            let _ =
+                                crate::daemon::ordering_probe::DATA_ENQUEUE.try_with(|result| {
+                                    if let Some(result) = result.take() {
+                                        let _ = result.send(sent.is_ok());
+                                    }
+                                });
+                            if sent.is_err() {
+                                session.backlog.fetch_sub(len, Ordering::Relaxed);
+                                handoff_failed = true;
+                                break;
+                            }
+                            #[cfg(test)]
+                            if session
+                                .close_rx_after_next_data
+                                .swap(false, Ordering::Relaxed)
+                            {
+                                // Close between synchronous sends in the same reorder drain.
+                                // Already enqueued messages remain available for inspection.
+                                lock(&session.inbound_rx).as_mut().unwrap().close();
+                            }
+                        }
+                    }
+                    if handoff_failed {
+                        // insert advanced expected for the entire batch. Claim the
+                        // error close before another reader can ACK that frontier.
+                        session.closed.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    if made_progress {
+                        *lock(&session.last_progress) = Instant::now();
+                    }
+                    // ACK logic uses reorder.expected(), so it is computed under the
+                    // same lock. The guard is released before the async ACK send.
+                    let expected = reorder.expected();
+                    ack_bytes_opt = if expected == 0 {
+                        None
+                    } else {
+                        let ack_seq = expected - 1;
+                        let flush_now = {
+                            let mut ac = lock(&session.ack_coalesce);
+                            let first_pending = ac.pending.is_none();
+                            let due_by_count =
+                                ack_seq.wrapping_sub(ac.last_sent) >= ACK_COALESCE_FRAMES as u64;
+                            let due_by_time = !first_pending
+                                && ac.since.is_some_and(|t| t.elapsed() >= ACK_COALESCE_WINDOW);
+                            if due_by_count || due_by_time {
+                                ac.last_sent = ack_seq;
+                                ac.pending = None;
+                                ac.since = None;
+                                true
+                            } else {
+                                if first_pending {
+                                    ac.since = Some(Instant::now());
+                                }
+                                ac.pending = Some(ack_seq);
+                                false
+                            }
+                        };
+                        if flush_now {
+                            Some(
+                                Frame::session(
+                                    Kind::Ack,
+                                    self.bond_id,
+                                    session.id,
+                                    ack_seq,
+                                    Vec::new(),
+                                )
+                                .encode_to_vec(),
+                            )
+                        } else {
+                            None
+                        }
+                    };
+                    break;
+                }
             }
-            if waited >= REORDER_PAUSE_MAX || session.closed() || self.is_shutting_down() {
-                tracing::warn!(
-                    session = session.id,
-                    waited_ms = waited.as_millis() as u64,
-                    "bond reorder overflow — pause budget exhausted"
-                );
-                break {
-                    let mut reorder = lock(&session.reorder);
-                    reorder.insert(frame.seq, payload)
-                };
-            }
+            // S14 backpressure: the frame did not fit and the pause budget is
+            // not spent. The guard ended with the block above, so this sleep is
+            // await-safe; this reader stops draining its carrier while the gap
+            // drains via the others.
             tokio::time::sleep(REORDER_PAUSE).await;
             waited += REORDER_PAUSE;
-        };
-        let delivered = match insert_result {
-            Ok(d) => d,
-            Err(ReorderError::Overflow) => {
-                self.close_session(&session, CloseReason::Error, true).await;
-                return Ok(());
-            }
-        };
-        if !delivered.0.is_empty() {
-            *lock(&session.last_progress) = Instant::now();
         }
-        for payload in delivered.0 {
-            // The first in-order payload of a server session is the OPEN
-            // target; everything after is DATA.
-            if self.is_server && !session.opened_delivered.swap(true, Ordering::Relaxed) {
-                let target = frame::decode_target(&payload)?;
-                let _ = session.inbound_tx.send(Inbound::Opened(target));
-            } else {
-                session.backlog.fetch_add(payload.len(), Ordering::Relaxed);
-                let _ = session.inbound_tx.send(Inbound::Data(payload));
-            }
-        }
-        // Cumulative ACK for everything received in order so far —
-        // COALESCED (S21 P1): send immediately only when ≥8 frames have
-        // advanced since the last ACK or 20 ms elapsed since the first
-        // unflushed one; otherwise park the latest seq (CLOSE + the 1 s
-        // PING heartbeat flush pending ACKs, so the sender's replay window
-        // and close path never stall on a coalesced ACK). The lock guard
-        // is scoped BEFORE the await (Send rule: std guards never span
-        // suspension points).
-        //
-        // S26: with NOTHING received in order yet (`expected() == 0`) the
-        // `expected() - 1` underflows to 0 — a cumulative ACK that LIES
-        // ("received through seq 0"). The sender's ACK handler deletes seq
-        // 0 from its replay map although this end never saw it: the frame
-        // is stranded in a carrier blackout (exactly when replays matter)
-        // and its deletion makes the receiver's reorder gap PERMANENT —
-        // every later frame buffers behind it and the session ends by
-        // truncation (the `simultaneous_carrier_death_recovers_in_flight_data`
-        // 0-byte / truncated-echo signature: the receiver held the WHOLE
-        // stream at the seq-0 gap while the sender believed it acked).
-        // Silence is the only honest cumulative ACK for an empty stream.
-        let expected = lock(&session.reorder).expected();
-        if expected == 0 {
+        if handoff_failed {
+            self.finish_close(&session, CloseReason::Error, true);
             return Ok(());
         }
-        let ack_seq = expected - 1;
-        let flush_now = {
-            let mut ac = lock(&session.ack_coalesce);
-            let first_pending = ac.pending.is_none();
-            let due_by_count = ack_seq.wrapping_sub(ac.last_sent) >= ACK_COALESCE_FRAMES as u64;
-            let due_by_time =
-                !first_pending && ac.since.is_some_and(|t| t.elapsed() >= ACK_COALESCE_WINDOW);
-            if due_by_count || due_by_time {
-                ac.last_sent = ack_seq;
-                ac.pending = None;
-                ac.since = None;
-                true
-            } else {
-                if first_pending {
-                    ac.since = Some(Instant::now());
-                }
-                ac.pending = Some(ack_seq);
-                false
-            }
-        };
-        if flush_now {
-            let ack = Frame::session(Kind::Ack, self.bond_id, session.id, ack_seq, Vec::new())
-                .encode_to_vec();
+        if overflowed {
+            self.close_session(&session, CloseReason::Error, true).await;
+            return Ok(());
+        }
+        if let Some(ack) = ack_bytes_opt {
             self.schedule_bytes(ack).await?;
         }
         Ok(())
@@ -1232,14 +1382,14 @@ impl Endpoint {
     /// S21 P1: flush every session's pending ACK (PING heartbeat — bounds
     /// the coalesced ACK latency to the 1 s sweep even for idle sessions).
     async fn flush_all_pending_acks(self: &Arc<Self>) {
-        let sessions: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
+        let sessions: Vec<Arc<Session>> = lock(&self.sessions).active.values().cloned().collect();
         for s in sessions {
             self.flush_session_ack(&s).await;
         }
     }
 
     fn session_of(&self, id: u32) -> Option<Arc<Session>> {
-        lock(&self.sessions).get(&id).cloned()
+        lock(&self.sessions).active.get(&id).cloned()
     }
 
     /// Crate-facing accessor (daemon pump).
@@ -1252,10 +1402,10 @@ impl Endpoint {
     /// Caps the session count per bond (resource bound).
     fn create_remote_session(&self, id: u32) -> Arc<Session> {
         let mut map = lock(&self.sessions);
-        if let Some(existing) = map.get(&id) {
+        if let Some(existing) = map.active.get(&id) {
             return Arc::clone(existing);
         }
-        if map.len() >= MAX_SESSIONS_PER_BOND {
+        if map.active.len() >= MAX_SESSIONS_PER_BOND {
             tracing::warn!(session = id, "bond session cap reached — dropping");
             // Return a detached, already-closed session: the frame is
             // dropped, the client's session will stall-close.
@@ -1265,7 +1415,7 @@ impl Endpoint {
         }
         let s = Session::new(id);
         *lock(&s.created) = Some(Instant::now());
-        map.insert(id, Arc::clone(&s));
+        map.insert(&s);
         drop(map);
         if let Some(tx) = lock(&self.new_session_tx).as_ref() {
             let _ = tx.send(id);
@@ -1273,17 +1423,31 @@ impl Endpoint {
         s
     }
 
+    /// Test-only: register an announced server session so a probe can drive
+    /// `session_pump` directly through an injected inbound channel.
+    #[cfg(test)]
+    pub(crate) fn create_remote_session_for_test(&self, id: u32) -> Arc<Session> {
+        self.create_remote_session(id)
+    }
+
     /// Client-side: open a NEW local session and return (session, receiver).
     pub(crate) fn open_local_session(
         self: &Arc<Self>,
-    ) -> (Arc<Session>, mpsc::UnboundedReceiver<Inbound>) {
-        let id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
+    ) -> anyhow::Result<(Arc<Session>, mpsc::UnboundedReceiver<Inbound>)> {
+        // CLOSE has no generation on the wire. Never reuse an ID, even
+        // after its session is reaped. Zero denotes a permanently spent bond.
+        let id = self
+            .next_session_id
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+                (id != 0).then(|| id.checked_add(1).unwrap_or(0))
+            })
+            .map_err(|_| anyhow::anyhow!("session IDs exhausted; a fresh bond is required"))?;
         let session = Session::new(id);
         let rx = lock(&session.inbound_rx)
             .take()
             .expect("fresh session carries its receiver");
-        lock(&self.sessions).insert(id, Arc::clone(&session));
-        (session, rx)
+        lock(&self.sessions).insert(&session);
+        Ok((session, rx))
     }
 
     /// Send one session frame: track it as unacked (keyed by seq, tagged
@@ -1457,9 +1621,22 @@ impl Endpoint {
         reason: CloseReason,
         notify_peer: bool,
     ) {
-        if session.closed.swap(true, Ordering::Relaxed) {
-            return;
+        {
+            let _reorder = lock(&session.reorder);
+            if session.closed.swap(true, Ordering::Relaxed) {
+                return;
+            }
         }
+        self.finish_close(session, reason, notify_peer);
+    }
+
+    // Called only by the owner of the close claim, after releasing reorder.
+    fn finish_close(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        reason: CloseReason,
+        notify_peer: bool,
+    ) {
         let _ = session.inbound_tx.send(Inbound::Eof(reason));
         if notify_peer {
             let session = Arc::clone(session);
@@ -1475,12 +1652,12 @@ impl Endpoint {
             } else {
                 // No runtime to run the flush in: nothing will reap it —
                 // degrade to the old immediate removal.
-                lock(&self.sessions).remove(&session.id);
+                lock(&self.sessions).remove_active(&session);
             }
         } else {
             // No flush toward the peer (peer-initiated close / pre-dial
             // failures): nobody else will remove it.
-            lock(&self.sessions).remove(&session.id);
+            lock(&self.sessions).remove_active(session);
         }
     }
 
@@ -1564,7 +1741,13 @@ impl Endpoint {
             if !lock(&session.unacked).is_empty() {
                 lock(&session.unacked).clear();
             }
-            lock(&self.sessions).remove(&session.id);
+            let mut sessions = lock(&self.sessions);
+            if !sessions.remove_active(&session) {
+                return;
+            }
+            sessions
+                .pending_close
+                .insert(session.id, Arc::clone(&session));
         }
         let close = Frame::session(Kind::Close, self.bond_id, session.id, 0, vec![reason as u8])
             .encode_to_vec();
@@ -1588,7 +1771,7 @@ impl Endpoint {
         let mut in_flight: Option<(usize, u64)> = None;
         while Instant::now() < deadline {
             if self.is_shutting_down() {
-                return;
+                break;
             }
             let delivered = in_flight.is_some_and(|(idx, gen)| {
                 self.carrier_of(idx)
@@ -1597,17 +1780,40 @@ impl Endpoint {
             if delivered {
                 // The CLOSE sits on a carrier that stayed usable across
                 // the grace beat — the writer flushed it.
-                return;
+                break;
             }
-            match self.pick_carrier() {
-                Some((idx, c)) => {
-                    in_flight = Some((idx, c.generation));
-                    // A failed send (stale pick) keeps the tag: the next
-                    // pass re-sends onto a live carrier.
-                    let _ = self.send_bytes(idx, close.clone()).await;
-                    tokio::time::sleep(Duration::from_millis(250)).await;
+            if let Some((idx, carrier)) = self.pick_carrier() {
+                // Reserve capacity before taking the registry lock. Recheck
+                // ownership and commit to the queue in one critical section.
+                let permit = tokio::time::timeout_at(deadline.into(), carrier.tx.reserve()).await;
+                if let Ok(Ok(permit)) = permit {
+                    let sessions = lock(&self.sessions);
+                    let owners = if reap {
+                        &sessions.pending_close
+                    } else {
+                        &sessions.active
+                    };
+                    if !owns(owners, &session) || (!reap && session.closed()) {
+                        break;
+                    }
+                    if carrier.usable() {
+                        carrier
+                            .queued
+                            .fetch_add(close.len() as u64, Ordering::Relaxed);
+                        carrier
+                            .assigned
+                            .fetch_add(close.len() as u64, Ordering::Relaxed);
+                        permit.send(close.clone());
+                        in_flight = Some((idx, carrier.generation));
+                    }
                 }
-                None => tokio::time::sleep(Duration::from_millis(250)).await,
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        if reap {
+            let mut sessions = lock(&self.sessions);
+            if owns(&sessions.pending_close, &session) {
+                sessions.pending_close.remove(&session.id);
             }
         }
     }
@@ -1758,7 +1964,7 @@ impl Endpoint {
         // stranded-frame replay — the dead carrier is now !usable, so
         // exactly its frames are stranded; frames tagged to healthy
         // carriers are never touched).
-        let sessions: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
+        let sessions: Vec<Arc<Session>> = lock(&self.sessions).active.values().cloned().collect();
         for s in &sessions {
             self.replay_stranded(s).await;
         }
@@ -1934,7 +2140,8 @@ impl Endpoint {
             //    carrier that verifies after a respawn instead of ending
             //    in the stall sweeper.
             {
-                let sessions: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
+                let sessions: Vec<Arc<Session>> =
+                    lock(&self.sessions).active.values().cloned().collect();
                 for s in &sessions {
                     self.replay_stranded(s).await;
                 }
@@ -2039,7 +2246,8 @@ impl Endpoint {
                 }
             }
             // 3) Session stall + backlog + pending-open sweeps.
-            let sessions: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
+            let sessions: Vec<Arc<Session>> =
+                lock(&self.sessions).active.values().cloned().collect();
             for s in sessions {
                 let (stalled, backlog) = {
                     let reorder = lock(&s.reorder);
@@ -2095,7 +2303,7 @@ impl Endpoint {
 
     /// Number of open sessions.
     pub fn session_count(&self) -> usize {
-        lock(&self.sessions).len()
+        lock(&self.sessions).active.len()
     }
 
     /// True when no carrier is usable (alive AND verified).
@@ -2110,8 +2318,13 @@ impl Endpoint {
 
     /// Daemon-side: take the inbound receiver of a remote session (exactly
     /// once; the pump consumes it).
-    pub(crate) fn take_inbound(&self, id: u32) -> Option<mpsc::UnboundedReceiver<Inbound>> {
-        self.session_of(id).and_then(|s| lock(&s.inbound_rx).take())
+    pub(crate) fn take_inbound(
+        &self,
+        id: u32,
+    ) -> Option<(Arc<Session>, mpsc::UnboundedReceiver<Inbound>)> {
+        let session = self.session_of(id)?;
+        let rx = lock(&session.inbound_rx).take()?;
+        Some((session, rx))
     }
 }
 
@@ -2502,6 +2715,177 @@ mod scheduling_tests {
 // ---------------------------------------------------------------------------
 // S26 stale-writer accounting
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod inbound_publish_tests {
+    use super::*;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::timeout;
+
+    const BOND: u32 = 17;
+    const SESSION: u32 = 3;
+    const DEADLINE: Duration = Duration::from_secs(5);
+
+    async fn setup() -> (Arc<Endpoint>, Arc<Session>, TcpStream) {
+        let ep = Endpoint::server(BOND);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut peer, _) = listener.accept().await.unwrap();
+        ep.attach_carrier(Box::new(stream), "inbound-test".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(read(&mut peer).await.kind, Kind::Hello);
+        let session = ep.create_remote_session(SESSION);
+        (ep, session, peer)
+    }
+
+    async fn read(peer: &mut TcpStream) -> Frame {
+        timeout(DEADLINE, frame::read_frame(peer))
+            .await
+            .expect("wire response timed out")
+            .unwrap()
+    }
+
+    async fn write(peer: &mut TcpStream, frame: Frame) {
+        peer.write_all(&frame.encode_to_vec()).await.unwrap();
+    }
+
+    async fn open(peer: &mut TcpStream) {
+        let target = mt_net::TargetAddr {
+            host: mt_net::Host::Ip(std::net::Ipv4Addr::LOCALHOST.into()),
+            port: 80,
+        };
+        let payload = frame::encode_target(&target);
+        write(peer, Frame::session(Kind::Open, BOND, SESSION, 0, payload)).await;
+    }
+
+    async fn data(peer: &mut TcpStream, seq: u64, bytes: &[u8]) {
+        let frame = Frame::session(Kind::Data, BOND, SESSION, seq, bytes.to_vec());
+        write(peer, frame).await;
+    }
+
+    async fn open_and_flush_ack(peer: &mut TcpStream) {
+        open(peer).await;
+        write(peer, Frame::control(Kind::Ping, BOND, 100, vec![])).await;
+        assert_eq!(
+            read(peer).await,
+            Frame::session(Kind::Ack, BOND, SESSION, 0, vec![])
+        );
+        assert_eq!(
+            read(peer).await,
+            Frame::control(Kind::Pong, BOND, 100, vec![])
+        );
+    }
+
+    async fn expect_error(ep: &Endpoint, peer: &mut TcpStream, first_failed: u64) {
+        // Inspect every response through a heartbeat *after* CLOSE. This
+        // also catches a bad ACK released by the coalescer's ping flush.
+        let mut saw_close = false;
+        timeout(DEADLINE, async {
+            loop {
+                let response = frame::read_frame(&mut *peer).await.unwrap();
+                match response.kind {
+                    Kind::Ack => {
+                        assert_eq!((response.bond_id, response.session), (BOND, SESSION));
+                        assert!(
+                            response.seq < first_failed,
+                            "ACK covered failed delivery: {response:?}"
+                        );
+                    }
+                    Kind::Close => {
+                        assert!(!saw_close, "duplicate CLOSE");
+                        assert_eq!((response.bond_id, response.session), (BOND, SESSION));
+                        assert_eq!(response.payload, vec![CloseReason::Error as u8]);
+                        saw_close = true;
+                        write(peer, Frame::control(Kind::Ping, BOND, 101, vec![])).await;
+                    }
+                    Kind::Pong => {
+                        assert!(saw_close);
+                        assert_eq!(response, Frame::control(Kind::Pong, BOND, 101, vec![]));
+                        break;
+                    }
+                    _ => panic!("unexpected frame: {response:?}"),
+                }
+            }
+        })
+        .await
+        .expect("peer did not receive CLOSE(Error) and the subsequent PONG");
+        timeout(DEADLINE, async {
+            while ep.session_of(SESSION).is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("terminal session not reaped");
+    }
+
+    #[tokio::test]
+    async fn failed_open_closes_with_error_without_ack() {
+        let (ep, session, mut peer) = setup().await;
+        drop(ep.take_inbound(SESSION).unwrap());
+        open(&mut peer).await;
+        expect_error(&ep, &mut peer, 0).await;
+        assert_eq!(lock(&session.reorder).expected(), 1);
+        assert!(session.closed());
+        assert!(!session.opened_delivered.load(Ordering::Relaxed));
+        assert_eq!(session.backlog.load(Ordering::Relaxed), 0);
+        assert_eq!(lock(&session.ack_coalesce).pending, None);
+    }
+
+    #[tokio::test]
+    async fn failed_data_is_neither_charged_nor_acknowledged() {
+        let (ep, session, mut peer) = setup().await;
+        open_and_flush_ack(&mut peer).await;
+        let (_, mut rx) = ep.take_inbound(SESSION).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Inbound::Opened(_))));
+        drop(rx);
+        data(&mut peer, 1, b"not published").await;
+        expect_error(&ep, &mut peer, 1).await;
+        assert_eq!(lock(&session.reorder).expected(), 2);
+        assert!(session.closed());
+        assert_eq!(session.backlog.load(Ordering::Relaxed), 0);
+        assert!(lock(&session.ack_coalesce)
+            .pending
+            .into_iter()
+            .all(|seq| seq < 1));
+    }
+
+    #[tokio::test]
+    async fn partial_batch_charges_only_the_successful_prefix() {
+        let (ep, session, mut peer) = setup().await;
+        open_and_flush_ack(&mut peer).await;
+        session
+            .close_rx_after_next_data
+            .store(true, Ordering::Relaxed);
+        // Single carrier FIFO: seqs 2 and 3 wait for 1. The hook closes
+        // the actual receiver just after 1 is sent, before 2 in that batch.
+        data(&mut peer, 2, b"failed").await;
+        data(&mut peer, 3, b"suffix").await;
+        data(&mut peer, 1, b"prefix").await;
+        expect_error(&ep, &mut peer, 2).await;
+        assert_eq!(lock(&session.reorder).expected(), 4);
+        assert!(session.closed());
+        assert!(lock(&session.ack_coalesce)
+            .pending
+            .into_iter()
+            .all(|seq| seq < 2));
+        let mut rx = lock(&session.inbound_rx).take().unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Inbound::Opened(_))));
+        let Ok(Inbound::Data(prefix)) = rx.try_recv() else {
+            panic!("missing successful prefix");
+        };
+        assert_eq!(prefix.as_slice(), b"prefix");
+        assert_eq!(session.backlog.load(Ordering::Relaxed), prefix.len());
+        session.account_read(prefix.len());
+        assert_eq!(session.backlog.load(Ordering::Relaxed), 0);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
+    }
+}
 
 #[cfg(test)]
 mod writer_accounting_tests {
