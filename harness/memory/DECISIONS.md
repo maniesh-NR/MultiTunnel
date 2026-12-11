@@ -838,7 +838,8 @@ up (D32 item 4, unchanged).
    (`Length::Shrink`); empty states live inside scrollables by design.6. Acceptance outcome (Execution 21): PASS after two audit rounds. Rule
    added: an iced 0.13 utton without on_press renders Status::Disabled,
    so non-interactive affordances (help icons) must be containers, and every
-   help icon sits in a ow! beside the control it explains. Row-wrapping
+   help icon sits in a 
+ow! beside the control it explains. Row-wrapping
    existing controls must be diffed for duplicates (the always-on-top switch
    was briefly rendered twice).
 7. Foundation baseline: the Execution 22 commit, not `ea82c94`. `ea82c94`
@@ -1022,3 +1023,51 @@ now reports Error. A cancelled write after admission but before insertion
 leaves a gap that can only resolve to terminal Error at expiry, never clean
 EOF. A fully blacked-out bond with a caught-up peer retains the documented
 D.32/D.7 no-gap residual.
+
+## D38 - S26/Execution 60: AsyncWrite acceptance is atomic at the Ready poll; Pending only waits for capacity (2026-12-12)
+
+**Problem.** BondStream::poll_write copied the caller prefix, started
+send_data (which admitted a sequence and tracked the frame), and parked
+(n, future) when the bounded carrier queue was full. Returning Pending
+after admission violated the AsyncWrite contract: a cancelled write still
+transmitted, the next poll_write returned the parked buffer count for a
+different (possibly shorter) buffer, and flush/shutdown drained the parked
+send - committing bytes the caller had cancelled.
+
+**Decision.** Waiting and acceptance are distinct phases
+(Endpoint::poll_accept_frame):
+- Pending means only a payload-independent OwnedPermit reservation is
+  outstanding (PendingCapacity): no payload copied, no sequence
+  allocated, no obligation created. Cancelling the caller future commits
+  nothing; the next poll evaluates its own buffer.
+- Acceptance happens entirely inside the poll returning Ready(Ok(n)):
+  admit under the admission lock, track in the replay map, charge carrier
+  queued/ssigned, synchronously permit-send (or park synchronously
+  when no carrier is usable). Exactly the current prefix, exactly once.
+- poll_flush/poll_shutdown discard an unused reservation; they never
+  accept bytes. Previously accepted bytes are already endpoint-owned and
+  survive flush/shutdown/half-close exactly as before (E58 boundary/ACK
+  completion unchanged).
+- A reservation whose carrier dies errors and is re-picked (bounded retry
+  inside the poll, then synchronous park); the accepting poll never
+  returns Pending without a registered reserve waker.
+- A write pending across session termination returns an error, never
+  silent success-without-admission.
+
+**Why not discard/retry the parked send?** The old parked state had already
+consumed a sequence and created an obligation; discarding it would open a
+permanent gap. Preventing admission-before-acceptance removes the invalid
+intermediate state instead of disposing of it.
+
+**Tests.** Six gated-queue outbound regressions drive the real bounded
+WRITER_QUEUE behind a gated carrier writer (cancel-then-shorter with wire
+payload/sequence-contiguity asserts, cancel-then-flush, cancel-then-
+shutdown, repeated polling, partial prefix, termination-while-pending) and
+two endpoint tests pin slot counter charging and reservation recovery on
+carrier-channel closure. Both original E59 diagnostics fail on ba32ba9 with
+these tests and pass 3/3 on the final source.
+
+**Residuals unchanged.** A falsely-ACKing peer remains a trust-boundary
+residual; a reservation pinned to a live-but-blocked carrier waits like the
+pre-existing tracked-send backpressure did; closed-session send_data
+(daemon path) legacy Ok semantics are untouched.

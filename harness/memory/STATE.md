@@ -1,8 +1,8 @@
-# STATE - last update: Execution 58, S26 transmission-completion invariant (hosted CI pending)
+# STATE - last update: Execution 60, S26 AsyncWrite cancellation remediation (hosted CI pending)
 
 ## Current position
 - Stage: S26 transport remediation IMPLEMENTED AND LOCALLY VERIFIED
-  (Execution 58, commit 4009922 on `feat/ui-foundation-phase`). The S26
+  (Execution 60, commit 7aed817 on `feat/ui-foundation-phase`). The S26
   follow-up remains OPEN pending exact-candidate hosted verification.
   The S26 carrier-lifecycle race (R1-R5) was fixed in PR #15; the D.6/D.7
   closeout fixed the residual CI wedges in PR #16; the v0.19.0 version
@@ -24,6 +24,23 @@
   a clean FIN after a partial request), an ACK for an unadmitted sequence
   is ignored rather than clamped, and the late-ACK regression now uses a
   genuinely admitted tail.
+- Execution 60 (2026-12-11) fixes the confirmed Execution 59 AsyncWrite
+  cancellation defect in BondStream: a write returning Pending had already
+  admitted/copied its bytes into a parked send_data future, so cancelling
+  it still transmitted those bytes, a following shorter write returned the
+  first buffer's count (11 for 5 bytes) and was dropped, and flush
+  committed cancelled bytes. Waiting and acceptance are now separate:
+  poll_write waits only on a payload-independent carrier-capacity
+  reservation (no payload, no sequence) and admits exactly the current
+  buffer's prefix in the poll returning Ready(Ok(n)); flush/shutdown
+  discard an unused reservation and never commit cancelled bytes.
+  Slot acceptance charges carrier queued/assigned like send_bytes, and a
+  write pending across termination errors instead of silently succeeding.
+  The two E59 diagnostics are permanent gated-queue regressions (plus
+  flush/shutdown/repeated-poll/partial/termination coverage and two
+  endpoint reservation tests); both fail on ba32ba9 and pass 3/3 here.
+  Independent review: GO after F2/F3/F4 fixes. Hosted exact-candidate CI
+  pending on this head; S26 remains OPEN.
 - Execution 56's "0/17" diagnostic claim is RETRACTED: the fixture
   targeted the daemon's protocol listener with no responding target, so
   it never exercised the half-close response path. The real-target
@@ -53,16 +70,16 @@
   local terminal Error, and a truncated forward stream must abort the
   target rather than send a clean FIN. All four fail with the pre-fix
   predicates restored and pass 3/3 on the final source.
-- Windows: fmt clean, diff-check clean, workspace 615/0, clippy -D
-  warnings clean, release build OK, mt-bond integration 14/14.
-- Linux (WSL Ubuntu, rustc 1.100.1): mt-bond lib 58/58, integration
-  14/14, untouched root crate 207/207 three times. Full-workspace local
-  attempts hit only the documented S17 socks-probe timing flake (passes
-  5/5 in isolation); the authoritative Linux full-suite gate is hosted
-  Ubuntu CI. Linux Clippy remains unavailable (component not installed).
+- Windows: fmt clean, diff-check clean, workspace 621/0, clippy -D
+  warnings clean, release build OK, mt-bond lib 64/64, integration 14/14.
+- Linux: not re-run locally in Execution 60 (host disk-full during local
+  builds; WSL not attempted); the authoritative Linux gate is hosted
+  Ubuntu CI on this exact head. Historical note: full-workspace local
+  attempts in earlier executions hit only the documented S17 socks-probe
+  timing flake (passes 5/5 in isolation).
 - S29 CLOSED (Execution 43). Foundation branch `feat/ui-foundation-phase`
-  at 4009922, pushed as a non-force fast-forward to PR #20 (draft); no
-  merge, tag or release.
+  at 7aed817 plus this docs commit, pushed as a non-force fast-forward to
+  PR #20 (draft); no merge, tag or release.
 
 ## Execution 21 (2026-12-08) - UI foundation
 - Branch `feat/ui-foundation-phase`. The UI-10/UI-12/UI-25 work in

@@ -625,6 +625,15 @@ convention); #170 4/4 green.
   Linux mt-bond 58/0 lib + 14/14 integration; fmt/diff/clippy/release
   clean. Linux full-workspace local attempts hit only the documented S17
   socks-probe timing flake (passes 5/5 isolated, 207/207 package-scope).
+- **Execution 60 AsyncWrite cancellation remediation (commit 7aed817):**
+  BondStream separates payload-free capacity reservation from synchronous
+  acceptance; cancelled pending writes commit nothing, returned counts
+  always describe the current buffer, and flush/shutdown never drain
+  unaccepted bytes. Gated-queue regressions cover cancel/shorter, flush,
+  shutdown, repeated polling, partial acceptance and termination; E58
+  transmission invariants preserved. Windows workspace 621/0;
+  local Linux not re-run (disk-full) - hosted Ubuntu CI on this head is
+  the Linux gate. S26 remains OPEN pending final acceptance.
 - S26 follow-up remains OPEN pending exact-candidate hosted verification.
 - Next: hosted CI on Foundation PR; if green, merge; if deadline recurs,
   obtain phase timing and correlate events. Linux Clippy and Ubuntu smoke
