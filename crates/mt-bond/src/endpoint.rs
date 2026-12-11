@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::io::AsyncWriteExt as _;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Notify};
 
 use mt_net::{Outbound, ProxyStream};
 
@@ -506,6 +506,11 @@ pub(crate) struct Session {
     /// will be sent; the read side keeps flowing until the peer's CLOSE).
     pub write_closed: AtomicBool,
     closed: AtomicBool,
+    /// Notifies the session pump that the peer half-closed (no more
+    /// forward DATA will arrive). The pump shuts down its target write
+    /// side and returns Eof so the session pump waits for the reverse
+    /// pump to finish, then performs a clean full close.
+    pub(crate) half_close_notify: Notify,
 }
 
 /// S21 P1: coalesces cumulative ACKs (one 24-byte ACK per DATA frame
@@ -570,6 +575,7 @@ impl Session {
             opened_delivered: AtomicBool::new(false),
             write_closed: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            half_close_notify: Notify::new(),
         })
     }
 
@@ -1117,11 +1123,15 @@ impl Endpoint {
                     // ends, the reverse stream keeps flowing until OUR
                     // final CLOSE. The session stays open.
                     s.write_closed.store(true, Ordering::Relaxed);
-                    let _sent = s.inbound_tx.send(Inbound::Eof(CloseReason::Eof));
+                    // Notify the session pump to shut down its target write
+                    // side so the target can send its response. Do NOT send
+                    // local EOF here — that would reach the client prematurely.
+                    s.half_close_notify.notify_one();
                     #[cfg(test)]
                     let _ = crate::daemon::ordering_probe::HALF_CLOSE_ENQUEUE.try_with(|result| {
                         if let Some(result) = result.take() {
-                            let _ = result.send(_sent.is_ok());
+                            // No EOF enqueued for half-close; signal false.
+                            let _ = result.send(false);
                         }
                     });
                 } else {
@@ -1637,6 +1647,10 @@ impl Endpoint {
         reason: CloseReason,
         notify_peer: bool,
     ) {
+        eprintln!(
+            "FINISH_CLOSE: reason={:?}, notify_peer={}",
+            reason, notify_peer
+        );
         let _ = session.inbound_tx.send(Inbound::Eof(reason));
         if notify_peer {
             let session = Arc::clone(session);

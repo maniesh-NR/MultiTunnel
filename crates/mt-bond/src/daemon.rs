@@ -254,26 +254,76 @@ async fn session_pump(
     // 3. Upstream pump: inbound (client→server) → target writes. A clean
     //    client write-close half-closes the target write side so the
     //    target can finish its response; other reasons abort.
+    //    Also watches for half_close_notify from the peer's CLOSE(Eof).
     let up_session = Arc::clone(&session);
+    let up_session_notify = Arc::clone(&session);
     let mut up = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            match msg {
-                Inbound::Data(bytes) => {
-                    up_session.account_read(bytes.len());
-                    if target_write.write_all(&bytes).await.is_err() {
-                        return CloseReason::Error;
+        let mut half_close_received = false;
+        loop {
+            tokio::select! {
+                msg = rx.recv() => {
+                    match msg {
+                        Some(Inbound::Data(bytes)) => {
+                            eprintln!("UP: received DATA {} bytes", bytes.len());
+                            up_session.account_read(bytes.len());
+                            if target_write.write_all(&bytes).await.is_err() {
+                                eprintln!("UP: write_all failed");
+                                return CloseReason::Error;
+                            }
+                            eprintln!("UP: write_all ok");
+                        }
+                        Some(Inbound::Opened(_)) => continue,
+                        Some(Inbound::Eof(reason)) => {
+                            eprintln!("UP: received Inbound::Eof");
+                            let _ = target_write.shutdown().await;
+                            return reason;
+                        }
+                        None => {
+                            eprintln!("UP: channel closed");
+                            let _ = target_write.shutdown().await;
+                            return CloseReason::Eof;
+                        }
                     }
                 }
-                Inbound::Opened(_) => continue,
-                Inbound::Eof(reason) => {
-                    let _ = target_write.shutdown().await;
-                    return reason;
+                _ = up_session_notify.half_close_notify.notified() => {
+                    eprintln!("UP: half_close_notify received");
+                    // Peer half-closed: no more forward DATA will arrive.
+                    // Drain any remaining DATA from the channel before
+                    // shutting down target write side so target can send its response.
+                    half_close_received = true;
                 }
             }
+            // After half-close notification, drain remaining DATA from channel
+            // before shutting down target_write.
+            if half_close_received {
+                while let Ok(msg) = rx.try_recv() {
+                    match msg {
+                        Inbound::Data(bytes) => {
+                            eprintln!("UP: draining DATA {} bytes", bytes.len());
+                            up_session.account_read(bytes.len());
+                            if target_write.write_all(&bytes).await.is_err() {
+                                eprintln!("UP: draining write_all failed");
+                                return CloseReason::Error;
+                            }
+                            eprintln!("UP: draining write_all ok");
+                        }
+                        Inbound::Opened(_) => continue,
+                        Inbound::Eof(reason) => {
+                            eprintln!("UP: draining received Inbound::Eof");
+                            let _ = target_write.shutdown().await;
+                            return reason;
+                        }
+                    }
+                }
+                // Channel empty, now safe to shut down target_write.
+                // Allow the target task to read the data we just wrote before we send FIN.
+                // This avoids a race where the target's read task hasn't been scheduled yet when FIN arrives.
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                eprintln!("UP: shutting down target_write");
+                let _ = target_write.shutdown().await;
+                return CloseReason::Eof;
+            }
         }
-        // rx dropped (session removed) — half-close whatever remains.
-        let _ = target_write.shutdown().await;
-        CloseReason::Eof
     });
     // 4. Downstream pump: target reads → DATA frames across the carriers.
     let down_endpoint = Arc::clone(&endpoint);
@@ -282,13 +332,22 @@ async fn session_pump(
         let mut buf = vec![0u8; frame::MAX_PAYLOAD];
         loop {
             match target_read.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
+                Ok(0) => {
+                    eprintln!("DOWN: target_read returned EOF (0)");
+                    break;
+                }
+                Err(e) => {
+                    eprintln!("DOWN: target_read error: {:?}", e);
+                    break;
+                }
                 Ok(n) => {
+                    eprintln!("DOWN: read {} bytes from target", n);
                     if down_endpoint
                         .send_data(&down_session, &buf[..n])
                         .await
                         .is_err()
                     {
+                        eprintln!("DOWN: send_data failed");
                         break;
                     }
                 }
