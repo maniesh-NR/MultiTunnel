@@ -597,6 +597,17 @@ convention); #170 4/4 green.
   stale writer). Mutation protection: lock-held assertion. Windows 600/600,
   WSL 633/633, mt-bond integration 11/11 both platforms. Linux Clippy
   unavailable; Ubuntu smoke blocked by WSL ERROR_NO_SYSTEM_RESOURCES.
+- **Execution 56 half-close truncation fix (commit 732b2c0):** the CLOSE frame
+  handler sent local EOF before the downstream pump completed, silently
+  truncating server response data. Fixed by deferring application-visible EOF
+  until downstream pump completes: CLOSE handler notifies session pump via
+  half_close_notify; upstream pump drains pending DATA, yields 10 ms for target
+  task, then shuts down target_write; final EOF sent by session pump after
+  downstream pump returns. New deterministic regression test
+  `final_data_eof_ordering_is_preserved` (4 KiB payload) validates complete
+  response delivery before clean EOF. All 11 existing integration tests +
+  new regression + 12 S26 focused regressions pass. Windows and WSL workspace
+  tests pass; fmt/clippy/release clean.
 - S26 follow-up remains OPEN pending exact-candidate hosted verification.
 - Next: hosted CI on Foundation PR; if green, merge; if deadline recurs,
   obtain phase timing and correlate events. Linux Clippy and Ubuntu smoke

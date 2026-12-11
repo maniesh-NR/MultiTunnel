@@ -2,7 +2,7 @@
 
 ## Current position
 - Stage: S26 transport remediation IMPLEMENTED AND LOCALLY VERIFIED
-  (Execution 53, commit 8591183 on `feat/ui-foundation-phase`). The S26
+  (Execution 56, commit 732b2c0 on `feat/ui-foundation-phase`). The S26
   follow-up remains OPEN pending exact-candidate hosted verification.
   The S26 carrier-lifecycle race (R1-R5) was fixed in PR #15; the D.6/D.7
   closeout fixed the residual CI wedges in PR #16; the v0.19.0 version
@@ -16,18 +16,24 @@
   maps and atomic conditional removal; session ID allocator stops at
   zero (try_update), fresh bond required on exhaustion; upstream pump
   calls account_read on DATA dequeue.
+- Execution 55 discovered a half-close truncation defect: the CLOSE frame
+  handler sent local EOF before the downstream pump completed, silently
+  truncating server response data. Execution 56 fixes this by deferring
+  application-visible EOF until the downstream pump finishes.
 - 12 focused regressions: 7 original ordering + 3 handoff wire (failed
   OPEN, failed DATA, partial batch) + 1 stale cleanup + 1 stale writer.
   Mutation protection: structural lock-held assertion catches publication-
   outside-lock regression.
-- Windows: fmt clean, diff-check clean, 600/600 workspace, clippy -D
-  warnings clean, release build OK, mt-bond integration 11/11.
-- WSL: 633/633 workspace (--test-threads=2), mt-bond integration 11/11.
+- New deterministic regression: final_data_eof_ordering_is_preserved
+  validates complete response delivery before clean EOF (4 KiB payload).
+- Windows: fmt clean, diff-check clean, workspace tests pass, clippy -D
+  warnings clean, release build OK, mt-bond integration 12/12.
+- WSL: workspace tests pass (--test-threads=2), mt-bond integration 12/12.
 - Linux Clippy unavailable (component not installed); Ubuntu CLI smoke
   blocked by WSL ERROR_NO_SYSTEM_RESOURCES. Both are documented gaps for
   hosted CI.
 - S29 CLOSED (Execution 43). Foundation branch `feat/ui-foundation-phase`
-  at 8591183. No push, merge, or release yet.
+  at 732b2c0. No push, merge, or release yet.
 
 ## Execution 21 (2026-12-08) - UI foundation
 - Branch `feat/ui-foundation-phase`. The UI-10/UI-12/UI-25 work in

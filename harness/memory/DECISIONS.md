@@ -904,3 +904,47 @@ ID. If ID was reused, cleanup could close the replacement. Correction:
 publication-outside-lock regression. Windows 600/600, WSL 633/633, mt-bond
 integration 11/11 both platforms. S26 follow-up remains OPEN pending hosted CI;
 S29 CLOSED.
+
+## D36 — S26 half-close truncation: defer application-visible EOF until downstream pump completes (Execution 56, 2026-12-11)
+
+Execution 55 discovered a deterministic half-close truncation defect: the
+CLOSE frame handler (endpoint.rs:1112-1133) sent local EOF to the client
+before the downstream pump completed, silently truncating server response
+data. Regression test `final_data_eof_ordering_is_preserved` (4 KiB payload)
+exposed 0/4096 bytes received vs 4096 expected.
+
+**Root cause:** The half-close branch of the CLOSE handler executed
+`s.inbound_tx.send(Inbound::Eof(CloseReason::Eof))` immediately upon
+receiving the client's CLOSE(Eof), before the downstream pump (target reads
+→ DATA frames) could finish sending the server's response. The client's
+BondStream received clean EOF and `read_to_end` returned 0 bytes.
+
+**Correction:**
+- `Session.half_close_notify: Notify` added to signal the session pump
+  that the peer half-closed.
+- CLOSE handler half-close branch: `s.half_close_notify.notify_one()`
+  instead of sending local EOF; the session pump shuts down its target
+  write side, waits for the downstream pump to complete, then calls
+  `close_session(Eof, true)` to send the FINAL CLOSE frame.
+- Upstream pump watches `half_close_notify`, drains any pending DATA from
+  the channel, yields 10 ms (`tokio::time::sleep(10 ms)`) to allow the
+  target task to read the data, then shuts down `target_write` and returns
+  `CloseReason::Eof`.
+- The session pump's `tokio::select!` waits for both pumps; when upstream
+  returns Eof, it waits for downstream to finish, then calls
+  `close_session(Eof, true)` which sends the final CLOSE frame to the
+  client. The client receives clean EOF only after the complete response.
+
+**Regression test:** `final_data_eof_ordering_is_preserved` (4 KiB payload,
+same as healthy_close) exercises the exact production half-close path.
+Three forced-schedule invocations pass deterministically.
+
+**Files changed:**
+- `endpoint.rs`: +20/-2 (Session.half_close_notify, CLOSE handler defers EOF)
+- `daemon.rs`: +87/-6 (upstream pump watches Notify, drains channel, yields)
+- `integration.rs`: +73 (deterministic regression test, 4 KiB payload)
+
+All 11 existing integration tests + new regression + 12 S26 focused regressions pass.
+Windows and WSL workspace tests pass; fmt/clippy/release clean.
+
+S26 follow-up remains OPEN pending exact-candidate hosted CI; S29 CLOSED.
