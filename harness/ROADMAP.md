@@ -601,13 +601,30 @@ convention); #170 4/4 green.
   handler sent local EOF before the downstream pump completed, silently
   truncating server response data. Fixed by deferring application-visible EOF
   until downstream pump completes: CLOSE handler notifies session pump via
-  half_close_notify; upstream pump drains pending DATA, yields 10 ms for target
-  task, then shuts down target_write; final EOF sent by session pump after
+  half_close_notify; upstream pump drains pending DATA, then shuts down
+  target_write (the 10 ms yield in the first cut was removed in Execution 57:
+  awaiting each write_all already orders the bytes before FIN);
+  final EOF sent by session pump after
   downstream pump returns. New deterministic regression test
   `final_data_eof_ordering_is_preserved` (4 KiB payload) validates complete
   response delivery before clean EOF. All 11 existing integration tests +
   new regression + 12 S26 focused regressions pass. Windows and WSL workspace
   tests pass; fmt/clippy/release clean.
+- **Execution 58 transmission-completion invariant (commit 4009922):**
+  completion now requires a monotonic cumulative-ACK frontier to reach the
+  sealed sequence boundary (replay-map emptiness is no longer trusted),
+  grace expiry with unconfirmed DATA emits CLOSE(Error), admission/seal are
+  linearized, and confirmed sequences cannot be resurrected by replay.
+  Review follow-ups: a truncated half-close delivers a local terminal
+  Error, a truncated forward stream aborts the target socket instead of
+  sending a clean FIN, and unadmitted ACKs are ignored. Deterministic
+  red/green for the replay-owned tail, grace expiry, half-close expiry
+  and target abort. E56's "0/17" diagnostic claim is retracted (its
+  fixture never reached a responding target; the real-target
+  EOF-conditioned 17-byte control passes). Windows workspace 615/0;
+  Linux mt-bond 58/0 lib + 14/14 integration; fmt/diff/clippy/release
+  clean. Linux full-workspace local attempts hit only the documented S17
+  socks-probe timing flake (passes 5/5 isolated, 207/207 package-scope).
 - S26 follow-up remains OPEN pending exact-candidate hosted verification.
 - Next: hosted CI on Foundation PR; if green, merge; if deadline recurs,
   obtain phase timing and correlate events. Linux Clippy and Ubuntu smoke

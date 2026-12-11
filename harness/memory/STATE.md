@@ -1,12 +1,34 @@
-# STATE - last update: Execution 43, S29 complete within documented scope
+# STATE - last update: Execution 58, S26 transmission-completion invariant (hosted CI pending)
 
 ## Current position
 - Stage: S26 transport remediation IMPLEMENTED AND LOCALLY VERIFIED
-  (Execution 56, commit 732b2c0 on `feat/ui-foundation-phase`). The S26
+  (Execution 58, commit 4009922 on `feat/ui-foundation-phase`). The S26
   follow-up remains OPEN pending exact-candidate hosted verification.
   The S26 carrier-lifecycle race (R1-R5) was fixed in PR #15; the D.6/D.7
   closeout fixed the residual CI wedges in PR #16; the v0.19.0 version
   mismatch corrected as v0.19.1 in PR #17.
+- Execution 58 (2026-12-11) implements the sender-owned transmission
+  completion invariant and resolves both blockers that caused the
+  Execution 57 candidate to be rejected: (1) close completion no longer
+  reads replay-map emptiness (a concurrent replay temporarily removes the
+  tail it is retransmitting) - it requires a monotonic cumulative-ACK
+  frontier to reach the sealed sequence boundary; (2) grace expiry with
+  unconfirmed DATA now terminates the peer with CLOSE(Error) instead of a
+  misleading clean CLOSE(Eof). Sequence assignment and boundary sealing
+  share one admission lock, so no write can slip past the boundary;
+  replay/park/resume never resurrect a confirmed sequence; the outbound
+  AsyncWrite resumes a parked write exactly once and drains it before
+  shutdown. Independent-review follow-ups are also fixed: a truncated
+  half-close delivers a local terminal Error (the read side can no longer
+  hang), a truncated forward stream aborts the target socket (RST, never
+  a clean FIN after a partial request), an ACK for an unadmitted sequence
+  is ignored rather than clamped, and the late-ACK regression now uses a
+  genuinely admitted tail.
+- Execution 56's "0/17" diagnostic claim is RETRACTED: the fixture
+  targeted the daemon's protocol listener with no responding target, so
+  it never exercised the half-close response path. The real-target
+  17-byte EOF-conditioned response control passes on 9866eb0 and after
+  the Execution 57 sleep deletion; a 4 KiB echo is separate coverage.
 - Execution 53 adds the terminal handoff and session ownership
   corrections: failed OPEN/DATA handoff claims terminal state under the
   reorder guard; async finish_close(Error, true) after release; DATA
@@ -24,16 +46,23 @@
   OPEN, failed DATA, partial batch) + 1 stale cleanup + 1 stale writer.
   Mutation protection: structural lock-held assertion catches publication-
   outside-lock regression.
-- New deterministic regression: final_data_eof_ordering_is_preserved
-  validates complete response delivery before clean EOF (4 KiB payload).
-- Windows: fmt clean, diff-check clean, workspace tests pass, clippy -D
-  warnings clean, release build OK, mt-bond integration 12/12.
-- WSL: workspace tests pass (--test-threads=2), mt-bond integration 12/12.
-- Linux Clippy unavailable (component not installed); Ubuntu CLI smoke
-  blocked by WSL ERROR_NO_SYSTEM_RESOURCES. Both are documented gaps for
-  hosted CI.
+- New deterministic regressions (Execution 58): the replay-owned tail
+  must not be treated as delivered (test-only gate pauses the production
+  replay between remove and reinsert), grace expiry with unconfirmed DATA
+  must emit CLOSE(Error) and reap, a truncated half-close must deliver a
+  local terminal Error, and a truncated forward stream must abort the
+  target rather than send a clean FIN. All four fail with the pre-fix
+  predicates restored and pass 3/3 on the final source.
+- Windows: fmt clean, diff-check clean, workspace 615/0, clippy -D
+  warnings clean, release build OK, mt-bond integration 14/14.
+- Linux (WSL Ubuntu, rustc 1.100.1): mt-bond lib 58/58, integration
+  14/14, untouched root crate 207/207 three times. Full-workspace local
+  attempts hit only the documented S17 socks-probe timing flake (passes
+  5/5 in isolation); the authoritative Linux full-suite gate is hosted
+  Ubuntu CI. Linux Clippy remains unavailable (component not installed).
 - S29 CLOSED (Execution 43). Foundation branch `feat/ui-foundation-phase`
-  at 732b2c0. No push, merge, or release yet.
+  at 4009922, pushed as a non-force fast-forward to PR #20 (draft); no
+  merge, tag or release.
 
 ## Execution 21 (2026-12-08) - UI foundation
 - Branch `feat/ui-foundation-phase`. The UI-10/UI-12/UI-25 work in

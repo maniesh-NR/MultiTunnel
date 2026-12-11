@@ -948,3 +948,77 @@ All 11 existing integration tests + new regression + 12 S26 focused regressions 
 Windows and WSL workspace tests pass; fmt/clippy/release clean.
 
 S26 follow-up remains OPEN pending exact-candidate hosted CI; S29 CLOSED.
+
+## D37 - S26/Execution 58: transmission completion is the confirmed cumulative frontier, not replay-map emptiness (2026-12-11)
+
+**Problem.** `flush_then_close` decided that the final boundary was delivered
+by observing an empty replay map. `replay_stranded` removes a frame from that
+map while retransmitting it, so a concurrent flush could observe the transient
+emptiness and send a clean `CLOSE(Eof)` for a tail the peer never confirmed.
+Grace expiry forwarded the original reason, so a truncated transfer also ended
+in a clean EOF; ACKs retired map entries without a monotonic authoritative
+frontier. Independent review then found two end-to-end gaps: a truncated
+HALF-close left the peer reaping silently (no local terminal event, so the app
+read could hang), and the daemon turned the forward side's truncation into a
+clean FIN at the target.
+
+**Decision.** The completion obligation is the SEQUENCE BOUNDARY:
+- `Session.acked_seq` is an exclusive, monotonic confirmed frontier:
+  `acknowledge(seq) = fetch_max(seq + 1)` after rejecting `seq >= admitted`.
+  ACK handling retires only entries at or above the new frontier;
+  retransmission ownership can never change what is confirmed, and a
+  corrupt/hostile high ACK cannot confirm unadmitted data.
+- `Session.admission` (`Mutex<Option<u64>>`) linearizes `admit_seq` with the
+  one-time `seal_boundary`. `close_session` seals while holding the close
+  claim; `half_close_session` seals before spawning its flush; `open_remote`
+  admits seq 0. A write either receives a sequence before the boundary (and
+  is part of the obligation) or fails admission - it cannot vanish after the
+  boundary was captured.
+- `flush_then_close` completes only when `confirmed_through() >= boundary`.
+  An expired window turns the peer-visible reason into `CloseReason::Error`,
+  reaps the correct instance, and never emits a clean EOF for unconfirmed
+  DATA. Local `Inbound::Eof` publication is unchanged for a full close (it
+  reports the local read direction, not transmission completion).
+- A HALF-close that expires unconfirmed claims the instance and delivers a
+  local `Inbound::Eof(Error)` through the real inbound channel in addition to
+  the peer CLOSE: the peer treats `CLOSE(Error)` as a full close and sends
+  nothing back, so an expiry without the local event would leave
+  `BondStream::poll_read` waiting forever.
+- `track_unconfirmed` checks confirmation INSIDE the replay-map lock, so an
+  ACK racing an insert is either observed by the check or retires the entry
+  in its own locked section; an already-confirmed sequence cannot be
+  resurrected by replay, park, or a resumed send.
+- Outbound `AsyncWrite`: a parked write stores `(byte_count, future)`; the
+  resumed `poll_write` returns that count without submitting the buffer
+  again, and `poll_flush`/`poll_shutdown` drain the parked write before
+  sealing (shutdown returns Pending/Err, never a false Ready).
+- A truncated/aborted forward stream must not reach the target as a clean
+  end-of-request: the pump arms SO_LINGER=0 and suppresses tokio's Drop-time
+  FIN (`OwnedWriteHalf::forget`) so the eventual close is RST. Only
+  `CloseReason::Eof` performs a normal `shutdown()`.
+
+**Why not map-based completion plus a flag?** Any completion predicate
+derived from mutable retransmission state remains vulnerable to the
+remove/reinsert window. The ACK frontier is independent of that state and
+also gives expired windows a truthful reason.
+
+**Tests.** Four deterministic regressions use only production paths: a
+test-only gate pauses `replay_stranded` between remove and reinsert (a real
+stranded tail is owned by the replay pass; no CLOSE may be delivered until a
+real cumulative ACK, then `CLOSE(Eof)` and reap); a paused-clock test drives
+the real 30 s grace with unconfirmed DATA and requires `CLOSE(Error)` plus
+reap; the same clock drives a truncated half-close and requires the local
+terminal `Inbound::Eof(Error)`; and a real server pump over loopback requires
+the target to observe an abort after a partial request. All four fail with
+the pre-fix predicates restored and pass 3/3 on the final source. Two
+outbound state-machine tests and two real-pump half-close notification tests
+replace the dead constant-false `HALF_CLOSE_ENQUEUE` probe.
+
+**Residuals.** A hostile peer can lie in an ACK; rejecting unadmitted
+sequences bounds the damage but no ACK-based scheme can detect a peer that
+falsely acknowledges data it dropped (protocol trust boundary, unchanged). A
+permanently dead bond still bounds the peer's wait at CLOSE_GRACE_TIMEOUT and
+now reports Error. A cancelled write after admission but before insertion
+leaves a gap that can only resolve to terminal Error at expiry, never clean
+EOF. A fully blacked-out bond with a caught-up peer retains the documented
+D.32/D.7 no-gap residual.
