@@ -296,6 +296,13 @@ impl Outbound for BondOutbound {
 // BondStream: the app-facing virtual stream
 // ---------------------------------------------------------------------------
 
+/// One application write parked in [`BondStream`]: the byte count the
+/// resumed `poll_write` must report, plus the `send_data` future itself.
+type ParkedWrite = (
+    usize,
+    Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>,
+);
+
 /// One bonded session as seen by the app: reads reorder inbound carriers,
 /// writes are striped across carriers by the endpoint.
 pub struct BondStream {
@@ -306,8 +313,11 @@ pub struct BondStream {
     chunk: Option<(Vec<u8>, usize)>,
     /// Terminal condition once seen.
     eof: Option<CloseReason>,
-    /// In-flight write (a `send_data` future; see poll_write).
-    pending_write: Option<Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>>,
+    /// In-flight write (a `send_data` future; see poll_write) plus the
+    /// number of application bytes it covers. The count is returned when
+    /// the parked send finally completes - the resumed poll must NOT
+    /// re-submit the same buffer (that would enqueue the slice twice).
+    pending_write: Option<ParkedWrite>,
     wrote_shutdown: bool,
 }
 
@@ -317,6 +327,43 @@ impl BondStream {
             std::io::ErrorKind::ConnectionReset,
             format!("bond session: {}", reason.as_str()),
         )
+    }
+
+    fn send_error(e: anyhow::Error) -> std::io::Error {
+        std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            format!("bond send failed: {e}"),
+        )
+    }
+
+    /// Drive the parked send (if any) to completion. `Ready(Ok)` means the
+    /// frame was admitted and handed to a carrier queue; the peer ACK is
+    /// the close path's obligation, not this stream's.
+    ///
+    /// AsyncWrite's poll_flush/poll_shutdown must not report success while
+    /// a write the application already handed over is still pending: that
+    /// would let a shutdown look complete even though the final frame was
+    /// never admitted (and, if it was admitted, leave its confirmation to
+    /// the transmission-completion check).
+    fn poll_drain_pending(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if self.pending_write.is_none() {
+            return Poll::Ready(Ok(()));
+        }
+        let polled = {
+            let (_, fut) = self.pending_write.as_mut().expect("checked above");
+            fut.as_mut().poll(cx)
+        };
+        match polled {
+            Poll::Ready(Ok(())) => {
+                self.pending_write = None;
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(Err(e)) => {
+                self.pending_write = None;
+                Poll::Ready(Err(Self::send_error(e)))
+            }
+            Poll::Pending => Poll::Pending,
+        }
     }
 }
 
@@ -380,19 +427,15 @@ impl tokio::io::AsyncWrite for BondStream {
             return Poll::Ready(Ok(0));
         }
         // Finish any in-flight send first (the AsyncWrite contract
-        // serializes poll_write per stream, so at most one is parked).
-        if let Some(fut) = self.pending_write.as_mut() {
-            match fut.as_mut().poll(cx) {
-                Poll::Ready(Ok(())) => {
-                    self.pending_write = None;
-                }
-                Poll::Ready(Err(e)) => {
-                    self.pending_write = None;
-                    return Poll::Ready(Err(std::io::Error::new(
-                        std::io::ErrorKind::ConnectionReset,
-                        format!("bond send failed: {e}"),
-                    )));
-                }
+        // serializes poll_write per stream, so at most one is parked). The
+        // resumed poll completes THAT write and reports its byte count -
+        // it must not fall through and submit the same buffer a second
+        // time (duplicate DATA on the wire).
+        if self.pending_write.is_some() {
+            let n = self.pending_write.as_ref().map(|(n, _)| *n).unwrap();
+            match self.poll_drain_pending(cx) {
+                Poll::Ready(Ok(())) => return Poll::Ready(Ok(n)),
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                 Poll::Pending => return Poll::Pending,
             }
         }
@@ -406,29 +449,36 @@ impl tokio::io::AsyncWrite for BondStream {
         let mut fut = Box::pin(fut);
         match fut.as_mut().poll(cx) {
             Poll::Ready(Ok(())) => Poll::Ready(Ok(n)),
-            Poll::Ready(Err(e)) => Poll::Ready(Err(std::io::Error::new(
-                std::io::ErrorKind::ConnectionReset,
-                format!("bond send failed: {e}"),
-            ))),
+            Poll::Ready(Err(e)) => Poll::Ready(Err(Self::send_error(e))),
             Poll::Pending => {
-                self.pending_write = Some(fut);
+                self.pending_write = Some((n, fut));
                 Poll::Pending
             }
         }
     }
 
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.as_mut().get_mut().poll_drain_pending(cx)
     }
 
-    fn poll_shutdown(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        if !self.wrote_shutdown {
-            self.wrote_shutdown = true;
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        // The final write must be admitted (or fail loudly) BEFORE the
+        // write side is sealed: a shutdown that reports Ready while a
+        // pending send is still parked would falsely complete it.
+        let this = self.as_mut().get_mut();
+        match this.poll_drain_pending(cx) {
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Pending => return Poll::Pending,
+        }
+        if !this.wrote_shutdown {
+            this.wrote_shutdown = true;
             // HALF-close: the write side ends; reads keep flowing until the
             // daemon's final CLOSE (e.g. an HTTP response tail). The CLOSE
-            // frame waits for our forward data to be acked first (no
-            // overtaking) — that happens inside the spawned task.
-            self.endpoint.half_close_session(&self.session);
+            // frame waits for our forward data to be confirmed first (no
+            // overtaking) - that happens inside the spawned task, and an
+            // unconfirmable tail ends as a terminal Error, not a clean EOF.
+            this.endpoint.half_close_session(&this.session);
         }
         Poll::Ready(Ok(()))
     }
@@ -438,7 +488,35 @@ impl Drop for BondStream {
     fn drop(&mut self) {
         if !self.wrote_shutdown {
             // Best-effort teardown when the app drops without shutdown().
+            // A still-parked send is already admitted into the replay map
+            // (or fails admission): half-close seals the boundary and the
+            // flush turns an unconfirmed tail into a terminal Error - the
+            // cancellation can never masquerade as a clean completion.
             self.endpoint.half_close_session(&self.session);
+        }
+    }
+}
+
+#[cfg(test)]
+impl BondStream {
+    /// Test-only: build a stream with the given send future already
+    /// parked. Forces the AsyncWrite state machine through its pending
+    /// branch deterministically (no reliance on carrier backpressure).
+    fn with_pending_for_test(
+        endpoint: Arc<Endpoint>,
+        session: Arc<Session>,
+        rx: mpsc::UnboundedReceiver<Inbound>,
+        n: usize,
+        fut: Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>,
+    ) -> Self {
+        Self {
+            endpoint,
+            session,
+            rx,
+            chunk: None,
+            eof: None,
+            pending_write: Some((n, fut)),
+            wrote_shutdown: false,
         }
     }
 }
@@ -450,6 +528,7 @@ impl Drop for BondStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWrite as _;
 
     /// A link that always refuses (drives the fallback paths).
     struct DeadLink;
@@ -493,5 +572,84 @@ mod tests {
             .await
             .expect_err("all dead must fail");
         assert!(err.to_string().contains("no bond carrier"));
+    }
+
+    fn parked_stream(
+        endpoint: &Arc<Endpoint>,
+        gate: tokio::sync::oneshot::Receiver<()>,
+        n: usize,
+    ) -> (BondStream, Arc<Session>) {
+        let (session, rx) = endpoint.open_local_session().unwrap();
+        let fut: Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> =
+            Box::pin(async move { gate.await.map_err(|_| anyhow::anyhow!("cancelled")) });
+        (
+            BondStream::with_pending_for_test(
+                Arc::clone(endpoint),
+                Arc::clone(&session),
+                rx,
+                n,
+                fut,
+            ),
+            session,
+        )
+    }
+
+    /// A shutdown must not report success while an application write is
+    /// still parked: the write is not yet admitted, so sealing the write
+    /// side here would falsely complete (and could strand) the final
+    /// frame. It must return Pending, then complete once the send does.
+    #[tokio::test]
+    async fn shutdown_waits_for_a_parked_write_before_sealing() {
+        use std::task::{Context, Poll, Waker};
+        let endpoint = Endpoint::server(41);
+        let (release, gate) = tokio::sync::oneshot::channel::<()>();
+        let (mut stream, session) = parked_stream(&endpoint, gate, 4);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+
+        assert!(
+            Pin::new(&mut stream).poll_shutdown(&mut cx).is_pending(),
+            "shutdown completed while a write was still parked"
+        );
+        assert!(
+            !session.write_closed.load(Ordering::Relaxed),
+            "the write side was sealed before the parked write completed"
+        );
+
+        release.send(()).unwrap();
+        assert!(matches!(
+            Pin::new(&mut stream).poll_shutdown(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
+        assert!(
+            session.write_closed.load(Ordering::Relaxed),
+            "shutdown must half-close once the parked write completed"
+        );
+    }
+
+    /// A resumed `poll_write` must report the parked write's byte count
+    /// and NOT submit the same buffer again (the pre-fix code resumed the
+    /// future and then fell through into a second `send_data`). With no
+    /// carrier, a duplicate submission would immediately park a frame in
+    /// the replay map, which is the observable signature of the bug.
+    #[tokio::test]
+    async fn resumed_write_reports_once_without_resubmitting() {
+        use std::task::{Context, Poll, Waker};
+        let endpoint = Endpoint::server(42);
+        let (release, gate) = tokio::sync::oneshot::channel::<()>();
+        let (mut stream, session) = parked_stream(&endpoint, gate, 5);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+
+        release.send(()).unwrap();
+        match Pin::new(&mut stream).poll_write(&mut cx, b"hello") {
+            Poll::Ready(Ok(n)) => assert_eq!(n, 5, "the parked write's byte count"),
+            other => panic!("resumed write did not complete: {other:?}"),
+        }
+        assert_eq!(
+            session.outstanding_frames(),
+            0,
+            "the resumed buffer was submitted twice"
+        );
     }
 }

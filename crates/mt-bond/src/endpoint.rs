@@ -170,6 +170,19 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// S26/E58: insert a frame into the replay map UNLESS a cumulative ACK
+/// already confirmed it. The frontier check and the insert happen under
+/// the SAME map lock, so an ACK racing this insert either is observed by
+/// the check or retires the entry in its own locked section. A confirmed
+/// sequence can therefore never be resurrected into the obligation map
+/// (which would keep re-sending data the peer already has).
+fn track_unconfirmed(session: &Session, seq: u64, carrier: usize, generation: u64, bytes: Vec<u8>) {
+    let mut unacked = lock(&session.unacked);
+    if seq >= session.confirmed_through() {
+        unacked.insert(seq, (carrier, generation, bytes));
+    }
+}
+
 /// Wall-clock milliseconds (ping timestamps; sender-side comparison only).
 fn now_millis() -> u64 {
     SystemTime::now()
@@ -475,6 +488,16 @@ pub(crate) struct Session {
     pub id: u32,
     /// Outbound direction (my DATA): next seq to assign.
     next_seq: AtomicU64,
+    /// S26/E58: cumulative acknowledgment frontier - every seq BELOW this
+    /// value was confirmed by a valid cumulative ACK. Monotonic and
+    /// independent of the replay map's contents: a frame temporarily
+    /// removed for retransmission is still outstanding here.
+    acked_seq: AtomicU64,
+    /// S26/E58: write-admission linearization. `None` = the write side is
+    /// open; `Some(boundary)` = sealed, where `boundary` is the exclusive
+    /// final sequence boundary. Sequence assignment and sealing share this
+    /// lock, so no frame can be admitted after the boundary is captured.
+    admission: Mutex<Option<u64>>,
     /// Sent-but-unacked frames: seq → (carrier idx, carrier generation,
     /// encoded bytes). The generation identifies WHICH carrier object
     /// the frame was queued into (S26): a slot's carrier is REPLACED on
@@ -562,6 +585,8 @@ impl Session {
         Arc::new(Self {
             id,
             next_seq: AtomicU64::new(0),
+            acked_seq: AtomicU64::new(0),
+            admission: Mutex::new(None),
             unacked: Mutex::new(BTreeMap::new()),
             reorder: Mutex::new(ReorderBuffer::new(REORDER_CAP)),
             last_progress: Mutex::new(Instant::now()),
@@ -583,9 +608,37 @@ impl Session {
         self.closed.load(Ordering::Relaxed)
     }
 
+    /// S26/E58: record a cumulative ACK "received in order through `seq`".
+    /// Monotonic (a lower or duplicate ACK can never regress progress) and
+    /// validated against the ADMITTED frontier: an ACK for a sequence this
+    /// session never assigned is ignored, so a corrupt/hostile high ACK
+    /// cannot confirm (or wipe) undelivered data. The replay map is
+    /// deliberately not consulted: retransmission ownership cannot change
+    /// what has been confirmed.
+    fn acknowledge(&self, seq: u64) {
+        let admitted = self.next_seq.load(Ordering::Acquire);
+        if seq >= admitted {
+            return;
+        }
+        self.acked_seq.fetch_max(seq + 1, Ordering::AcqRel);
+    }
+
+    /// Every seq strictly below this value is confirmed.
+    fn confirmed_through(&self) -> u64 {
+        self.acked_seq.load(Ordering::Acquire)
+    }
+
     /// The app drained `n` backlog bytes (backlog-cap accounting).
     pub fn account_read(&self, n: usize) {
         self.backlog.fetch_sub(n, Ordering::Relaxed);
+    }
+
+    /// Test-only: frames still owned by the replay map (0 = nothing
+    /// outstanding). Used by the outbound state-machine tests to prove a
+    /// resumed write is not submitted twice.
+    #[cfg(test)]
+    pub(crate) fn outstanding_frames(&self) -> usize {
+        lock(&self.unacked).len()
     }
 }
 
@@ -691,6 +744,24 @@ pub(crate) struct Endpoint {
     /// Verify pings in flight: ping seq → carrier idx (S11). A pong
     /// carrying that seq proves THAT carrier's tunnel is bidirectional.
     pending_verify: Mutex<HashMap<u64, usize>>,
+    /// S26/E58 test-only: pauses ONE `replay_stranded` pass after it has
+    /// TAKEN the last outstanding frame out of the replay map and before
+    /// it re-inserts/re-sends it. This makes the remove→reinsert window
+    /// (the window in which a concurrent flush can observe an empty map
+    /// although a frame is still outstanding) reachable deterministically,
+    /// without manufacturing any map state: the frame leaves the map
+    /// through the production replay path.
+    #[cfg(test)]
+    replay_gate: Mutex<Option<ReplayGate>>,
+}
+
+/// S26/E58 test-only replay pause point (see [`Endpoint::replay_gate`]).
+#[cfg(test)]
+struct ReplayGate {
+    /// Reports the seq taken out of the replay map.
+    removed: tokio::sync::oneshot::Sender<u64>,
+    /// Completing this releases the replay pass (reinsert + resend).
+    resume: tokio::sync::oneshot::Receiver<()>,
 }
 
 impl Endpoint {
@@ -724,6 +795,8 @@ impl Endpoint {
             next_ping_seq: AtomicU64::new(0),
             next_generation: AtomicU64::new(1),
             pending_verify: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            replay_gate: Mutex::new(None),
         })
     }
 
@@ -755,6 +828,8 @@ impl Endpoint {
             next_ping_seq: AtomicU64::new(0),
             next_generation: AtomicU64::new(1),
             pending_verify: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            replay_gate: Mutex::new(None),
         })
     }
 
@@ -1102,9 +1177,15 @@ impl Endpoint {
                 let Some(s) = self.session_of(frame.session) else {
                     return Ok(());
                 };
+                // E58: validate/clamp FIRST (monotonic, never beyond the
+                // admitted frontier), then retire only what that confirmed
+                // frontier covers. A bogus high ACK can no longer wipe the
+                // replay map or authorize a clean close.
+                s.acknowledge(frame.seq);
+                let confirmed = s.confirmed_through();
                 let mut un = lock(&s.unacked);
                 let before = un.len();
-                un.retain(|&seq, _| seq > frame.seq);
+                un.retain(|&seq, _| seq >= confirmed);
                 if before != un.len() {
                     tracing::trace!(session = frame.session, freed = before - un.len(), "ack");
                 }
@@ -1125,15 +1206,12 @@ impl Endpoint {
                     s.write_closed.store(true, Ordering::Relaxed);
                     // Notify the session pump to shut down its target write
                     // side so the target can send its response. Do NOT send
-                    // local EOF here — that would reach the client prematurely.
+                    // local EOF here - that would reach the client prematurely.
+                    // `Notify::notify_one` stores a permit, so a CLOSE that
+                    // arrives BEFORE the pump registers `notified()` (or while
+                    // the pump is blocked in a target write) is not lost:
+                    // the pump consumes it on its next select iteration.
                     s.half_close_notify.notify_one();
-                    #[cfg(test)]
-                    let _ = crate::daemon::ordering_probe::HALF_CLOSE_ENQUEUE.try_with(|result| {
-                        if let Some(result) = result.take() {
-                            // No EOF enqueued for half-close; signal false.
-                            let _ = result.send(false);
-                        }
-                    });
                 } else {
                     // Full close (peer-initiated — never notify back).
                     self.close_session(&s, reason, false).await;
@@ -1515,14 +1593,14 @@ impl Endpoint {
             let Some((idx, c)) = self.pick_carrier() else {
                 break;
             };
-            lock(&session.unacked).insert(seq, (idx, c.generation, bytes.clone()));
+            track_unconfirmed(session, seq, idx, c.generation, bytes.clone());
             match self.send_bytes(idx, bytes.clone()).await {
                 Ok(sent_generation) => {
                     // In the (rare) replacement race the bytes were queued
-                    // into the CURRENT occupant — tag the frame with the
+                    // into the CURRENT occupant - tag the frame with the
                     // carrier that actually owns it (S26).
                     if sent_generation != c.generation {
-                        lock(&session.unacked).insert(seq, (idx, sent_generation, bytes));
+                        track_unconfirmed(session, seq, idx, sent_generation, bytes);
                     }
                     return Ok(());
                 }
@@ -1566,8 +1644,38 @@ impl Endpoint {
                 ));
             }
         }
+        // E58: never park (or resurrect) a frame the peer already
+        // confirmed - it is no longer part of the completion obligation.
+        if seq < session.confirmed_through() {
+            return Ok(());
+        }
         lock(&session.unacked).insert(seq, (PARKED_CARRIER, PARKED_GENERATION, bytes));
         Ok(())
+    }
+
+    /// E58: assign a sequence under the write-admission lock. Sealing the
+    /// boundary and assigning a new sequence are mutually exclusive, so a
+    /// write can never be admitted after the final boundary was captured
+    /// (it fails instead of silently disappearing from the obligation).
+    fn admit_seq(&self, session: &Arc<Session>) -> anyhow::Result<u64> {
+        let admission = lock(&session.admission);
+        if admission.is_some() {
+            anyhow::bail!("bond session write side is closed");
+        }
+        Ok(session.next_seq.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Capture (once) the exclusive final sequence boundary for this
+    /// direction. Idempotent; returns the boundary captured earlier if the
+    /// direction was already sealed.
+    fn seal_boundary(&self, session: &Arc<Session>) -> u64 {
+        let mut admission = lock(&session.admission);
+        if let Some(boundary) = *admission {
+            return boundary;
+        }
+        let boundary = session.next_seq.load(Ordering::SeqCst);
+        *admission = Some(boundary);
+        boundary
     }
 
     /// Client session open: OPEN is seq 0 of the client→server direction.
@@ -1576,7 +1684,7 @@ impl Endpoint {
         session: &Arc<Session>,
         target: &mt_net::TargetAddr,
     ) -> anyhow::Result<()> {
-        let seq = session.next_seq.fetch_add(1, Ordering::Relaxed);
+        let seq = self.admit_seq(session)?;
         debug_assert_eq!(seq, 0, "OPEN must be the first sequenced frame");
         self.send_tracked(session, Kind::Open, seq, frame::encode_target(target))
             .await
@@ -1594,7 +1702,7 @@ impl Endpoint {
         let mut offset = 0usize;
         while offset < bytes.len() {
             let end = (offset + frame::MAX_PAYLOAD).min(bytes.len());
-            let seq = session.next_seq.fetch_add(1, Ordering::Relaxed);
+            let seq = self.admit_seq(session)?;
             // S21 P1: send the SLICE directly — no intermediate chunk copy
             // (the frame encoder copies the payload exactly once).
             self.send_tracked_slice(session, Kind::Data, seq, &bytes[offset..end])
@@ -1636,6 +1744,12 @@ impl Endpoint {
             if session.closed.swap(true, Ordering::Relaxed) {
                 return;
             }
+            // E58: seal the write side while the close claim is exclusive.
+            // Sequence assignment shares the admission lock, so a writer
+            // that already passed `closed()` either got its sequence in
+            // BEFORE this boundary (and is therefore part of the flush
+            // obligation) or fails admission here instead of vanishing.
+            let _ = self.seal_boundary(session);
         }
         self.finish_close(session, reason, notify_peer);
     }
@@ -1688,6 +1802,11 @@ impl Endpoint {
         {
             return;
         }
+        // E58: capture the final sequence boundary before spawning the
+        // flush. A writer racing this half-close either is admitted before
+        // the seal (and therefore must be confirmed) or fails admission -
+        // it can never slip in after the boundary was captured.
+        let _ = self.seal_boundary(session);
         let session = Arc::clone(session);
         let this = Arc::clone(self);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -1717,34 +1836,71 @@ impl Endpoint {
         reason: CloseReason,
         reap: bool,
     ) {
-        // The flush window is liveness-aware, not hard-boxed: while unacked
-        // frames remain AND every carrier is blacked out, CLOSE must not
-        // fire (it would overtake recoverable data — silent truncation).
-        // [`CLOSE_GRACE_TIMEOUT`] bounds the wait through several full
-        // respawn + verify cycles; a healthy close drains on the first
-        // pass and proceeds immediately.
-        let deadline = Instant::now() + CLOSE_GRACE_TIMEOUT;
-        while Instant::now() < deadline {
+        // E58: the completion obligation is the SEALED sequence boundary,
+        // not the replay map's contents. `replay_stranded` removes a frame
+        // from the map for the duration of its retransmission; a concurrent
+        // flush (the sweeper may replay too) must not read that transient
+        // emptiness as "everything was delivered". `confirmed_through`
+        // only advances on a validated cumulative ACK and never regresses,
+        // so it is the single authoritative answer to "is the peer known
+        // to have this prefix?".
+        let boundary = self.seal_boundary(&session);
+        // The flush window is liveness-aware, not hard-boxed: while the
+        // final boundary is unconfirmed AND every carrier is blacked out,
+        // CLOSE must not fire (it would overtake recoverable data - silent
+        // truncation). [`CLOSE_GRACE_TIMEOUT`] bounds the wait through
+        // several full respawn + verify cycles; a healthy close drains on
+        // the first pass and proceeds immediately.
+        //
+        // tokio::time::Instant keeps production semantics identical but
+        // lets the grace expiry be exercised under a paused test clock.
+        let deadline = tokio::time::Instant::now() + CLOSE_GRACE_TIMEOUT;
+        let mut confirmed = false;
+        while tokio::time::Instant::now() < deadline {
             if self.is_shutting_down() {
                 return;
             }
-            // S26: the flush window is an ACTIVE retransmission window —
+            // S26: the flush window is an ACTIVE retransmission window -
             // the loop replays stranded frames every 25 ms poll itself (a
             // parked frame retransmits onto the first carrier that
             // verifies after a respawn), so the unacked map actually drains
             // instead of waiting on frames nobody will retransmit. Since
             // the D.6 fix the sweeper's and `carrier_died`'s replay passes
             // can ALSO see a closing session (it stays in the session map
-            // through this window) — a concurrent replay is harmless: the
+            // through this window) - a concurrent replay is harmless: the
             // receiver drops duplicates by design (D17). `replay_stranded`
             // drains everything on one pass when a carrier is usable and
             // parks (then returns) when none is, so polling it costs
             // nothing once the map is clean.
             self.replay_stranded(&session).await;
-            if lock(&session.unacked).is_empty() {
+            if session.confirmed_through() >= boundary {
+                confirmed = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        // E58: an expired grace window with an UNCONFIRMED final boundary
+        // is a truncated transfer, never a clean end-of-stream. Report it
+        // as a terminal Error to the peer (the CLOSE is still attempted
+        // below - a protocol-compatible notification is better than a
+        // silent vanish) instead of forwarding the original Eof/reason.
+        let reason = if confirmed {
+            reason
+        } else {
+            CloseReason::Error
+        };
+        if !reap && !confirmed {
+            // E58 (review finding): a half-close has no peer CLOSE to
+            // wait for when its transfer is truncated - the peer treats
+            // CLOSE(Error) as a full close and reaps silently. Without a
+            // local terminal event the application's read side would wait
+            // forever for an EOF that can never arrive. Deliver the error
+            // locally and reap this instance; the CLOSE below still
+            // notifies the peer. The claim keeps a concurrent peer close
+            // from delivering a second terminal event.
+            if !session.closed.swap(true, Ordering::Relaxed) {
+                self.finish_close(&session, CloseReason::Error, false);
+            }
         }
         if reap {
             // End of the flush window — drained, or the grace expired
@@ -1781,9 +1937,9 @@ impl Endpoint {
         // full respawn + verify cycles on a slow runner; a truly dead
         // bond still ends by the peer's stall timeout (gapped streams)
         // or its application giving up.
-        let deadline = Instant::now() + CLOSE_GRACE_TIMEOUT;
+        let deadline = tokio::time::Instant::now() + CLOSE_GRACE_TIMEOUT;
         let mut in_flight: Option<(usize, u64)> = None;
-        while Instant::now() < deadline {
+        while tokio::time::Instant::now() < deadline {
             if self.is_shutting_down() {
                 break;
             }
@@ -1799,7 +1955,7 @@ impl Endpoint {
             if let Some((idx, carrier)) = self.pick_carrier() {
                 // Reserve capacity before taking the registry lock. Recheck
                 // ownership and commit to the queue in one critical section.
-                let permit = tokio::time::timeout_at(deadline.into(), carrier.tx.reserve()).await;
+                let permit = tokio::time::timeout_at(deadline, carrier.tx.reserve()).await;
                 if let Ok(Ok(permit)) = permit {
                     let sessions = lock(&self.sessions);
                     let owners = if reap {
@@ -2045,9 +2201,25 @@ impl Endpoint {
             let Some((seq, bytes)) = taken else {
                 return; // nothing stranded on this session
             };
+            // E58 test-only: expose the remove→reinsert window of the
+            // PRODUCTION replay path so a concurrent flush can be observed
+            // checking completion while this frame is out of the map.
+            #[cfg(test)]
+            let gate = lock(&self.replay_gate).take();
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.removed.send(seq);
+                let _ = gate.resume.await;
+            }
+            // E58: an ACK may arrive while the frame is out of the map. A
+            // confirmed frame must never be resurrected (it would keep the
+            // map non-empty forever and re-send data the peer already has).
+            if seq < session.confirmed_through() {
+                continue;
+            }
             match self.pick_carrier() {
                 Some((new_idx, new_c)) => {
-                    lock(&session.unacked).insert(seq, (new_idx, new_c.generation, bytes.clone()));
+                    track_unconfirmed(session, seq, new_idx, new_c.generation, bytes.clone());
                     if self.send_bytes(new_idx, bytes).await.is_err() {
                         // The pick went stale mid-replay: the frame is
                         // already re-tagged to the dying carrier — the next
@@ -2057,7 +2229,7 @@ impl Endpoint {
                 }
                 None => {
                     // No usable carrier: park the frame for the next pass.
-                    lock(&session.unacked).insert(seq, (PARKED_CARRIER, PARKED_GENERATION, bytes));
+                    track_unconfirmed(session, seq, PARKED_CARRIER, PARKED_GENERATION, bytes);
                     return;
                 }
             }
@@ -3060,10 +3232,13 @@ mod close_flush_tests {
             .expect("carrier attached");
 
         // A remote session with one unacked tail frame (server→client).
+        // The frame must be ADMITTED (send_data), not just tracked: the
+        // sealed boundary is what the flush waits on, so without an
+        // admitted seq this test would pass before the ACK is even sent
+        // and would no longer pin the D.6 late-ACK property.
         let s = ep.create_remote_session(7);
-        ep.send_tracked_slice(&s, Kind::Data, 0, b"tail")
-            .await
-            .expect("tracked tail send");
+        ep.send_data(&s, b"tail").await.expect("tail send");
+        assert_eq!(s.confirmed_through(), 0, "the tail is unconfirmed");
 
         // Close toward the peer: the flush window starts with seq 0
         // unacked and the session still ACK-reachable.
@@ -3165,5 +3340,263 @@ mod close_flush_tests {
                 .all(|(c, _, _)| *c == PARKED_CARRIER),
             "the bounded backlog is parked (replayable once a carrier returns)"
         );
+    }
+
+    /// Attach a real loopback carrier, consume its HELLO, and hand back
+    /// the peer end. Keeps every byte on the production writer/reader
+    /// path; no frames are injected into the endpoint by hand.
+    async fn attach_loopback(ep: &Arc<Endpoint>, name: &str) -> tokio::net::TcpStream {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let conn = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut peer, _) = listener.accept().await.unwrap();
+        ep.attach_carrier(Box::new(conn), name.into(), None)
+            .await
+            .unwrap();
+        let hello =
+            tokio::time::timeout(Duration::from_secs(5), crate::frame::read_frame(&mut peer))
+                .await
+                .expect("carrier HELLO timed out")
+                .unwrap();
+        assert_eq!(hello.kind, Kind::Hello);
+        peer
+    }
+
+    /// E58 regression (the first Execution 57 blocker): a concurrent
+    /// replay pass removes the last outstanding frame from the replay map
+    /// for the duration of its retransmission. The flush used to read that
+    /// transient map emptiness as "everything delivered" and authorize a
+    /// clean `CLOSE(Eof)` although the peer had never confirmed the tail.
+    ///
+    /// Deterministic schedule: one real tail frame is stranded by a
+    /// carrier death, the production `replay_stranded` pass (test task)
+    /// takes it out and is paused by the test-only gate, THEN the close
+    /// starts. The flush must keep waiting (no CLOSE) until a real
+    /// cumulative ACK confirms the tail; only then may `CLOSE(Eof)` go
+    /// out. No sleep or yield is used as the correctness signal - the
+    /// bounded wait is only the negative observation gate.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn close_does_not_treat_a_replay_owned_tail_as_delivered() {
+        use tokio::io::AsyncWriteExt as _;
+
+        const BOND: u32 = 21;
+        const SESSION: u32 = 5;
+        let ep = Endpoint::server(BOND);
+        let mut data_peer = attach_loopback(&ep, "data").await;
+
+        let s = ep.create_remote_session(SESSION);
+        ep.send_data(&s, b"tail")
+            .await
+            .expect("admit and send the tail");
+
+        // The tail's DATA reaches the data carrier (production writer).
+        // Only carrier 0 exists at this point, so the tail cannot be
+        // owned by any other carrier regardless of scheduler choice.
+        let tail = tokio::time::timeout(
+            Duration::from_secs(5),
+            crate::frame::read_frame(&mut data_peer),
+        )
+        .await
+        .expect("tail DATA never reached the wire")
+        .unwrap();
+        assert_eq!((tail.kind, tail.seq), (Kind::Data, 0));
+
+        // Second live carrier: it must carry the eventual CLOSE while the
+        // first carrier (which owns the tail frame) is dead.
+        let mut close_peer = attach_loopback(&ep, "close").await;
+
+        // Strand the tail: the carrier that owns it dies, so the replay
+        // map is the only place its obligation survives.
+        ep.carrier_of(0)
+            .expect("data carrier")
+            .alive
+            .store(false, Ordering::Relaxed);
+
+        // Pause the FIRST replay pass after it removed the frame.
+        let (removed_tx, removed_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+        *ep.replay_gate.lock().expect("gate lock") = Some(ReplayGate {
+            removed: removed_tx,
+            resume: resume_rx,
+        });
+        let replay = tokio::spawn({
+            let ep = Arc::clone(&ep);
+            let s = Arc::clone(&s);
+            async move { ep.replay_stranded(&s).await }
+        });
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), removed_rx)
+                .await
+                .expect("replay never took the stranded tail")
+                .unwrap(),
+            0,
+            "the stranded tail is the frame under test"
+        );
+
+        // Close now. The map is empty at this instant, but seq 0 was
+        // ADMITTED and is NOT confirmed - a clean close is forbidden.
+        ep.close_session(&s, CloseReason::Eof, true).await;
+        assert!(s.closed());
+
+        // Negative observation (bounded gate): no CLOSE may be delivered
+        // while the only outstanding frame is unconfirmed.
+        match tokio::time::timeout(
+            Duration::from_millis(250),
+            crate::frame::read_frame(&mut close_peer),
+        )
+        .await
+        {
+            Err(_) => {}
+            Ok(Ok(frame)) => {
+                panic!("clean CLOSE was authorised for an unconfirmed replay-owned tail: {frame:?}")
+            }
+            Ok(Err(e)) => panic!("close carrier failed: {e}"),
+        }
+
+        // Confirm the tail with a real cumulative ACK from the peer.
+        let ack = Frame::session(Kind::Ack, BOND, SESSION, 0, Vec::new()).encode_to_vec();
+        close_peer.write_all(&ack).await.unwrap();
+        let ack_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while s.confirmed_through() < 1 {
+            assert!(
+                std::time::Instant::now() < ack_deadline,
+                "the endpoint never processed the tail ACK"
+            );
+            tokio::task::yield_now().await;
+        }
+
+        // Release the paused replay pass: it must NOT resurrect the
+        // confirmed frame, and the flush must now complete cleanly.
+        resume_tx.send(()).unwrap();
+        replay.await.unwrap();
+
+        let close = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let frame = crate::frame::read_frame(&mut close_peer).await.unwrap();
+                if frame.kind == Kind::Close {
+                    break frame;
+                }
+            }
+        })
+        .await
+        .expect("confirmed close never delivered a CLOSE");
+        assert_eq!(close.seq, 0);
+        assert_eq!(
+            close.payload,
+            vec![CloseReason::Eof as u8],
+            "a confirmed tail must still end in a clean EOF"
+        );
+        let reap_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while ep.session_of(SESSION).is_some() {
+            assert!(
+                std::time::Instant::now() < reap_deadline,
+                "the confirmed session instance was never reaped"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(s.outstanding_frames(), 0);
+    }
+
+    /// E58 regression (the second Execution 57 blocker): grace expiry with
+    /// an unconfirmed final boundary used to send `CLOSE(Eof)` - a clean
+    /// end-of-stream for a truncated transfer. The terminal reason must be
+    /// `Error`, and the correct session instance must be reaped.
+    ///
+    /// The paused clock advances the production 30 s grace virtually, so
+    /// the REAL constant is exercised (no test-only deadline override).
+    #[tokio::test(start_paused = true)]
+    async fn grace_expiry_with_unconfirmed_data_closes_with_error() {
+        const BOND: u32 = 31;
+        const SESSION: u32 = 8;
+        let ep = Endpoint::server(BOND);
+        let mut peer = attach_loopback(&ep, "peer").await;
+
+        let s = ep.create_remote_session(SESSION);
+        ep.send_data(&s, b"never-acked")
+            .await
+            .expect("admit and send the tail");
+        assert_eq!(s.confirmed_through(), 0, "nothing is confirmed yet");
+
+        ep.close_session(&s, CloseReason::Eof, true).await;
+        assert!(s.closed());
+
+        // Virtual budget larger than the 30 s grace; the paused clock
+        // advances the flush window itself.
+        let close = tokio::time::timeout(Duration::from_secs(120), async {
+            loop {
+                let frame = crate::frame::read_frame(&mut peer).await.unwrap();
+                if frame.kind == Kind::Close {
+                    break frame;
+                }
+            }
+        })
+        .await
+        .expect("the grace window never produced a CLOSE");
+        assert_eq!(
+            close.payload,
+            vec![CloseReason::Error as u8],
+            "expiry with unconfirmed DATA must be a terminal Error, not a clean Eof"
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while ep.session_of(SESSION).is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the expired session instance was never reaped"
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// E58 (independent-review finding 1): on a HALF-close whose transfer
+    /// expires unconfirmed, the peer treats CLOSE(Error) as a full close
+    /// and reaps SILENTLY - it sends nothing back. If the local side only
+    /// changed the peer-visible reason, the application's read side would
+    /// wait forever for an EOF that can never arrive. The truncated
+    /// half-close must therefore deliver a terminal local Error event and
+    /// reap this instance, without waiting for the peer.
+    ///
+    /// No carrier is attached: the frame parks in the replay map, the
+    /// production grace window expires under the paused clock, and the
+    /// terminal event is observed on the session's real inbound channel
+    /// (the exact channel `BondStream` reads).
+    #[tokio::test(start_paused = true)]
+    async fn half_close_expiry_terminates_the_local_read_side() {
+        let ep = Endpoint::server(51);
+        let (s, mut rx) = ep.open_local_session().expect("local session");
+        ep.send_data(&s, b"never-acked")
+            .await
+            .expect("admit and park the tail");
+        ep.half_close_session(&s);
+        assert!(
+            s.write_closed.load(Ordering::Relaxed),
+            "half-close marks the write side"
+        );
+
+        // Virtual budget well beyond the 30 s grace; the paused clock
+        // advances the real window.
+        let msg = tokio::time::timeout(Duration::from_secs(180), rx.recv())
+            .await
+            .expect("the truncated half-close never terminated the read side")
+            .expect("the session channel closed without a terminal event");
+        match msg {
+            Inbound::Eof(reason) => assert_eq!(
+                reason,
+                CloseReason::Error,
+                "a truncated half-close must surface a terminal Error, not a clean Eof"
+            ),
+            other => panic!("unexpected terminal message: {other:?}"),
+        }
+        assert!(s.closed(), "the local instance must be terminated");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while ep.session_of(s.id).is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the expired half-close instance was never reaped"
+            );
+            tokio::task::yield_now().await;
+        }
     }
 }

@@ -1090,3 +1090,77 @@ async fn final_data_eof_ordering_is_preserved() {
 
     bond.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn response_after_observed_request_eof() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (daemon_addr, _daemon) = spawn_daemon().await;
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = target.local_addr().unwrap();
+        let (links, _, _) = bond_links(daemon_addr);
+        let bond = BondOutbound::new(links, merge_target(daemon_addr));
+        assert_eq!(
+            bond.ensure_carriers(Duration::from_secs(5))
+                .await
+                .unwrap()
+                .live,
+            2
+        );
+        let mut stream = bond.connect(&tcp_target(addr)).await.unwrap();
+        let request = b"complete request";
+        let response = b"FINAL-DATA-MARKER";
+        let (mut socket, _) = target.accept().await.unwrap();
+        stream.write_all(request).await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut input = Vec::new();
+        socket.read_to_end(&mut input).await.unwrap();
+        assert_eq!(input, request);
+        socket.write_all(response).await.unwrap();
+        socket.shutdown().await.unwrap();
+        let mut output = Vec::new();
+        stream.read_to_end(&mut output).await.unwrap();
+        assert_eq!(output, response);
+        // EOF wakes the application before the reader removes the session.
+        // The enclosing timeout bounds observation of that separate step.
+        while bond.session_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+        bond.shutdown();
+    })
+    .await
+    .expect("target or client did not complete");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn established_target_reset_after_request_eof_is_an_error() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (daemon_addr, _daemon) = spawn_daemon().await;
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (links, _, _) = bond_links(daemon_addr);
+        let bond = BondOutbound::new(links, merge_target(daemon_addr));
+        let mut stream = bond
+            .connect(&tcp_target(target.local_addr().unwrap()))
+            .await
+            .unwrap();
+        let (mut socket, _) = target.accept().await.unwrap();
+        stream.write_all(b"request").await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut request = Vec::new();
+        socket.read_to_end(&mut request).await.unwrap();
+        assert_eq!(request, b"request");
+        socket2::SockRef::from(&socket)
+            .set_linger(Some(Duration::ZERO))
+            .unwrap();
+        drop(socket);
+        let result = stream.read(&mut [0; 1]).await;
+        bond.shutdown();
+        assert_eq!(
+            result
+                .expect_err("established target reset reported as clean EOF")
+                .kind(),
+            std::io::ErrorKind::ConnectionReset
+        );
+    })
+    .await
+    .expect("established target reset was not propagated");
+}
