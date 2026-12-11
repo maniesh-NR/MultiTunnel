@@ -6,7 +6,6 @@
 //! sees a single `BondOutbound` link and every connection's BYTES are
 //! striped across all carriers (D17), merged by the daemon on the server.
 
-use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -18,7 +17,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use mt_net::{Outbound, ProxyStream, TargetAddr};
 
-use crate::endpoint::{Endpoint, Inbound, Session};
+use crate::endpoint::{Endpoint, Inbound, PendingCapacity, Session};
 use crate::frame::CloseReason;
 
 /// Budget for the initial carrier establishment (covers engine spawn and,
@@ -260,7 +259,7 @@ impl BondOutbound {
             rx,
             chunk: None,
             eof: None,
-            pending_write: None,
+            pending_capacity: None,
             wrote_shutdown: false,
         })
     }
@@ -296,13 +295,6 @@ impl Outbound for BondOutbound {
 // BondStream: the app-facing virtual stream
 // ---------------------------------------------------------------------------
 
-/// One application write parked in [`BondStream`]: the byte count the
-/// resumed `poll_write` must report, plus the `send_data` future itself.
-type ParkedWrite = (
-    usize,
-    Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>,
-);
-
 /// One bonded session as seen by the app: reads reorder inbound carriers,
 /// writes are striped across carriers by the endpoint.
 pub struct BondStream {
@@ -313,11 +305,12 @@ pub struct BondStream {
     chunk: Option<(Vec<u8>, usize)>,
     /// Terminal condition once seen.
     eof: Option<CloseReason>,
-    /// In-flight write (a `send_data` future; see poll_write) plus the
-    /// number of application bytes it covers. The count is returned when
-    /// the parked send finally completes - the resumed poll must NOT
-    /// re-submit the same buffer (that would enqueue the slice twice).
-    pending_write: Option<ParkedWrite>,
+    /// E60: payload-independent carrier-capacity reservation being waited
+    /// on for the next write (see `Endpoint::poll_accept_frame`). It holds
+    /// no caller bytes and no sequence: while it is outstanding,
+    /// `poll_write` has accepted nothing, so cancelling the caller's write
+    /// future commits nothing, and the next poll evaluates ITS buffer.
+    pending_capacity: Option<PendingCapacity>,
     wrote_shutdown: bool,
 }
 
@@ -336,34 +329,14 @@ impl BondStream {
         )
     }
 
-    /// Drive the parked send (if any) to completion. `Ready(Ok)` means the
-    /// frame was admitted and handed to a carrier queue; the peer ACK is
-    /// the close path's obligation, not this stream's.
-    ///
-    /// AsyncWrite's poll_flush/poll_shutdown must not report success while
-    /// a write the application already handed over is still pending: that
-    /// would let a shutdown look complete even though the final frame was
-    /// never admitted (and, if it was admitted, leave its confirmation to
-    /// the transmission-completion check).
-    fn poll_drain_pending(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        if self.pending_write.is_none() {
-            return Poll::Ready(Ok(()));
-        }
-        let polled = {
-            let (_, fut) = self.pending_write.as_mut().expect("checked above");
-            fut.as_mut().poll(cx)
-        };
-        match polled {
-            Poll::Ready(Ok(())) => {
-                self.pending_write = None;
-                Poll::Ready(Ok(()))
-            }
-            Poll::Ready(Err(e)) => {
-                self.pending_write = None;
-                Poll::Ready(Err(Self::send_error(e)))
-            }
-            Poll::Pending => Poll::Pending,
-        }
+    /// E60: release any outstanding capacity reservation WITHOUT accepting
+    /// bytes. A reservation carries no payload and no sequence, so dropping
+    /// it (flush, shutdown, stream drop) cannot strand accepted data -
+    /// accepted frames were handed to the endpoint synchronously by the
+    /// `poll_write` that reported them, and their confirmation remains the
+    /// close path's obligation, not this stream's.
+    fn discard_pending_capacity(&mut self) {
+        self.pending_capacity = None;
     }
 }
 
@@ -426,51 +399,41 @@ impl tokio::io::AsyncWrite for BondStream {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        // Finish any in-flight send first (the AsyncWrite contract
-        // serializes poll_write per stream, so at most one is parked). The
-        // resumed poll completes THAT write and reports its byte count -
-        // it must not fall through and submit the same buffer a second
-        // time (duplicate DATA on the wire).
-        if self.pending_write.is_some() {
-            let n = self.pending_write.as_ref().map(|(n, _)| *n).unwrap();
-            match self.poll_drain_pending(cx) {
-                Poll::Ready(Ok(())) => return Poll::Ready(Ok(n)),
-                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-        // One frame per write slice keeps chunking symmetric with the
-        // daemon side (bigger writes split naturally across calls).
+        // E60: wait for capacity and accept bytes are separate phases (see
+        // `Endpoint::poll_accept_frame`). While only a payload-independent
+        // reservation is outstanding this poll has accepted nothing, so a
+        // cancelled caller future commits nothing and the next poll
+        // evaluates ITS OWN buffer (never a stale count). The poll that
+        // returns Ready has admitted exactly this buffer's prefix, exactly
+        // once. One frame per write slice keeps chunking symmetric with
+        // the daemon side (bigger writes split naturally across calls).
         let n = buf.len().min(crate::frame::MAX_PAYLOAD);
         let endpoint = Arc::clone(&self.endpoint);
         let session = Arc::clone(&self.session);
-        let bytes = buf[..n].to_vec();
-        let fut = async move { endpoint.send_data(&session, &bytes).await };
-        let mut fut = Box::pin(fut);
-        match fut.as_mut().poll(cx) {
+        match endpoint.poll_accept_frame(&session, &mut self.pending_capacity, cx, &buf[..n]) {
             Poll::Ready(Ok(())) => Poll::Ready(Ok(n)),
             Poll::Ready(Err(e)) => Poll::Ready(Err(Self::send_error(e))),
-            Poll::Pending => {
-                self.pending_write = Some((n, fut));
-                Poll::Pending
-            }
+            Poll::Pending => Poll::Pending,
         }
     }
 
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        self.as_mut().get_mut().poll_drain_pending(cx)
+    fn poll_flush(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        // Accepted bytes were handed to the endpoint synchronously by the
+        // poll_write that reported them; an outstanding reservation holds
+        // no payload, so flush releases it instead of committing a
+        // cancelled pending write. (Remote application consumption is not
+        // flush's contract; the clean-CLOSE confirmation remains the
+        // close path's obligation.)
+        self.as_mut().get_mut().discard_pending_capacity();
+        Poll::Ready(Ok(()))
     }
 
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        // The final write must be admitted (or fail loudly) BEFORE the
-        // write side is sealed: a shutdown that reports Ready while a
-        // pending send is still parked would falsely complete it.
+    fn poll_shutdown(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        // Discard any unaccepted capacity reservation first: shutdown must
+        // seal only bytes a completed poll_write actually accepted, never
+        // commit a cancelled pending write by draining it here.
         let this = self.as_mut().get_mut();
-        match this.poll_drain_pending(cx) {
-            Poll::Ready(Ok(())) => {}
-            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-            Poll::Pending => return Poll::Pending,
-        }
+        this.discard_pending_capacity();
         if !this.wrote_shutdown {
             this.wrote_shutdown = true;
             // HALF-close: the write side ends; reads keep flowing until the
@@ -488,35 +451,13 @@ impl Drop for BondStream {
     fn drop(&mut self) {
         if !self.wrote_shutdown {
             // Best-effort teardown when the app drops without shutdown().
-            // A still-parked send is already admitted into the replay map
-            // (or fails admission): half-close seals the boundary and the
-            // flush turns an unconfirmed tail into a terminal Error - the
-            // cancellation can never masquerade as a clean completion.
+            // Any outstanding capacity reservation is payload-free and is
+            // released with the struct; bytes a completed poll_write
+            // accepted are already in the replay map, so half-close seals
+            // the boundary over exactly those and the flush turns an
+            // unconfirmed tail into a terminal Error - a cancelled pending
+            // write can never masquerade as a clean completion.
             self.endpoint.half_close_session(&self.session);
-        }
-    }
-}
-
-#[cfg(test)]
-impl BondStream {
-    /// Test-only: build a stream with the given send future already
-    /// parked. Forces the AsyncWrite state machine through its pending
-    /// branch deterministically (no reliance on carrier backpressure).
-    fn with_pending_for_test(
-        endpoint: Arc<Endpoint>,
-        session: Arc<Session>,
-        rx: mpsc::UnboundedReceiver<Inbound>,
-        n: usize,
-        fut: Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>,
-    ) -> Self {
-        Self {
-            endpoint,
-            session,
-            rx,
-            chunk: None,
-            eof: None,
-            pending_write: Some((n, fut)),
-            wrote_shutdown: false,
         }
     }
 }
@@ -528,7 +469,8 @@ impl BondStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::AsyncWrite as _;
+    use std::future::Future as _;
+    use tokio::io::{AsyncWrite as _, AsyncWriteExt as _};
 
     /// A link that always refuses (drives the fallback paths).
     struct DeadLink;
@@ -574,82 +516,450 @@ mod tests {
         assert!(err.to_string().contains("no bond carrier"));
     }
 
-    fn parked_stream(
-        endpoint: &Arc<Endpoint>,
-        gate: tokio::sync::oneshot::Receiver<()>,
-        n: usize,
-    ) -> (BondStream, Arc<Session>) {
-        let (session, rx) = endpoint.open_local_session().unwrap();
-        let fut: Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> =
-            Box::pin(async move { gate.await.map_err(|_| anyhow::anyhow!("cancelled")) });
-        (
-            BondStream::with_pending_for_test(
-                Arc::clone(endpoint),
-                Arc::clone(&session),
-                rx,
-                n,
-                fut,
-            ),
-            session,
-        )
+    /// E59 diagnostic stream: its write side stays Pending until released,
+    /// so the production carrier writer blocks on HELLO and the bounded
+    /// writer queue can be filled deterministically. After release, writes
+    /// are captured verbatim in `sink`.
+    struct GatedStream {
+        open: Arc<AtomicBool>,
+        read_waker: Arc<std::sync::Mutex<Option<std::task::Waker>>>,
+        write_waker: Arc<std::sync::Mutex<Option<std::task::Waker>>>,
+        sink: Arc<std::sync::Mutex<Vec<u8>>>,
     }
 
-    /// A shutdown must not report success while an application write is
-    /// still parked: the write is not yet admitted, so sealing the write
-    /// side here would falsely complete (and could strand) the final
-    /// frame. It must return Pending, then complete once the send does.
-    #[tokio::test]
-    async fn shutdown_waits_for_a_parked_write_before_sealing() {
-        use std::task::{Context, Poll, Waker};
-        let endpoint = Endpoint::server(41);
-        let (release, gate) = tokio::sync::oneshot::channel::<()>();
-        let (mut stream, session) = parked_stream(&endpoint, gate, 4);
-        let waker = Waker::noop();
-        let mut cx = Context::from_waker(waker);
-
-        assert!(
-            Pin::new(&mut stream).poll_shutdown(&mut cx).is_pending(),
-            "shutdown completed while a write was still parked"
-        );
-        assert!(
-            !session.write_closed.load(Ordering::Relaxed),
-            "the write side was sealed before the parked write completed"
-        );
-
-        release.send(()).unwrap();
-        assert!(matches!(
-            Pin::new(&mut stream).poll_shutdown(&mut cx),
-            Poll::Ready(Ok(()))
-        ));
-        assert!(
-            session.write_closed.load(Ordering::Relaxed),
-            "shutdown must half-close once the parked write completed"
-        );
-    }
-
-    /// A resumed `poll_write` must report the parked write's byte count
-    /// and NOT submit the same buffer again (the pre-fix code resumed the
-    /// future and then fell through into a second `send_data`). With no
-    /// carrier, a duplicate submission would immediately park a frame in
-    /// the replay map, which is the observable signature of the bug.
-    #[tokio::test]
-    async fn resumed_write_reports_once_without_resubmitting() {
-        use std::task::{Context, Poll, Waker};
-        let endpoint = Endpoint::server(42);
-        let (release, gate) = tokio::sync::oneshot::channel::<()>();
-        let (mut stream, session) = parked_stream(&endpoint, gate, 5);
-        let waker = Waker::noop();
-        let mut cx = Context::from_waker(waker);
-
-        release.send(()).unwrap();
-        match Pin::new(&mut stream).poll_write(&mut cx, b"hello") {
-            Poll::Ready(Ok(n)) => assert_eq!(n, 5, "the parked write's byte count"),
-            other => panic!("resumed write did not complete: {other:?}"),
+    impl tokio::io::AsyncRead for GatedStream {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            *self.read_waker.lock().unwrap() = Some(cx.waker().clone());
+            Poll::Pending
         }
+    }
+
+    impl tokio::io::AsyncWrite for GatedStream {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            if self.open.load(Ordering::SeqCst) {
+                self.sink.lock().unwrap().extend_from_slice(buf);
+                Poll::Ready(Ok(buf.len()))
+            } else {
+                *self.write_waker.lock().unwrap() = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// E60 permanent cancellation harness: a gated endpoint/bond pair whose
+    /// carrier writer blocks on HELLO until released, so the production
+    /// bounded writer queue fills deterministically behind it. After
+    /// release, carrier writes are captured verbatim in `sink`.
+    struct GatedBond {
+        endpoint: Arc<Endpoint>,
+        session: Arc<Session>,
+        bond: BondStream,
+        sink: Arc<std::sync::Mutex<Vec<u8>>>,
+        open: Arc<AtomicBool>,
+        write_waker: Arc<std::sync::Mutex<Option<std::task::Waker>>>,
+    }
+
+    async fn gated_bond(bond_id: u32) -> GatedBond {
+        let endpoint = Endpoint::server(bond_id);
+        let open = Arc::new(AtomicBool::new(false));
+        let read_waker = Arc::new(std::sync::Mutex::new(None));
+        let write_waker = Arc::new(std::sync::Mutex::new(None));
+        let sink = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let gated = GatedStream {
+            open: Arc::clone(&open),
+            read_waker,
+            write_waker: Arc::clone(&write_waker),
+            sink: Arc::clone(&sink),
+        };
+        endpoint
+            .attach_carrier(Box::new(gated), "gated".into(), None)
+            .await
+            .unwrap();
+        let (session, rx) = endpoint.open_local_session().unwrap();
+        let bond = BondStream {
+            endpoint: Arc::clone(&endpoint),
+            session: Arc::clone(&session),
+            rx,
+            chunk: None,
+            eof: None,
+            pending_capacity: None,
+            wrote_shutdown: false,
+        };
+        GatedBond {
+            endpoint,
+            session,
+            bond,
+            sink,
+            open,
+            write_waker,
+        }
+    }
+
+    /// Queue `count` accepted filler frames behind the blocked writer.
+    async fn fill_queue(g: &GatedBond, count: usize) {
+        for _ in 0..count {
+            g.endpoint.send_data(&g.session, b"filler").await.unwrap();
+        }
+    }
+
+    fn release_gate(
+        open: &AtomicBool,
+        write_waker: &Arc<std::sync::Mutex<Option<std::task::Waker>>>,
+    ) {
+        open.store(true, Ordering::SeqCst);
+        if let Some(w) = write_waker.lock().unwrap().take() {
+            w.wake();
+        }
+    }
+
+    fn wire_contains(sink: &Arc<std::sync::Mutex<Vec<u8>>>, needle: &[u8]) -> bool {
+        sink.lock()
+            .unwrap()
+            .windows(needle.len())
+            .any(|w| w == needle)
+    }
+
+    /// Bounded observation gate only: after release the writer drains
+    /// deterministically; this waits until the needle is visible or fails.
+    async fn wait_for_wire(sink: &Arc<std::sync::Mutex<Vec<u8>>>, needle: &[u8]) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if wire_contains(sink, needle) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Parse every complete frame captured on the wire; return DATA
+    /// (seq, payload) pairs in wire order.
+    async fn data_payloads(wire: &[u8]) -> Vec<(u64, Vec<u8>)> {
+        let mut r = tokio::io::BufReader::new(std::io::Cursor::new(wire.to_vec()));
+        let mut out = Vec::new();
+        loop {
+            match crate::frame::read_frame(&mut r).await {
+                Ok(f) if f.kind == crate::frame::Kind::Data => out.push((f.seq, f.payload)),
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        out
+    }
+
+    fn payload_count(frames: &[(u64, Vec<u8>)], needle: &[u8]) -> usize {
+        frames
+            .iter()
+            .filter(|(_, p)| p.as_slice() == needle)
+            .count()
+    }
+
+    /// E60 regression for the E59 Diagnostic A: a cancelled 11-byte pending
+    /// write followed by a shorter 5-byte write must return the NEW buffer's
+    /// count, transmit only the new bytes (exactly once), and leave an
+    /// earlier accepted write intact. No sequence may be consumed by the
+    /// cancelled operation (DATA seqs stay contiguous).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_write_then_shorter_buffer_writes_only_the_new_buffer() {
+        use std::task::{Context, Poll, Waker};
+
+        let mut g = gated_bond(61).await;
+        let open = Arc::clone(&g.open);
+        let write_waker = Arc::clone(&g.write_waker);
+
+        // Earlier successful acceptance survives a later cancellation.
+        assert_eq!(g.bond.write(b"FIRST").await.unwrap(), 5);
+        fill_queue(&g, crate::endpoint::WRITER_QUEUE - 1).await;
+
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        {
+            let a = g.bond.write(b"CANCELLED-A");
+            tokio::pin!(a);
+            assert!(
+                matches!(a.as_mut().poll(&mut cx), Poll::Pending),
+                "write(A) was not Pending behind the full queue"
+            );
+        } // A future dropped here = cancellation of an unaccepted write.
+
+        let b = g.bond.write(b"NEW-B");
+        tokio::pin!(b);
+        assert!(
+            matches!(b.as_mut().poll(&mut cx), Poll::Pending),
+            "write(B) was not Pending behind the full queue"
+        );
+        release_gate(&open, &write_waker);
+
+        let n = tokio::time::timeout(Duration::from_secs(5), b)
+            .await
+            .expect("write(B) never completed")
+            .unwrap();
+        assert_eq!(n, 5, "B must report acceptance of ITS OWN 5-byte buffer");
+        g.bond.flush().await.unwrap();
+        assert!(
+            wait_for_wire(&g.sink, b"NEW-B").await,
+            "accepted B never reached the wire"
+        );
+        g.bond.shutdown().await.unwrap();
+
+        let wire = g.sink.lock().unwrap().clone();
+        let frames = data_payloads(&wire).await;
         assert_eq!(
-            session.outstanding_frames(),
+            payload_count(&frames, b"FIRST"),
+            1,
+            "earlier accepted bytes lost/duplicated"
+        );
+        assert_eq!(
+            payload_count(&frames, b"CANCELLED-A"),
             0,
-            "the resumed buffer was submitted twice"
+            "cancelled bytes were transmitted"
+        );
+        assert_eq!(
+            payload_count(&frames, b"NEW-B"),
+            1,
+            "new bytes not transmitted exactly once"
+        );
+        let mut seqs: Vec<u64> = frames.iter().map(|(s, _)| *s).collect();
+        seqs.sort_unstable();
+        assert_eq!(
+            seqs,
+            (0..seqs.len() as u64).collect::<Vec<_>>(),
+            "cancelled write consumed a sequence (gap)"
+        );
+    }
+
+    /// E60 regression for the E59 Diagnostic B: flushing after cancelling a
+    /// pending write must not commit the cancelled bytes, must not create a
+    /// sequence obligation for them, and must not disturb previously
+    /// accepted frames.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_write_then_flush_does_not_commit_it() {
+        use std::task::{Context, Poll, Waker};
+
+        let mut g = gated_bond(62).await;
+        let open = Arc::clone(&g.open);
+        let write_waker = Arc::clone(&g.write_waker);
+        fill_queue(&g, crate::endpoint::WRITER_QUEUE).await;
+
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        {
+            let a = g.bond.write(b"CANCELLED-A");
+            tokio::pin!(a);
+            assert!(matches!(a.as_mut().poll(&mut cx), Poll::Pending));
+        }
+
+        release_gate(&open, &write_waker);
+        g.bond.flush().await.unwrap();
+        assert!(
+            wait_for_wire(&g.sink, b"filler").await,
+            "previously accepted frames never drained"
+        );
+        assert!(
+            !wire_contains(&g.sink, b"CANCELLED-A"),
+            "flush committed a cancelled, never-accepted write"
+        );
+        assert_eq!(
+            g.session.outstanding_frames(),
+            crate::endpoint::WRITER_QUEUE,
+            "flush created an obligation for the cancelled write"
+        );
+        g.bond.shutdown().await.unwrap();
+    }
+
+    /// E60: shutdown after cancellation discards the unused reservation,
+    /// seals only accepted DATA, and rejects later writes. The sealed
+    /// boundary is exactly the accepted filler count (no gap from A).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_write_then_shutdown_seals_only_accepted_data() {
+        use std::task::{Context, Poll, Waker};
+
+        let mut g = gated_bond(63).await;
+        let open = Arc::clone(&g.open);
+        let write_waker = Arc::clone(&g.write_waker);
+        fill_queue(&g, crate::endpoint::WRITER_QUEUE).await;
+
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        {
+            let a = g.bond.write(b"CANCELLED-A");
+            tokio::pin!(a);
+            assert!(matches!(a.as_mut().poll(&mut cx), Poll::Pending));
+        }
+
+        g.bond.shutdown().await.unwrap();
+        assert!(
+            g.session.write_closed.load(Ordering::Relaxed),
+            "shutdown did not seal the write side"
+        );
+        assert!(
+            matches!(
+                Pin::new(&mut g.bond).poll_write(&mut cx, b"late"),
+                Poll::Ready(Err(_))
+            ),
+            "write after shutdown must fail"
+        );
+
+        release_gate(&open, &write_waker);
+        assert!(wait_for_wire(&g.sink, b"filler").await);
+        assert!(
+            !wire_contains(&g.sink, b"CANCELLED-A"),
+            "shutdown committed a cancelled, never-accepted write"
+        );
+        assert_eq!(
+            g.session.outstanding_frames(),
+            crate::endpoint::WRITER_QUEUE,
+            "sealed boundary includes the cancelled write"
+        );
+    }
+
+    /// E60: ordinary repeated polling of one legitimate write accepts it
+    /// exactly once with the correct count (no duplicate submission).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repeated_polling_accepts_a_write_exactly_once() {
+        use std::task::{Context, Poll, Waker};
+
+        let mut g = gated_bond(64).await;
+        let open = Arc::clone(&g.open);
+        let write_waker = Arc::clone(&g.write_waker);
+        fill_queue(&g, crate::endpoint::WRITER_QUEUE).await;
+
+        // Empty writes are accepted as zero without touching capacity.
+        assert!(matches!(
+            Pin::new(&mut g.bond).poll_write(&mut cx(), b""),
+            Poll::Ready(Ok(0))
+        ));
+
+        let w = g.bond.write(b"hello-once");
+        tokio::pin!(w);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        for _ in 0..3 {
+            assert!(
+                matches!(w.as_mut().poll(&mut cx), Poll::Pending),
+                "write completed while the queue was still full"
+            );
+        }
+        release_gate(&open, &write_waker);
+        let n = tokio::time::timeout(Duration::from_secs(5), w)
+            .await
+            .expect("write never completed after release")
+            .unwrap();
+        assert_eq!(n, b"hello-once".len());
+        g.bond.flush().await.unwrap();
+        assert!(wait_for_wire(&g.sink, b"hello-once").await);
+        g.bond.shutdown().await.unwrap();
+
+        let wire = g.sink.lock().unwrap().clone();
+        let frames = data_payloads(&wire).await;
+        assert_eq!(
+            payload_count(&frames, b"hello-once"),
+            1,
+            "repeated polling submitted the buffer more than once"
+        );
+    }
+
+    fn cx() -> std::task::Context<'static> {
+        // Leak-free noop context for one-shot manual polls in tests: the
+        // waker is noop, so a leaked Context is never used to wake.
+        std::task::Context::from_waker(std::task::Waker::noop())
+    }
+
+    /// E60: a write larger than one frame accepts a prefix of exactly
+    /// MAX_PAYLOAD, reports that count, and the continuation delivers the
+    /// exact original byte stream with contiguous sequences.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn partial_acceptance_reports_prefix_then_continues() {
+        let mut g = gated_bond(65).await;
+        let open = Arc::clone(&g.open);
+        let write_waker = Arc::clone(&g.write_waker);
+
+        let mut big = vec![b'P'; crate::frame::MAX_PAYLOAD];
+        big.extend_from_slice(&[b'Q'; 100]);
+        // Capacity is available (queue empty): acceptance is immediate even
+        // though the carrier writer is still gated.
+        let n1 = g.bond.write(&big).await.unwrap();
+        assert_eq!(n1, crate::frame::MAX_PAYLOAD);
+        let n2 = g.bond.write(&big[n1..]).await.unwrap();
+        assert_eq!(n2, 100);
+
+        release_gate(&open, &write_waker);
+        let mut tail = vec![b'Q'; 100];
+        assert!(
+            wait_for_wire(&g.sink, &tail).await,
+            "second frame never transmitted"
+        );
+        tail.clear();
+        g.bond.shutdown().await.unwrap();
+
+        let wire = g.sink.lock().unwrap().clone();
+        let frames = data_payloads(&wire).await;
+        assert_eq!(frames.len(), 2, "expected exactly two DATA frames");
+        assert_eq!(frames[0].0, 0);
+        assert_eq!(frames[1].0, 1);
+        let mut joined = frames[0].1.clone();
+        joined.extend_from_slice(&frames[1].1);
+        assert_eq!(joined, big, "partial acceptance corrupted/duplicated bytes");
+    }
+
+    /// E60: terminating the session while a write is pending releases the
+    /// reservation; a later poll surfaces an error and accepts nothing, and
+    /// neither the cancelled nor the later payload is sent. (E60 review F3:
+    /// success-without-admission here would be a silent drop.)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn session_termination_while_pending_releases_the_reservation() {
+        use std::task::{Context, Poll, Waker};
+
+        let mut g = gated_bond(66).await;
+        let open = Arc::clone(&g.open);
+        let write_waker = Arc::clone(&g.write_waker);
+        fill_queue(&g, crate::endpoint::WRITER_QUEUE).await;
+
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        {
+            let a = g.bond.write(b"CANCELLED-A");
+            tokio::pin!(a);
+            assert!(matches!(a.as_mut().poll(&mut cx), Poll::Pending));
+        }
+
+        g.endpoint
+            .close_session(&g.session, CloseReason::Error, false)
+            .await;
+        assert!(
+            matches!(
+                Pin::new(&mut g.bond).poll_write(&mut cx, b"NEW-B"),
+                Poll::Ready(Err(_))
+            ),
+            "a write pending across termination must surface an error, never silent success"
+        );
+
+        release_gate(&open, &write_waker);
+        assert!(wait_for_wire(&g.sink, b"filler").await);
+        assert!(!wire_contains(&g.sink, b"CANCELLED-A"));
+        assert!(!wire_contains(&g.sink, b"NEW-B"));
+        assert_eq!(
+            g.session.outstanding_frames(),
+            crate::endpoint::WRITER_QUEUE,
+            "termination created obligations for unaccepted writes"
         );
     }
 }

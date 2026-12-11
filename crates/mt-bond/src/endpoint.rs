@@ -36,6 +36,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::io::AsyncWriteExt as _;
@@ -181,6 +182,30 @@ fn track_unconfirmed(session: &Session, seq: u64, carrier: usize, generation: u6
     if seq >= session.confirmed_through() {
         unacked.insert(seq, (carrier, generation, bytes));
     }
+}
+
+/// E60: one in-flight carrier-capacity reservation for
+/// [`Endpoint::poll_accept_frame`]. Payload-independent by construction: the
+/// future owns only a cloned queue sender and yields a reserved slot; it
+/// holds no caller bytes and no sequence. Dropping it releases the
+/// reservation (or abandons the acquire) without accepting anything, which
+/// is what makes a cancelled pending write commit nothing.
+pub(crate) struct PendingCapacity {
+    fut: Pin<Box<dyn Future<Output = anyhow::Result<ReservedSlot>> + Send>>,
+}
+
+/// E60: capacity on one carrier, reserved before any payload is accepted.
+/// `permit.send(..)` (synchronous, infallible) hands the encoded frame to
+/// that carrier's bounded writer queue at acceptance time.
+pub(crate) struct ReservedSlot {
+    idx: usize,
+    generation: u64,
+    permit: tokio::sync::mpsc::OwnedPermit<Vec<u8>>,
+    /// E60 review F2: the carrier object the slot was reserved on, retained
+    /// so acceptance can charge `queued`/`assigned` exactly like
+    /// `send_bytes` does (the writer task decrements `queued` per batch;
+    /// skipping the charge would wrap the counter).
+    carrier: Arc<Carrier>,
 }
 
 /// Wall-clock milliseconds (ping timestamps; sender-side comparison only).
@@ -1629,20 +1654,34 @@ impl Endpoint {
         // bond never parks, so a legitimate large transfer cannot trip
         // it, and frames already parked below the cap keep their
         // recover-on-respawn semantics.
-        {
-            let over_cap = {
-                let un = lock(&session.unacked);
-                un.values().filter(|(c, _, _)| *c == PARKED_CARRIER).count() >= PARKED_FRAME_CAP
-            };
-            if over_cap {
-                self.close_session(session, CloseReason::Error, true).await;
-                return Err(anyhow::anyhow!(
-                    "bond parked-frame cap exceeded ({} frames ≈ {} MiB) — \
-                     no usable carrier for the whole write window",
-                    PARKED_FRAME_CAP,
-                    PARKED_FRAME_CAP * frame::MAX_PAYLOAD / (1024 * 1024)
-                ));
+        self.park_frame(session, seq, bytes)
+    }
+
+    /// E60: park an already-admitted frame in the replay backlog (the
+    /// no-usable-carrier acceptance path). Synchronous: the parked-cap
+    /// terminal claim is the same exclusive claim `close_session` makes,
+    /// factored into [`claim_close`](Self::claim_close) so both the async
+    /// tracked-send path and the synchronous poll-acceptance path share it.
+    fn park_frame(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        seq: u64,
+        bytes: Vec<u8>,
+    ) -> anyhow::Result<()> {
+        let over_cap = {
+            let un = lock(&session.unacked);
+            un.values().filter(|(c, _, _)| *c == PARKED_CARRIER).count() >= PARKED_FRAME_CAP
+        };
+        if over_cap {
+            if self.claim_close(session) {
+                self.finish_close(session, CloseReason::Error, true);
             }
+            anyhow::bail!(
+                "bond parked-frame cap exceeded ({} frames ≈ {} MiB) — \
+                 no usable carrier for the whole write window",
+                PARKED_FRAME_CAP,
+                PARKED_FRAME_CAP * frame::MAX_PAYLOAD / (1024 * 1024)
+            );
         }
         // E58: never park (or resurrect) a frame the peer already
         // confirmed - it is no longer part of the completion obligation.
@@ -1651,6 +1690,21 @@ impl Endpoint {
         }
         lock(&session.unacked).insert(seq, (PARKED_CARRIER, PARKED_GENERATION, bytes));
         Ok(())
+    }
+
+    /// The exclusive close claim (E58): the first caller wins, seals the
+    /// write side under the reorder guard, and owns the subsequent
+    /// `finish_close`. Sequence assignment shares the admission lock, so a
+    /// writer that already passed `closed()` either got its sequence in
+    /// BEFORE this boundary (and is therefore part of the flush
+    /// obligation) or fails admission here instead of vanishing.
+    fn claim_close(&self, session: &Arc<Session>) -> bool {
+        let _reorder = lock(&session.reorder);
+        if session.closed.swap(true, Ordering::Relaxed) {
+            return false;
+        }
+        let _ = self.seal_boundary(session);
+        true
     }
 
     /// E58: assign a sequence under the write-admission lock. Sealing the
@@ -1712,6 +1766,129 @@ impl Endpoint {
         Ok(())
     }
 
+    /// E60: drive one `BondStream` write frame to acceptance without ever
+    /// admitting the caller's bytes before the poll that reports them.
+    ///
+    /// Waiting and acceptance are separate phases:
+    /// * WAITING (`Poll::Pending`): only a payload-independent capacity
+    ///   reservation on a picked carrier's bounded writer queue is
+    ///   outstanding. No sequence has been allocated, no payload copied,
+    ///   no obligation created - dropping/replacing the caller's write
+    ///   future in this state commits nothing, and a later poll re-evaluates
+    ///   whatever buffer IT is given.
+    /// * ACCEPTANCE (the single poll returning `Ready`): the sequence is
+    ///   admitted under the admission lock, the frame is tracked in the
+    ///   replay map, and the reserved queue slot (or the synchronous park
+    ///   path when no carrier is usable) takes ownership - exactly once,
+    ///   for exactly the current buffer's prefix.
+    ///
+    /// `pending` is the caller's reservation state; dropping it (flush,
+    /// shutdown, stream drop, session termination) releases the reserved
+    /// capacity without accepting anything.
+    pub(crate) fn poll_accept_frame(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        pending: &mut Option<PendingCapacity>,
+        cx: &mut Context<'_>,
+        payload: &[u8],
+    ) -> Poll<anyhow::Result<()>> {
+        if payload.is_empty() {
+            *pending = None;
+            return Poll::Ready(Ok(()));
+        }
+        // E60 review F3: never report success for bytes that will not be
+        // admitted. A session terminated while a write was pending must
+        // surface an error here, not a silent drop dressed as acceptance.
+        if session.closed() {
+            *pending = None;
+            return Poll::Ready(Err(anyhow::anyhow!("bond session closed")));
+        }
+        // Bounded carrier-death retry INSIDE this poll: a reservation whose
+        // carrier died is dropped and re-picked; if every pick dies in this
+        // one poll we accept into the parked backlog instead of returning
+        // Pending without a registered wakeup.
+        for _ in 0..4 {
+            if pending.is_none() {
+                let Some((idx, carrier)) = self.pick_carrier() else {
+                    return Poll::Ready(self.accept_parked(session, payload));
+                };
+                let generation = carrier.generation;
+                let tx = carrier.tx.clone();
+                let fut = async move {
+                    let permit = tx
+                        .reserve_owned()
+                        .await
+                        .map_err(|_| anyhow::anyhow!("carrier {idx} writer gone"))?;
+                    anyhow::Ok(ReservedSlot {
+                        idx,
+                        generation,
+                        permit,
+                        carrier,
+                    })
+                };
+                *pending = Some(PendingCapacity { fut: Box::pin(fut) });
+            }
+            let slot = {
+                let p = pending.as_mut().expect("reservation just created");
+                match p.fut.as_mut().poll(cx) {
+                    Poll::Ready(Ok(slot)) => slot,
+                    Poll::Ready(Err(_)) => {
+                        *pending = None;
+                        continue;
+                    }
+                    Poll::Pending => return Poll::Pending,
+                }
+            };
+            *pending = None;
+            return Poll::Ready(self.accept_with_slot(session, slot, payload));
+        }
+        Poll::Ready(self.accept_parked(session, payload))
+    }
+
+    /// E60 acceptance with a reserved carrier slot: admit, track, enqueue
+    /// synchronously. The permit send itself is infallible; if the carrier
+    /// died after reserving, the frame stays tracked to its generation and
+    /// the stranded-frame replay re-homes it (same obligation as the
+    /// tracked-send path).
+    fn accept_with_slot(
+        &self,
+        session: &Arc<Session>,
+        slot: ReservedSlot,
+        payload: &[u8],
+    ) -> anyhow::Result<()> {
+        let seq = self.admit_seq(session)?;
+        let bytes =
+            Frame::encode_session_borrowed(Kind::Data, self.bond_id, session.id, seq, payload);
+        track_unconfirmed(session, seq, slot.idx, slot.generation, bytes.clone());
+        // E60 review F2: charge the carrier exactly like `send_bytes` does
+        // (S12 queued backpressure + S14 assigned rate) BEFORE the send;
+        // the writer task decrements `queued` per batch it writes.
+        slot.carrier
+            .queued
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        slot.carrier
+            .assigned
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        let _tx = slot.permit.send(bytes);
+        Ok(())
+    }
+
+    /// E60 synchronous acceptance into the parked backlog (no usable
+    /// carrier, or every pick died during the reserving poll).
+    fn accept_parked(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        payload: &[u8],
+    ) -> anyhow::Result<()> {
+        if session.closed() {
+            anyhow::bail!("bond session closed");
+        }
+        let seq = self.admit_seq(session)?;
+        let bytes =
+            Frame::encode_session_borrowed(Kind::Data, self.bond_id, session.id, seq, payload);
+        self.park_frame(session, seq, bytes)
+    }
+
     /// Close a session: idempotent; delivers EOF locally, and (when
     /// `notify_peer`) sends CLOSE AFTER flushing unacked frames — a CLOSE
     /// must never overtake in-flight DATA on another carrier, so we wait
@@ -1739,17 +1916,8 @@ impl Endpoint {
         reason: CloseReason,
         notify_peer: bool,
     ) {
-        {
-            let _reorder = lock(&session.reorder);
-            if session.closed.swap(true, Ordering::Relaxed) {
-                return;
-            }
-            // E58: seal the write side while the close claim is exclusive.
-            // Sequence assignment shares the admission lock, so a writer
-            // that already passed `closed()` either got its sequence in
-            // BEFORE this boundary (and is therefore part of the flush
-            // obligation) or fails admission here instead of vanishing.
-            let _ = self.seal_boundary(session);
+        if !self.claim_close(session) {
+            return;
         }
         self.finish_close(session, reason, notify_peer);
     }
@@ -3598,5 +3766,81 @@ mod close_flush_tests {
             );
             tokio::task::yield_now().await;
         }
+    }
+
+    /// E60 review F2: acceptance through a reserved slot must charge the
+    /// carrier's `queued` (backpressure) and `assigned` (rate EWMA)
+    /// counters exactly like `send_bytes`, or the writer task's per-batch
+    /// decrement wraps `queued` and Balanced/Priority scheduling corrupts.
+    #[tokio::test]
+    async fn slot_acceptance_charges_the_carrier_it_queues_on() {
+        use std::task::{Context, Poll, Waker};
+
+        let ep = Endpoint::server(71);
+        let (tx, _rx) = mpsc::channel::<Vec<u8>>(4);
+        let carrier = Carrier::new(1, 0, "slot".into(), tx);
+        carrier.verified.store(true, Ordering::Relaxed);
+        ep.carriers
+            .write()
+            .expect("carrier lock")
+            .push(Arc::clone(&carrier));
+
+        let (s, _inbox) = ep.open_local_session().unwrap();
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let mut pending = None;
+        assert!(matches!(
+            ep.poll_accept_frame(&s, &mut pending, &mut cx, b"hello"),
+            Poll::Ready(Ok(()))
+        ));
+        let queued = carrier.queued.load(Ordering::Relaxed);
+        let assigned = carrier.assigned.load(Ordering::Relaxed);
+        assert!(queued > 0, "acceptance did not charge queued backpressure");
+        assert_eq!(queued, assigned, "queued/assigned must charge together");
+        assert_eq!(s.outstanding_frames(), 1, "accepted frame not tracked");
+    }
+
+    /// E60 review F4: a write pending on a carrier whose queue then closes
+    /// (writer gone) must recover in a later poll - reserve errors, the
+    /// death-retry re-picks/parks, and the CURRENT buffer is accepted into
+    /// the parked backlog exactly once. While pending, nothing is admitted.
+    #[tokio::test]
+    async fn pending_reservation_recovers_when_its_carrier_channel_closes() {
+        use std::task::{Context, Poll, Waker};
+
+        let ep = Endpoint::server(72);
+        let (tx, rx) = mpsc::channel::<Vec<u8>>(1);
+        let carrier = Carrier::new(1, 0, "dying".into(), tx);
+        carrier.verified.store(true, Ordering::Relaxed);
+        ep.carriers
+            .write()
+            .expect("carrier lock")
+            .push(Arc::clone(&carrier));
+        carrier.tx.try_send(vec![0u8; 8]).unwrap(); // fill the 1-slot queue
+
+        let (s, _inbox) = ep.open_local_session().unwrap();
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let mut pending = None;
+        assert!(matches!(
+            ep.poll_accept_frame(&s, &mut pending, &mut cx, b"survivor"),
+            Poll::Pending
+        ));
+        assert_eq!(
+            s.outstanding_frames(),
+            0,
+            "a pending reservation must not admit anything"
+        );
+
+        drop(rx); // writer side gone: reserve_owned errors on the next poll
+        assert!(matches!(
+            ep.poll_accept_frame(&s, &mut pending, &mut cx, b"survivor"),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(
+            s.outstanding_frames(),
+            1,
+            "the current buffer must be accepted exactly once (parked)"
+        );
     }
 }
