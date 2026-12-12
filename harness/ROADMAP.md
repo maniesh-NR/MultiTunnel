@@ -648,6 +648,13 @@ convention); #170 4/4 green.
   best-effort SO_LINGER, SOCKS timing history, follow-up tests). Note:
   Execution 55's original 17-byte experiment targeted the protocol listener
   with no responding target and was not valid proof of truncation.
+- **Execution 68 residual hardening:** R1 pending-pump termination fixed
+  (terminated watch raced in session_pump; regression red/green),
+  R2 blackout-restore characterization added, R3 trust boundary documented
+  (D40; no wire change), R4 SO_LINGER failure now logged, R5 SOCKS flake
+  diagnosability improved (classification UNRESOLVED, test-only), R6
+  exact-charge / replacement-during-pending / real-waker regressions added.
+  S26/S29 remain CLOSED; v0.20.0 release untouched.
 - **PR #19 salvage note (Execution 67):** the S28 `ci-trace` wedge-observability
   PR is preserved unmerged (DIAGNOSTIC OR EXPERIMENTAL; head c103f1d). Its
   captured Wedge A/B analysis localizes the residual ubuntu-runner stall to

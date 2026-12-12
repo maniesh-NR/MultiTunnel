@@ -810,8 +810,12 @@ mod tests {
             .expect_err("the drip server must hit the total deadline");
         assert!(
             t0.elapsed() >= Duration::from_millis(350),
-            "probe ran {:?} — failed before the budget",
-            t0.elapsed()
+            // E68 R5: keep the probe error text in the failure output so a
+            // recurrence is diagnosable (the historical flake signature was
+            // elapsed-only). Assertion strength is unchanged.
+            "probe ran {:?} — failed before the budget: {}",
+            t0.elapsed(),
+            err.0
         );
         assert!(
             t0.elapsed() < Duration::from_millis(1500),

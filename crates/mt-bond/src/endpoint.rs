@@ -559,6 +559,13 @@ pub(crate) struct Session {
     /// side and returns Eof so the session pump waits for the reverse
     /// pump to finish, then performs a clean full close.
     pub(crate) half_close_notify: Notify,
+    /// E68 R1: level-triggered termination flag, set by `finish_close`
+    /// when this session instance is terminally claimed. Daemon pumps
+    /// race their target I/O against `changed()` on a subscription (and
+    /// check the level first), so a pump parked in target read/write
+    /// still ends when the session terminates - with no lost wakeup
+    /// regardless of whether termination precedes subscription.
+    pub(crate) terminated_tx: watch::Sender<bool>,
 }
 
 /// S21 P1: coalesces cumulative ACKs (one 24-byte ACK per DATA frame
@@ -626,11 +633,20 @@ impl Session {
             write_closed: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             half_close_notify: Notify::new(),
+            terminated_tx: watch::channel(false).0,
         })
     }
 
     pub fn closed(&self) -> bool {
         self.closed.load(Ordering::Relaxed)
+    }
+
+    /// E68 R1: a fresh termination subscription for a pump task. The
+    /// current level is readable via `borrow()` (level-triggered: a
+    /// termination that already fired is visible immediately), and
+    /// `changed()` wakes on the flip.
+    pub(crate) fn terminated_rx(&self) -> watch::Receiver<bool> {
+        self.terminated_tx.subscribe()
     }
 
     /// S26/E58: record a cumulative ACK "received in order through `seq`".
@@ -1934,6 +1950,9 @@ impl Endpoint {
             reason, notify_peer
         );
         let _ = session.inbound_tx.send(Inbound::Eof(reason));
+        // E68 R1: level-triggered termination for pumps parked in target
+        // I/O (daemon pumps race their reads/writes against this).
+        session.terminated_tx.send_replace(true);
         if notify_peer {
             let session = Arc::clone(session);
             let this = Arc::clone(self);
@@ -3795,8 +3814,20 @@ mod close_flush_tests {
         ));
         let queued = carrier.queued.load(Ordering::Relaxed);
         let assigned = carrier.assigned.load(Ordering::Relaxed);
-        assert!(queued > 0, "acceptance did not charge queued backpressure");
-        assert_eq!(queued, assigned, "queued/assigned must charge together");
+        // E68 R6a: assert the EXACT framed length (header + payload), not
+        // mere positivity - a wrong-length charge would corrupt Balanced/
+        // Priority scheduling and wrap on the writer decrement.
+        let expected = Frame::session(Kind::Data, 71, s.id, 0, b"hello".to_vec())
+            .encode_to_vec()
+            .len() as u64;
+        assert_eq!(
+            queued, expected,
+            "queued must equal the exact framed length"
+        );
+        assert_eq!(
+            assigned, expected,
+            "assigned must equal the exact framed length"
+        );
         assert_eq!(s.outstanding_frames(), 1, "accepted frame not tracked");
     }
 
@@ -3842,5 +3873,166 @@ mod close_flush_tests {
             1,
             "the current buffer must be accepted exactly once (parked)"
         );
+    }
+
+    /// E68 R6b: a reservation pending on carrier A must not accept stale
+    /// data when A's slot is REPLACED by carrier B while the reservation
+    /// waits. After A's channel closes, the accepting poll re-picks B,
+    /// charges B (never the replaced A), and admits exactly the current
+    /// buffer once - no sequence is consumed while pending.
+    #[tokio::test]
+    async fn pending_reservation_recovers_by_repiking_a_replaced_carrier() {
+        use std::task::{Context, Poll, Waker};
+
+        let ep = Endpoint::server(73);
+        let (tx_a, rx_a) = mpsc::channel::<Vec<u8>>(1);
+        let carrier_a = Carrier::new(1, 0, "old".into(), tx_a);
+        carrier_a.verified.store(true, Ordering::Relaxed);
+        ep.carriers
+            .write()
+            .expect("carrier lock")
+            .push(Arc::clone(&carrier_a));
+        carrier_a.tx.try_send(vec![0u8; 8]).unwrap(); // A's queue full
+
+        let (s, _inbox) = ep.open_local_session().unwrap();
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let mut pending = None;
+        assert!(matches!(
+            ep.poll_accept_frame(&s, &mut pending, &mut cx, b"replacement"),
+            Poll::Pending
+        ));
+        assert_eq!(s.outstanding_frames(), 0, "pending must not admit");
+
+        // Replace slot 0 with carrier B (new generation, empty queue),
+        // then kill A's channel so the pending reservation errors.
+        let (tx_b, _rx_b) = mpsc::channel::<Vec<u8>>(4);
+        let carrier_b = Carrier::new(2, 0, "new".into(), tx_b);
+        carrier_b.verified.store(true, Ordering::Relaxed);
+        ep.carriers.write().expect("carrier lock")[0] = Arc::clone(&carrier_b);
+        drop(rx_a);
+
+        assert!(matches!(
+            ep.poll_accept_frame(&s, &mut pending, &mut cx, b"replacement"),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(s.outstanding_frames(), 1, "accepted exactly once, on B");
+        let expected = Frame::session(Kind::Data, 73, s.id, 0, b"replacement".to_vec())
+            .encode_to_vec()
+            .len() as u64;
+        assert_eq!(
+            carrier_b.queued.load(Ordering::Relaxed),
+            expected,
+            "charge must land on the replacement carrier"
+        );
+        assert_eq!(
+            carrier_a.queued.load(Ordering::Relaxed),
+            0,
+            "replaced carrier must not be charged"
+        );
+        assert_eq!(carrier_a.assigned.load(Ordering::Relaxed), 0);
+        let tagged = lock(&s.unacked)
+            .get(&0)
+            .map(|(idx, gen, _)| (*idx, *gen))
+            .expect("tracked");
+        assert_eq!(tagged, (0, 2), "frame must be tagged to generation 2 (B)");
+    }
+
+    /// E68 R2 characterization: total carrier blackout during the close
+    /// flush, restored BEFORE grace expiry. The tail must replay onto the
+    /// restored carrier and the close must still end clean (CLOSE(Eof))
+    /// only after the cumulative ACK - never a clean EOF for unconfirmed
+    /// data, and no duplicate/gap in what the peer receives.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn blackout_then_restore_delivers_tail_and_clean_close() {
+        use tokio::io::AsyncWriteExt as _;
+
+        const BOND: u32 = 74;
+        const SESSION: u32 = 9;
+        let ep = Endpoint::server(BOND);
+        let mut peer_a = attach_loopback(&ep, "a").await;
+
+        let s = ep.create_remote_session(SESSION);
+        ep.send_data(&s, b"tail")
+            .await
+            .expect("admit and send the tail");
+        let first = tokio::time::timeout(
+            Duration::from_secs(5),
+            crate::frame::read_frame(&mut peer_a),
+        )
+        .await
+        .expect("tail DATA never reached carrier A")
+        .unwrap();
+        assert_eq!((first.kind, first.seq), (Kind::Data, 0));
+
+        // Total blackout: the only carrier dies; the tail strands. (No
+        // sweeper runs in unit tests, so flip the production alive flag
+        // directly - the same strand method as the E58 replay test.)
+        ep.carrier_of(0)
+            .expect("carrier A")
+            .alive
+            .store(false, Ordering::Relaxed);
+        drop(peer_a);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !ep.all_carriers_dead() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "carrier A death was never observed"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Close begins during the blackout: flush parks the tail and waits.
+        ep.close_session(&s, CloseReason::Eof, true).await;
+        assert!(s.closed());
+        assert_eq!(
+            s.confirmed_through(),
+            0,
+            "nothing confirmed during blackout"
+        );
+
+        // Restore a carrier well inside the grace window.
+        let mut peer_b = attach_loopback(&ep, "b").await;
+        let replayed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let f = crate::frame::read_frame(&mut peer_b).await.unwrap();
+                if f.kind == Kind::Data {
+                    break f;
+                }
+            }
+        })
+        .await
+        .expect("stranded tail never replayed onto the restored carrier");
+        assert_eq!(
+            (replayed.seq, replayed.payload.as_slice()),
+            (0, b"tail".as_slice())
+        );
+
+        // Peer confirms cumulatively; only now may a clean CLOSE follow.
+        let ack = Frame::session(Kind::Ack, BOND, SESSION, 0, Vec::new()).encode_to_vec();
+        peer_b.write_all(&ack).await.unwrap();
+        let close = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let f = crate::frame::read_frame(&mut peer_b).await.unwrap();
+                if f.kind == Kind::Close {
+                    break f;
+                }
+            }
+        })
+        .await
+        .expect("confirmed restore never delivered a CLOSE");
+        assert_eq!(
+            close.payload,
+            vec![CloseReason::Eof as u8],
+            "restored+confirmed tail must end in a clean EOF"
+        );
+        let reap_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while ep.session_of(SESSION).is_some() {
+            assert!(
+                std::time::Instant::now() < reap_deadline,
+                "restored session instance was never reaped"
+            );
+            tokio::task::yield_now().await;
+        }
     }
 }

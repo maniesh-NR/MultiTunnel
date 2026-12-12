@@ -1,6 +1,12 @@
-# STATE - last update: Execution 66, S26 CLOSED after Foundation integration (v0.20.0 preparation)
+# STATE - last update: Execution 68, S26 residual hardening (S26/S29 CLOSED; v0.20.0 published)
 
 ## Current position
+- Execution 68 (2026-12-12) post-release hardening: R1 pending-pump
+  termination fixed (session_pump races termination; red/green), R2
+  blackout-restore characterized, R3 trust boundary recorded (D40),
+  R4 linger-failure logging, R5 SOCKS diagnosability (unresolved,
+  test-only), R6 exact-charge/replacement/real-waker regressions.
+  v0.20.0 tag/release untouched; workspace version still 0.20.0.
 - Stage: S26 transport remediation IMPLEMENTED AND LOCALLY VERIFIED
   (Execution 60, commit 7aed817; integrated to main as merge commit 003c9e4f,
   tree 9496c0e0...). S26 is CLOSED (Execution 66); the follow-up is complete.

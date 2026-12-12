@@ -1094,3 +1094,42 @@ independent technical review remains a project engineering requirement for
 material changes; it is satisfied by process (separate reviewer agents /
 checkpoints), not by the GitHub review flag. If a second maintainer joins,
 revisit the count.
+
+## D40 - Frame-Kind trust boundary and transport invariant map (Execution 68, 2026-12-12)
+
+**Trust model (as deployed).** The bond data path runs over carriers
+established through the authenticated tunnel edge: client carriers must
+prove liveness (HELLO + verify PING/PONG, S11) before they are schedulable,
+and the daemon merge listener is deployed on loopback behind the
+REALITY/VLESS edge. Within that boundary, frame dispatch trusts the wire
+`Kind` directly (`endpoint.rs` handle_frame): OPEN is documented
+client-to-server only (`frame.rs`) but direction is not enforced in
+dispatch, and any peer able to write carrier frames for an admitted session
+can send valid-Kind Open/Data/Ack/Close frames.
+
+**What is validated today.** Unknown kind bytes are rejected at decode
+(`frame.rs` `Kind::from_u8` -> None -> decode error). Cumulative ACKs for
+unadmitted sequences are ignored and the frontier is monotonic (D37),
+which bounds - but cannot detect - a lying peer that falsely ACKs admitted
+data it dropped. Session-instance ownership (Arc::ptr_eq), reorder capacity,
+backlog caps and the parked-frame cap bound resource damage from a faulty
+peer.
+
+**Decision.** No wire or dispatch change in E68: enforcing per-kind
+direction/state rules is a protocol decision requiring a coordinated
+client+daemon update and is deferred as future hardening. The supported
+deployment assumption (loopback merge port behind the authenticated edge)
+is now recorded here explicitly; deployments exposing the merge port to
+untrusted actors are outside the supported trust model.
+
+**Invariant -> regression map (current protection).**
+- Ordered OPEN/DATA publication: ordering_probe suite + integration.
+- Admission/sealing linearization: close_flush_tests (E58) + slot tests.
+- Cumulative ACK frontier / unadmitted-ACK rejection: endpoint ACK tests.
+- Replay safety / no resurrection: replay-owned-tail test (E58).
+- Confirmed CLOSE / grace-expiry Error: grace-expiry + blackout-restore (E68).
+- Half-close terminal notification: half-close expiry + daemon notify tests.
+- Target reset/abort: truncated-forward reset + established-target reset.
+- Cancellation-safe AsyncWrite: gated-queue suite (E60) + real-waker (E68).
+- Bounded buffering: parked-frame cap test + WRITER_QUEUE bounds.
+- Pump termination on session close: E68 R1 termination races.

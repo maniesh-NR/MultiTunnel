@@ -962,4 +962,68 @@ mod tests {
             "termination created obligations for unaccepted writes"
         );
     }
+
+    /// E68 R6c: a real executor park must complete via wakeup, not manual
+    /// re-polling. Poll once with a noop waker (registers the reservation
+    /// under that waker), drop that future, then drive the SAME stream's
+    /// next write from a spawned task with a real waker; releasing carrier
+    /// capacity must wake and complete it exactly once with its own count.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn real_waker_completion_without_repolling() {
+        use std::task::{Context, Poll, Waker};
+
+        let mut g = gated_bond(67).await;
+        let open = Arc::clone(&g.open);
+        let write_waker = Arc::clone(&g.write_waker);
+        let sink = Arc::clone(&g.sink);
+        fill_queue(&g, crate::endpoint::WRITER_QUEUE).await;
+
+        // First poll (noop waker): Pending, nothing admitted.
+        {
+            let waker = Waker::noop();
+            let mut cx = Context::from_waker(waker);
+            let a = g.bond.write(b"changed-waker");
+            tokio::pin!(a);
+            assert!(matches!(a.as_mut().poll(&mut cx), Poll::Pending));
+        }
+
+        // Second write driven by a real task waker (changed waker).
+        let mut bond = g.bond;
+        let handle = tokio::spawn(async move {
+            let n = bond.write(b"changed-waker").await.unwrap();
+            (n, bond)
+        });
+        // Let the spawned task reach its pending poll (state-based sync:
+        // the reservation exists once the task is parked; yield until the
+        // carrier queue is still exactly full and no frame was admitted).
+        for _ in 0..100 {
+            if g.session.outstanding_frames() == crate::endpoint::WRITER_QUEUE {
+                tokio::task::yield_now().await;
+            } else {
+                break;
+            }
+        }
+        assert!(
+            !handle.is_finished(),
+            "spawned write finished before capacity was released"
+        );
+        release_gate(&open, &write_waker);
+
+        let (n, _bond) = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("real-waker write never completed (lost wakeup?)")
+            .unwrap();
+        assert_eq!(n, b"changed-waker".len());
+        assert!(
+            wait_for_wire(&sink, b"changed-waker").await,
+            "accepted payload never reached the wire"
+        );
+        let wire = sink.lock().unwrap().clone();
+        let frames = data_payloads(&wire).await;
+        assert_eq!(
+            payload_count(&frames, b"changed-waker"),
+            1,
+            "woken write must be accepted exactly once"
+        );
+    }
 }

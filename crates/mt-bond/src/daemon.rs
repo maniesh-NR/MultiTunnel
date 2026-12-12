@@ -61,7 +61,18 @@ fn tune_wan_stream(stream: &TcpStream) {
 /// the read half is dropped (or aborted) by the caller right after this.
 fn abort_target(target_write: &tokio::net::tcp::OwnedWriteHalf) {
     let sock = socket2::SockRef::from(target_write.as_ref());
-    let _ = sock.set_linger(Some(std::time::Duration::ZERO));
+    // E68 R4: a failed setsockopt must be observable (the teardown then
+    // degrades to a plain FIN that can mistake a truncated request for a
+    // complete one). The terminal error semantics are unchanged - the
+    // caller still returns/aborts with Error either way; RST is never
+    // guaranteed solely by this call succeeding.
+    if let Err(e) = sock.set_linger(Some(std::time::Duration::ZERO)) {
+        tracing::warn!(
+            target: "mt-bond",
+            error = %e,
+            "failed to arm SO_LINGER=0 for abortive target teardown"
+        );
+    }
 }
 
 /// Poison-tolerant lock (repo rule).
@@ -271,6 +282,7 @@ async fn session_pump(
     let up_session = Arc::clone(&session);
     let up_session_notify = Arc::clone(&session);
     let mut up = tokio::spawn(async move {
+        let mut terminated_rx = up_session.terminated_rx();
         let mut half_close_received = false;
         loop {
             tokio::select! {
@@ -280,7 +292,25 @@ async fn session_pump(
                             eprintln!("UP: received DATA {} bytes", bytes.len());
                             up_session.account_read(bytes.len());
                             let tw = target_write.as_mut().expect("target write side");
-                            if tw.write_all(&bytes).await.is_err() {
+                            // E68 R1: race the write against level-triggered
+                            // session termination (abandoning it via the
+                            // existing abort path below, which owns the
+                            // abortive target teardown).
+                            let write_res = if *terminated_rx.borrow() {
+                                Err(std::io::Error::new(
+                                    std::io::ErrorKind::Interrupted,
+                                    "session terminated",
+                                ))
+                            } else {
+                                tokio::select! {
+                                    res = tw.write_all(&bytes) => res,
+                                    _ = terminated_rx.changed() => Err(std::io::Error::new(
+                                        std::io::ErrorKind::Interrupted,
+                                        "session terminated",
+                                    )),
+                                }
+                            };
+                            if write_res.is_err() {
                                 eprintln!("UP: write_all failed");
                                 abort_target(tw);
                                 if let Some(tw) = target_write.take() {
@@ -331,7 +361,21 @@ async fn session_pump(
                             eprintln!("UP: draining DATA {} bytes", bytes.len());
                             up_session.account_read(bytes.len());
                             let tw = target_write.as_mut().expect("target write side");
-                            if tw.write_all(&bytes).await.is_err() {
+                            let write_res = if *terminated_rx.borrow() {
+                                Err(std::io::Error::new(
+                                    std::io::ErrorKind::Interrupted,
+                                    "session terminated",
+                                ))
+                            } else {
+                                tokio::select! {
+                                    res = tw.write_all(&bytes) => res,
+                                    _ = terminated_rx.changed() => Err(std::io::Error::new(
+                                        std::io::ErrorKind::Interrupted,
+                                        "session terminated",
+                                    )),
+                                }
+                            };
+                            if write_res.is_err() {
                                 eprintln!("UP: draining write_all failed");
                                 abort_target(tw);
                                 if let Some(tw) = target_write.take() {
@@ -368,26 +412,39 @@ async fn session_pump(
     let down_session = Arc::clone(&session);
     let mut down = tokio::spawn(async move {
         let mut buf = vec![0u8; frame::MAX_PAYLOAD];
+        let mut terminated_rx = down_session.terminated_rx();
         loop {
-            match target_read.read(&mut buf).await {
-                Ok(0) => {
-                    eprintln!("DOWN: target_read returned EOF (0)");
-                    break CloseReason::Eof;
-                }
-                Err(e) => {
-                    eprintln!("DOWN: target_read error: {:?}", e);
-                    break CloseReason::Error;
-                }
-                Ok(n) => {
-                    eprintln!("DOWN: read {} bytes from target", n);
-                    if down_endpoint
-                        .send_data(&down_session, &buf[..n])
-                        .await
-                        .is_err()
-                    {
-                        eprintln!("DOWN: send_data failed");
+            // E68 R1: race target reads against level-triggered session
+            // termination so a target that never EOFs cannot pin the pump.
+            if *terminated_rx.borrow() {
+                eprintln!("DOWN: session terminated");
+                break CloseReason::Error;
+            }
+            tokio::select! {
+                res = target_read.read(&mut buf) => match res {
+                    Ok(0) => {
+                        eprintln!("DOWN: target_read returned EOF (0)");
+                        break CloseReason::Eof;
+                    }
+                    Err(e) => {
+                        eprintln!("DOWN: target_read error: {:?}", e);
                         break CloseReason::Error;
                     }
+                    Ok(n) => {
+                        eprintln!("DOWN: read {} bytes from target", n);
+                        if down_endpoint
+                            .send_data(&down_session, &buf[..n])
+                            .await
+                            .is_err()
+                        {
+                            eprintln!("DOWN: send_data failed");
+                            break CloseReason::Error;
+                        }
+                    }
+                },
+                _ = terminated_rx.changed() => {
+                    eprintln!("DOWN: session terminated during read");
+                    break CloseReason::Error;
                 }
             }
         }
@@ -398,6 +455,11 @@ async fn session_pump(
     //    - target EOF first (down returns) → final-close toward the
     //      client right away (removing the session delivers Eof to the
     //      up pump, which half-closes the target and exits).
+    // E68 R1: termination of a pump parked in target I/O is handled
+    // inside each pump (its read/write races the level-triggered session
+    // termination watch), so this orchestration needs no abort race of
+    // its own - and must not abort the up pump out from under its
+    // abortive target-teardown handling.
     let up_reason = tokio::select! {
         reason = &mut up => reason.unwrap_or(CloseReason::Error),
         reason = &mut down => {
@@ -1118,6 +1180,195 @@ pub(crate) mod ordering_probe {
         .await
         .expect("truncated-forward test did not finish");
     }
+
+    /// E68 R1: if the client half-closes (up pump finishes cleanly) while
+    /// the target never sends another byte, `session_pump` ends up awaiting
+    /// the down pump in target-read with no termination exit. Terminating
+    /// the session (peer full close) must end the pump task promptly.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn termination_while_down_pump_blocked_in_target_read_ends_the_pump() {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            const BOND: u32 = 4064;
+            const SESSION: u32 = 24;
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let endpoint = Endpoint::server(BOND);
+            let _carrier_peer = attach_probe_carrier(&endpoint).await;
+            let open = reader(Frame::session(
+                Kind::Open,
+                BOND,
+                SESSION,
+                0,
+                frame::encode_target(&target_addr(address, true)),
+            ))
+            .await;
+            endpoint.read_ordering_probe(0, open).await.unwrap();
+            let (session, rx) = endpoint.take_inbound(SESSION).unwrap();
+            let mut pump = tokio::spawn(session_pump(
+                Arc::clone(&endpoint),
+                Arc::clone(&session),
+                rx,
+            ));
+            let (mut target, _) = listener.accept().await.unwrap();
+
+            let data = reader(Frame::session(
+                Kind::Data,
+                BOND,
+                SESSION,
+                1,
+                b"partial".to_vec(),
+            ))
+            .await;
+            endpoint.read_ordering_probe(0, data).await.unwrap();
+            let mut got = [0u8; 7];
+            target.read_exact(&mut got).await.unwrap();
+            assert_eq!(&got, b"partial");
+
+            // Clean half-close: up pump shuts down the target write side
+            // and returns Eof; the down pump stays parked in target read
+            // because the target socket remains open and silent.
+            let close = reader(Frame::session(
+                Kind::Close,
+                BOND,
+                SESSION,
+                0,
+                vec![CloseReason::Eof as u8],
+            ))
+            .await;
+            endpoint.read_ordering_probe(0, close).await.unwrap();
+            // Sync point: FIN observed at the target proves the up pump
+            // finished its shutdown; session_pump is now awaiting down.
+            let mut one = [0u8; 1];
+            assert_eq!(
+                target.read(&mut one).await.unwrap(),
+                0,
+                "expected FIN from half-close"
+            );
+            assert!(
+                tokio::time::timeout(Duration::from_millis(200), &mut pump)
+                    .await
+                    .is_err(),
+                "pump finished although the down pump should be parked in target read"
+            );
+
+            // Terminate the session: the pump task must end, not hang.
+            endpoint
+                .close_session(&session, CloseReason::Error, false)
+                .await;
+            tokio::time::timeout(Duration::from_secs(5), &mut pump)
+                .await
+                .expect("session pump did not terminate after session termination")
+                .unwrap()
+                .unwrap();
+            assert!(
+                session.closed(),
+                "terminated session was not claimed closed"
+            );
+            drop(target);
+            endpoint.shutdown_handle().send_replace(true);
+        })
+        .await
+        .expect("down-blocked termination test did not finish");
+    }
+
+    /// E68 R1: if the up pump is blocked inside `write_all` to a
+    /// non-reading target when the session is terminated, the pump task
+    /// must end (abort both directions), not hang in the orchestration
+    /// select forever.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn termination_while_up_pump_blocked_in_target_write_ends_the_pump() {
+        const FRAMES: u64 = 128;
+        const PAYLOAD: usize = 16 * 1024;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            const BOND: u32 = 4065;
+            const SESSION: u32 = 25;
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            socket2::SockRef::from(&listener)
+                .set_recv_buffer_size(4096)
+                .unwrap();
+            let endpoint = Endpoint::server(BOND);
+            let _carrier_peer = attach_probe_carrier(&endpoint).await;
+            let open = reader(Frame::session(
+                Kind::Open,
+                BOND,
+                SESSION,
+                0,
+                frame::encode_target(&target_addr(address, true)),
+            ))
+            .await;
+            endpoint.read_ordering_probe(0, open).await.unwrap();
+            let (session, rx) = endpoint.take_inbound(SESSION).unwrap();
+            let mut pump = tokio::spawn(session_pump(
+                Arc::clone(&endpoint),
+                Arc::clone(&session),
+                rx,
+            ));
+            let (mut target, _) = listener.accept().await.unwrap();
+
+            for seq in 1..=FRAMES {
+                let data = big_reader(Frame::session(
+                    Kind::Data,
+                    BOND,
+                    SESSION,
+                    seq,
+                    vec![0xA5u8; PAYLOAD],
+                ))
+                .await;
+                endpoint.read_ordering_probe(0, data).await.unwrap();
+            }
+            // The up pump is parked in write_all (target never reads).
+            assert!(
+                tokio::time::timeout(Duration::from_millis(200), &mut pump)
+                    .await
+                    .is_err(),
+                "pump finished although the target write should be blocked"
+            );
+
+            endpoint
+                .close_session(&session, CloseReason::Error, false)
+                .await;
+            tokio::time::timeout(Duration::from_secs(5), &mut pump)
+                .await
+                .expect("session pump did not terminate after session termination")
+                .unwrap()
+                .unwrap();
+            assert!(
+                session.closed(),
+                "terminated session was not claimed closed"
+            );
+
+            // E68 re-review: termination mid-write must still tear the
+            // target socket down abortively (RST), never as a clean FIN
+            // after the partial request. Drain whatever was buffered,
+            // then require a reset-class error (not Ok(0)).
+            let mut drain = vec![0u8; 64 * 1024];
+            loop {
+                match tokio::time::timeout(Duration::from_secs(5), target.read(&mut drain)).await {
+                    Ok(Ok(0)) => {
+                        panic!("truncated request ended in a clean FIN at the target")
+                    }
+                    Ok(Ok(_)) => continue,
+                    Ok(Err(e)) => {
+                        assert!(
+                            matches!(
+                                e.kind(),
+                                std::io::ErrorKind::ConnectionReset
+                                    | std::io::ErrorKind::ConnectionAborted
+                                    | std::io::ErrorKind::BrokenPipe
+                            ),
+                            "unexpected target error kind: {e:?}"
+                        );
+                        break;
+                    }
+                    Err(_) => panic!("target read never observed the abortive teardown"),
+                }
+            }
+            endpoint.shutdown_handle().send_replace(true);
+        })
+        .await
+        .expect("up-blocked termination test did not finish");
+    }
 }
 
 #[cfg(test)]
@@ -1138,6 +1389,27 @@ mod tests {
             .await
             .expect("serve task")
             .expect("serve returns Ok on shutdown");
+    }
+
+    /// E68 R4: the abortive-teardown helper arms SO_LINGER=0 on a live
+    /// socket (the failure branch now logs a warning instead of dropping
+    /// the error silently; forcing a setsockopt failure has no portable
+    /// seam, so the success path is pinned here and the failure path is
+    /// covered by the warn-on-error code inspection).
+    #[tokio::test]
+    async fn abort_target_arms_zero_linger_on_a_live_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).await.unwrap();
+        let (_peer, _) = listener.accept().await.unwrap();
+        let (_read_half, write_half) = client.into_split();
+        abort_target(&write_half);
+        let sock = socket2::SockRef::from(write_half.as_ref());
+        assert_eq!(
+            sock.linger().unwrap(),
+            Some(std::time::Duration::ZERO),
+            "SO_LINGER must be armed at zero for abortive teardown"
+        );
     }
 
     /// S23: the WAN tuning applies without error to a real connected
