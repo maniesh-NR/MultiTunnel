@@ -1169,3 +1169,43 @@ this entry is the erratum.
   requirement. S7 remains parked; the E69-recommended next step is a
   bounded, separately authorized spike behind `LinkFactory` with
   ManagedEngine fallback (complete native core: NO-GO now).
+
+## D42 — Tunnel compression: feasibility disposition (E70)
+
+**Context.** Owner amendment to Execution 70 (2026-12-13) replaced the
+lead-authored S7-spike framing with a compression feasibility study:
+comprehensive user control (master toggle default OFF, independent
+auto/manual algorithm and strength, algorithm descriptions, sliders),
+incompressible bypass, negotiation honesty, telemetry, persistence —
+with production implementation remaining unauthorized. Feasibility
+evidence: `docs/research/2026-12-13-compression-feasibility.md` plus
+the E70 backup/checkpoint package (169-row benchmark CSV + harness).
+
+**Decision.** CONDITIONAL GO for a future, separately authorized
+limited implementation: stream-bonding mode only (per-connection mode
+has no MultiTunnel endpoint to negotiate with); codecs **Zstandard**
+(primary) and **LZ4 frame** (speed niche) only; approved strength
+ceilings Zstandard 13 / LZ4 frame 9 (stronger settings measured worse
+end-to-end; 100% slider ≠ codec maximum); mandatory per-block
+incompressible bypass (not side-channel protection); master/algorithm/
+mode/strength changes reconnect-required, adaptation only inside the
+negotiated envelope; replay re-sends identical encoded blocks
+(compress once at admission). REJECTED for v1 on measured grounds:
+Brotli (CPU collapse above q9, tied with Zstandard at best), LZ4-HC
+(worst incompressible overhead +1,030 B/256 KiB, level-0 aliasing),
+Snappy (weakest ratio, redundant), DEFLATE (dominated by Zstandard),
+LZMA2 (1 KiB payloads +67.5% vs raw at 1.5 Mbps; archival profile).
+Default remains OFF with the GUI security warning as designed; decoder
+output/window caps and CPU bounds from the E70 security disposition
+are binding entry requirements, alongside Rust-side re-benchmarking
+and decoder fuzzing. The deferred S7 bounded spike remains a separate
+later gate.
+
+**Consequences.** No code, wire, version or dependency changes in E70.
+The owner requirements (master toggle, independent controls,
+descriptions, bypass, negotiation, telemetry with no replay
+double-counting, backward-compatible persistence defaulting OFF)
+carry forward into every subsequent compression execution. Open owner
+decisions recorded: placement scope confirmation, reconnect behavior
+on setting change, global vs per-profile persistence, final
+security-warning wording.
