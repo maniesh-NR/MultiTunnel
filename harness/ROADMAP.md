@@ -648,6 +648,15 @@ convention); #170 4/4 green.
   best-effort SO_LINGER, SOCKS timing history, follow-up tests). Note:
   Execution 55's original 17-byte experiment targeted the protocol listener
   with no responding target and was not valid proof of truncation.
+- **PR #19 salvage note (Execution 67):** the S28 `ci-trace` wedge-observability
+  PR is preserved unmerged (DIAGNOSTIC OR EXPERIMENTAL; head c103f1d). Its
+  captured Wedge A/B analysis localizes the residual ubuntu-runner stall to
+  the daemon echo-relay/close-forwarding path on pre-#20 code (heartbeat
+  healthy; ping/ACK-starvation refuted for Wedge A). Do not merge #19 as-is:
+  its trace anchors predate the D37/D38 close/outbound rewrites. If the wedge
+  recurs on post-#20 CI, re-port `ci-trace` fresh onto current main (re-anchored
+  trace points, cfg-gating decision) instead of resolving conflicts blindly.
+  Full patch + review preserved in the Execution 67 backup (backup/execution-67).
 
 ## S29 - UI foundation: visual hierarchy + keyboard safety net (Execution 21) `[x]`
 
