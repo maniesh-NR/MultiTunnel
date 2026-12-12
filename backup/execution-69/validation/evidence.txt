@@ -1,0 +1,39 @@
+Execution 69 validation evidence (lead-recorded from session tool outputs, 2026-12-13)
+========================================================================================
+
+Local gates (PR head 4aea61a165156618c8df827ea2c0e4b3fe92196e, worktree multitunnel-69-reliability):
+- cargo fmt --all -- --check            -> exit 0 (clean)
+- git diff --check                      -> exit 0 (clean)
+- cargo clippy --workspace --all-targets -- -D warnings -> clean (after 2 byte_char_slices fixes in tests)
+- cargo test --workspace (CARGO_INCREMENTAL=0, CARGO_BUILD_JOBS=2, shared MultiTunnel/target)
+    -> 641 passed / 0 failed
+       mt-net lib 67 (was 62; +5 max_conns)
+       mt-engine lib 19 (was 11; +8 rotation incl. 2 review-added; symlink test #[cfg(unix)])
+       mt-engine integration (lifecycle) 4
+       mt-service lib 44 (was 43; +1 serde round-trip)
+       all other suites unchanged from 627 baseline
+- cargo build --release -p multitunnel -p mt-app -> OK
+- mt-app.exe --smoke                     -> exit 0
+- multitunnel.exe version                -> "multitunnel 0.20.0", exit 0
+
+Hosted CI (metadata-verified via check-runs API; job logs return HTTP 403 and were NOT inspected):
+- PR #24 head 4aea61a: run 49010405516
+    lint completed/success; test (windows-latest) completed/success;
+    test (ubuntu-latest) completed/success; cross-check completed/success
+    (Kilo Code Review run 150747893054 completed/success; not a required context)
+- Post-merge main ddd2894327a11ecdc9de56328186c1ba8ef60cf3: run 49011786484
+    test (windows-latest) success; test (ubuntu-latest) success;
+    lint success; cross-check success
+
+Identity checks:
+- PR head tree == merge tree == 693120ca6c7379ea949cbe41bc17d28d222d8cab
+- f3e4f6f (old main) and 4aea61a (PR head) both ancestors of ddd2894
+- Protection before merge (live): approvals 0, enforce_admins true,
+  force_push false, deletion false, strict true,
+  contexts = test (ubuntu-latest), test (windows-latest), lint, cross-check
+
+Disk incident (disclosed in FINAL-REPORT V):
+- Free space fell to 25 MB during workspace test (os error 112); corrupt
+  tinyvec/palette artifacts purged; ~12 GB rebuildable artifacts reclaimed
+  (shared debug/incremental + target/ of multitunnel-58-remediation and
+  multitunnel-remediation-s26); sources untouched; builds serialized jobs=2.

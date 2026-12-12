@@ -1,0 +1,40 @@
+Independent review — Execution 69 (feat/reliability-features @ f3e4f6f, uncommitted diff)
+Reviewer: separate subagent ses_d949db2b6ffelDEL96WjRQFWvD (general agent, read-only).
+Lead-recorded verbatim from the reviewer's returned report, 2026-12-13.
+
+VERDICT: GO — no P0/P1 findings. All findings are P2 (bounded, theoretical, or test-quality).
+
+P2-1 (theoretical): Post-rename reopen failure truncates the just-created backup
+- crates/mt-engine/src/engine.rs rotate() + write() fallback: if reopen after rename fails, the fallback set_len(0) on the spare handle truncates the .log.1 inode just created.
+- Fix applied by lead: rename .1 back to the active path on reopen failure before returning Err; fallback truncates by recreating the file.
+
+P2-2: Lowering log_retained leaves stale higher backups forever
+- Shift loop only touches .1..retained; pre-existing higher backups never removed; doc claim false in that case. Bounded by previous setting.
+- Fix applied: rotation removes backups (retained+1)..=MAX_LOG_RETAINED; new test rotation_removes_stale_backups_above_lowered_cap.
+
+P2-3: retained == 0 rotation branch has no test; installs a non-append handle
+- Branch user-reachable (GUI empty => 0) but untested. By reading the happy path works.
+- Fix applied: new test rotation_retained_zero_truncates_in_place (caught a real bug: set_len(0) fails on a Windows append-only handle; branch now uses File::create).
+
+P2-4 (theoretical): Windows handle comment describes an invariant the code doesn't hold
+- Comment claimed no open handles before rename; spare handle is still open (std handles share delete access, so renames succeed — tests pass on Windows).
+- Fix applied: comment corrected to state the actual reliance.
+
+P2-5: test_latency builds links with a stale rotation cell
+- Probe before any connect uses factory initial (0,3); after connect uses last snapshot. Same pre-existing pattern as log-level cell.
+- Fix applied: test_latency refreshes both shared cells from freshly loaded settings before factory.build.
+
+P2-6 (test quality): fixed 150 ms sleeps gate permit-acquisition assumptions
+- accept() lags kernel handshake; on loaded CI the wrong connection could win the permit (flake) or the shutdown test could pass vacuously; shutdown test name overclaimed.
+- Fix applied: wait_one_active polls shared.active == 1 (incremented only after permit acquisition); shutdown test renamed max_conns_shutdown_with_held_permit_returns.
+
+P2-7 (cosmetic): GUI stores/displays unclamped values
+- Typing 999 backups stores/displays 999 next to "(max 16)"; listener cap up to u32::MAX. Harmless (downstream clamps) but contradicts labels.
+- Fix applied: apply-time clamps in app.rs handlers (retained <= 16, listener_max_conns <= 100_000).
+
+Explicitly checked — no issues (reviewer):
+- Permit lifetime / max_conns=0: owned permit moved into spawned task, dropped on completion/abort/panic; try_acquire_owned is non-blocking (no .await added to accept loop); sem=None path identical to before; per-listener separation real (semaphore constructed per accept_loop invocation).
+- Transport invariants: excess connections continue before active increment and track_conn; active counter, idle-notify, shutdown tracking untouched on both paths.
+- Plumbing: one shared rotation cell wired into factory and core; refreshed at connect before factory.build; applied to a fresh unique-Arc engine (Arc::get_mut succeeds); listener_max_conns applied at ProxyServer build from the same settings snapshot. Serde defaults match Default and round-trip (new test).
+- Unix symlink test assessed by reading: would pass (unlink-before-open; rename moves the link itself; destinations unlinked first; victim preserved).
+- Rotation happy paths (shift order, retained=1, oversized overshoot, restart counting from metadata, unrelated-file isolation) genuinely proven by content assertions.
