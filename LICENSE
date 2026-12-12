@@ -23,3 +23,6 @@ SOFTWARE.
 Third-party components executed alongside this project keep their own
 licenses (see THIRD_PARTY_NOTICES.md in releases): Xray-core (MPL-2.0) and
 net-merge (MIT) run as separate processes and are not redistributed here.
+(Official release builds—as built by `.github/workflows/release.yml`—embed
+no engine; a build embedding an engine zip or reusing Xray source would
+be licensed/noticed accordingly.)

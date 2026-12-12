@@ -20,8 +20,9 @@ it. Its full contents: `multitunnel.exe`, `multitunnel-tray.exe`,
 `THIRD_PARTY_NOTICES.md`, and `server/setup-xray-reality.sh` (the server
 installer script used in step 1).
 
-Nothing else to install: the Xray engine is downloaded and verified by the
-app itself on first connect, and link bonding runs in-process.
+Nothing else to install: the Xray engine is downloaded by the app itself
+on first connect (latest official XTLS release; the cache is
+hash-checked locally thereafter), and link bonding runs in-process.
 
 ## Step 1 — run the server script on the VM (about 3 minutes)
 

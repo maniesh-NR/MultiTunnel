@@ -289,9 +289,14 @@ more efficient than round-robin / both connections simultaneously;
 ## S7 — Native REALITY core (parked)
 
 Pure-Rust VLESS+REALITY+vision client (hand-rolled TLS 1.3 with Chrome
-ClientHello fingerprint + x25519 session_id auth, ported from the
-MIT-licensed xray-core reference) to retire the managed engine for good.
-Design notes at stage open.
+ClientHello fingerprint + x25519 session_id auth) interoperating with
+the MPL-2.0-licensed Xray-core reference — implemented black-box from
+protocol behavior (no Xray source copied; see licensing decision) — to
+retire the managed engine for good. Design notes at stage open.
+E69 (2026-12-13): feasibility assessed — complete native core is NO-GO
+now; a bounded spike (native VLESS+REALITY component behind
+`LinkFactory` with ManagedEngine fallback) is the recommended next
+step under separate authorization. Production stays ManagedEngine.
 
 > S1 CLOSED 2026-11-12: consensus 2×APPROVE (S1-REV-C correctness/security,
 > S1-REV-B build/portability/license). P1 fixes applied post-approval:

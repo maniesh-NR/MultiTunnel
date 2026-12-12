@@ -1133,3 +1133,39 @@ untrusted actors are outside the supported trust model.
 - Cancellation-safe AsyncWrite: gated-queue suite (E60) + real-waker (E68).
 - Bounded buffering: parked-frame cap test + WRITER_QUEUE bounds.
 - Pump termination on session close: E68 R1 termination races.
+
+## D41 - Xray-core licensing erratum: MPL-2.0; runtime downloads are not upstream-digest-verified (Execution 69, 2026-12-13)
+
+**Erratum.** `README.md` (S16) claimed Xray-core is Apache-2.0 and
+"SHA256-verified at runtime"; `harness/ROADMAP.md` called the xray-core
+reference "MIT-licensed". Both are wrong. Verified against upstream
+(`XTLS/Xray-core` `main/LICENSE`): Xray-core is **MPL-2.0**. No Xray
+version is pinned anywhere in this repo: the engine locator and the
+server installer both resolve the latest upstream release at download
+time, and neither verifies the download against an upstream-published
+digest. What the code does perform is local tamper-evidence: after
+extraction (behind a basename allowlist) it records SHA256 hashes of
+the extracted files in a local `SHA256SUMS` and checks the cache
+against those self-generated sums on later runs (accept-with-warn by
+default; `MULTITUNNEL_ENGINE_STRICT=1` refuses mismatches). Operative
+docs (`README.md`, `THIRD_PARTY_NOTICES.md`, `QUICKSTART.md`, `LICENSE`,
+`ROADMAP.md` S7) were corrected in E69 to say exactly this. Historical
+records that document the Apache-2.0 claim shipping in S16
+(`PROJECT_MEMORY.md`, agent reports) are intentionally NOT rewritten;
+this entry is the erratum.
+
+**Consequences.**
+- Official release builds embed no Xray bits (`.github/workflows/release.yml`
+  plain build): invoking an unmodified upstream `xray` child process
+  does not make MultiTunnel's own code MPL-covered, and no
+  source-disclosure duty attaches to this project's source. A future
+  build embedding an engine zip (`MT_EMBED_ENGINE`) or reusing Xray
+  source WOULD redistribute MPL-2.0 covered software for that artifact
+  (MPL §3.2 source-availability, license preservation, no-further-
+  restrictions) and must pin the exact upstream tag and ship its
+  license/source notice.
+- Clean-room/black-box implementation of the VLESS+REALITY protocol is
+  a risk strategy for any future native component, not an MPL
+  requirement. S7 remains parked; the E69-recommended next step is a
+  bounded, separately authorized spike behind `LinkFactory` with
+  ManagedEngine fallback (complete native core: NO-GO now).
