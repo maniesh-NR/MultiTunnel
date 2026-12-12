@@ -57,6 +57,11 @@
 //!   `engine-<tag>.log`. A failed log write silently drops that chunk;
 //!   pumps never panic. The header carries tag + port only — never the
 //!   config path or its contents (contract test asserts absence).
+//! - LOG ROTATION (E69): the shared handle is a size-rotating writer
+//!   ([`EnginePolicy::log_max_bytes`] / [`EnginePolicy::log_retained`],
+//!   defaults 10 MiB / 3 backups). Rotation happens BEFORE a write that
+//!   would cross the threshold; only `<stem>.log[.n]` names are touched
+//!   and symlinks are never followed (see `RotatingLog`).
 //! - KILL-ON-DROP: `Drop` sets the manual-stop flag, then `kill()`s the
 //!   child through the slot handle (synchronous, runtime-independent);
 //!   the waiter thread reaps it. Abandoned spawns (failed port wait)
@@ -122,10 +127,169 @@ const PROBE_PAYLOAD_BUDGET: Duration = Duration::from_secs(4);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// One append-mode log handle shared by the header and both output pumps
+/// E69: default per-engine log rotation threshold (10 MiB). A policy
+/// value of 0 selects this default.
+pub const DEFAULT_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// E69: default number of rotated backup logs retained per engine
+/// (`<stem>.log.1` … `<stem>.log.<n>`), in addition to the active log.
+pub const DEFAULT_LOG_RETAINED: usize = 3;
+/// E69: hard upper bound on retained rotated backups (clamp).
+pub const MAX_LOG_RETAINED: usize = 16;
+
+/// Normalize a policy rotation config: `0` bytes = default threshold,
+/// retained clamped to [`MAX_LOG_RETAINED`].
+fn normalize_log_rotation(max_bytes: u64, retained: usize) -> (u64, usize) {
+    let max_bytes = if max_bytes == 0 {
+        DEFAULT_LOG_MAX_BYTES
+    } else {
+        max_bytes
+    };
+    (max_bytes, retained.min(MAX_LOG_RETAINED))
+}
+
+/// E69: size-rotating append writer for one engine log.
+///
+/// Rotation is checked BEFORE each write: if the active file already
+/// holds bytes and this chunk would push it past `max_bytes`, the file
+/// is rotated first (`<stem>.log` → `<stem>.log.1`, older backups shift
+/// up, the oldest beyond `retained` is deleted) and a fresh active file
+/// is opened. A single chunk larger than `max_bytes` written to an
+/// empty file is written whole (the one documented overshoot case —
+/// pump chunks are ≤4 KiB in practice, so this cannot occur from the
+/// pumps; it only guards pathological direct writes). Only the derived
+/// `<path>`, `<path>.1` … names are ever touched — unrelated files in
+/// the log directory are never read, moved, or deleted. Symlinks are
+/// never followed: a symlinked active path is unlinked and replaced
+/// with a regular file, and symlinked backup destinations are unlinked
+/// before a rename lands on them.
+struct RotatingLog {
+    path: PathBuf,
+    file: std::fs::File,
+    written: u64,
+    max_bytes: u64,
+    retained: usize,
+}
+
+impl RotatingLog {
+    fn backup_path(&self, index: usize) -> PathBuf {
+        let mut s = self.path.clone().into_os_string();
+        s.push(format!(".{index}"));
+        PathBuf::from(s)
+    }
+
+    /// Unlink `p` if it is a symlink (never follow it).
+    fn unlink_symlink(p: &Path) {
+        if let Ok(md) = std::fs::symlink_metadata(p) {
+            if md.file_type().is_symlink() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+
+    fn rotate(&mut self) -> std::io::Result<()> {
+        let _ = self.file.flush();
+        // Swap in a second append-mode handle (opens the same file, no
+        // truncation), then drop the first. std handles on Windows are
+        // opened with delete sharing, so the renames below succeed with
+        // the spare handle still open (the rotation tests exercise this
+        // on Windows); the spare is replaced by the fresh-active handle
+        // at the end, and by the truncate-in-place handle for
+        // retained == 0.
+        let spare = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
+        let old = std::mem::replace(&mut self.file, spare);
+        drop(old);
+        self.written = 0;
+        if self.retained == 0 {
+            // No backups retained: truncating the active file is the
+            // whole rotation. Pre-existing backups are left alone.
+            // NOTE: `File::create` (CREATE_ALWAYS) is required here —
+            // `set_len(0)` on an append-only handle fails on Windows
+            // (the handle has append-data access only). The installed
+            // handle is a sequential write handle at offset 0; pump
+            // writes are sequential, so no append semantics are lost.
+            self.file = std::fs::File::create(&self.path)?;
+            return Ok(());
+        }
+        // Shift backups up, oldest first: .<retained-1> → .<retained>,
+        // …, .1 → .2. The previous .<retained> is removed so at most
+        // `retained` backups exist after the shift.
+        for i in (1..self.retained).rev() {
+            let src = self.backup_path(i);
+            let dst = self.backup_path(i + 1);
+            if src.exists() {
+                Self::unlink_symlink(&dst);
+                let _ = std::fs::remove_file(&dst);
+                let _ = std::fs::rename(&src, &dst);
+            }
+        }
+        // E69 review P2-2: if the user LOWERED `retained`, stale higher
+        // backups from the old setting would otherwise linger forever.
+        // Remove everything above the current cap (bounded by
+        // MAX_LOG_RETAINED, so this is at most 16 unlinks).
+        for i in (self.retained + 1)..=MAX_LOG_RETAINED {
+            let stale = self.backup_path(i);
+            Self::unlink_symlink(&stale);
+            let _ = std::fs::remove_file(&stale);
+        }
+        // Active → .1, then reopen a fresh active file. If the reopen
+        // fails, move .1 back to the active path so the backup just
+        // created is never stranded/truncated by the caller's fallback.
+        let first = self.backup_path(1);
+        Self::unlink_symlink(&first);
+        let _ = std::fs::remove_file(&first);
+        std::fs::rename(&self.path, &first)?;
+        match std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
+            Ok(fresh) => {
+                self.file = fresh;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&self.path);
+                let _ = std::fs::rename(&first, &self.path);
+                Err(e)
+            }
+        }
+    }
+}
+
+impl std::io::Write for RotatingLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.written > 0 && self.written.saturating_add(buf.len() as u64) > self.max_bytes {
+            // Rotation failure must never lose the chunk silently into a
+            // broken handle: fall back to truncating the active file.
+            if self.rotate().is_err() {
+                // Truncate by recreating the file: `set_len(0)` does
+                // not work through a Windows append-only handle, and a
+                // recreated handle also resets any mid-file cursor.
+                if let Ok(fresh) = std::fs::File::create(&self.path) {
+                    self.file = fresh;
+                } else {
+                    let _ = self.file.set_len(0);
+                }
+                self.written = 0;
+            }
+        }
+        let n = self.file.write(buf)?;
+        self.written = self.written.saturating_add(n as u64);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// One rotating log handle shared by the header and both output pumps
 /// (single-handle discipline: one pump's write is never torn by a
 /// concurrent write from the other).
-type SharedLog = Arc<Mutex<std::fs::File>>;
+type SharedLog = Arc<Mutex<RotatingLog>>;
 
 /// Poison-tolerant lock (repo discipline).
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -157,6 +321,12 @@ pub struct EnginePolicy {
     pub backoff_cap: Duration,
     /// Budget for one port-up wait (per spawn try).
     pub port_wait: Duration,
+    /// E69: engine-log rotation threshold in bytes. `0` selects
+    /// [`DEFAULT_LOG_MAX_BYTES`] (10 MiB).
+    pub log_max_bytes: u64,
+    /// E69: number of rotated backup logs retained per engine, in
+    /// addition to the active log. Clamped to [`MAX_LOG_RETAINED`].
+    pub log_retained: usize,
 }
 
 impl Default for EnginePolicy {
@@ -166,6 +336,8 @@ impl Default for EnginePolicy {
             backoff_base: Duration::from_secs(1),
             backoff_cap: Duration::from_secs(30),
             port_wait: Duration::from_secs(10),
+            log_max_bytes: DEFAULT_LOG_MAX_BYTES,
+            log_retained: DEFAULT_LOG_RETAINED,
         }
     }
 }
@@ -308,6 +480,17 @@ impl ManagedEngine {
     pub fn with_policy(mut self, policy: EnginePolicy) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.policy = policy;
+        }
+        self
+    }
+
+    /// E69: builder: set the engine-log rotation caps (`0` bytes =
+    /// default 10 MiB; retained clamped to [`MAX_LOG_RETAINED`]).
+    /// Must be called before the first connect.
+    pub fn with_log_rotation(mut self, max_bytes: u64, retained: usize) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.policy.log_max_bytes = max_bytes;
+            inner.policy.log_retained = retained;
         }
         self
     }
@@ -587,7 +770,9 @@ impl EngineInner {
         // 2. Log dir + shared append handle + header. The header NEVER
         //    names the config path or anything from inside it.
         std::fs::create_dir_all(&self.log_dir)?;
-        let log = open_shared_log(&self.log_path())?;
+        let (log_max_bytes, log_retained) =
+            normalize_log_rotation(self.policy.log_max_bytes, self.policy.log_retained);
+        let log = open_shared_log(&self.log_path(), log_max_bytes, log_retained)?;
         {
             let ts = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -976,14 +1161,26 @@ fn pump_to_log<R: std::io::Read + Send + 'static>(
 }
 
 /// Open the engine log in append mode, wrapped as the cycle-wide shared
-/// handle.
-fn open_shared_log(log_path: &Path) -> anyhow::Result<SharedLog> {
+/// rotating handle. The byte count starts from the existing file size
+/// (restart continuity: a log left near the threshold by a previous
+/// process rotates promptly instead of growing a full extra cycle).
+/// A symlinked log path is unlinked and replaced with a regular file —
+/// appends never follow a link out of the log directory.
+fn open_shared_log(log_path: &Path, max_bytes: u64, retained: usize) -> anyhow::Result<SharedLog> {
+    RotatingLog::unlink_symlink(log_path);
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(log_path)
         .map_err(|e| anyhow::anyhow!("cannot open engine log {}: {e}", log_path.display()))?;
-    Ok(Arc::new(Mutex::new(file)))
+    let written = file.metadata().map(|m| m.len()).unwrap_or(0);
+    Ok(Arc::new(Mutex::new(RotatingLog {
+        path: log_path.to_path_buf(),
+        file,
+        written,
+        max_bytes,
+        retained,
+    })))
 }
 
 /// Sanitize a tag for use in filenames: keep `[A-Za-z0-9._-]`, map
@@ -1358,6 +1555,222 @@ mod tests {
         lock(&state).bind_fail_streak = 0;
         lock(&state).bind_broken = false;
         assert!(!lock(&state).bind_broken);
+    }
+
+    // --- E69 log rotation ---
+
+    fn rot_test_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "mt-engine-rot-{}-{}-{nanos}",
+            name,
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn read(p: &Path) -> Vec<u8> {
+        std::fs::read(p).unwrap_or_default()
+    }
+
+    #[test]
+    fn rotation_normalize_defaults_and_clamps() {
+        assert_eq!(
+            normalize_log_rotation(0, 3),
+            (DEFAULT_LOG_MAX_BYTES, DEFAULT_LOG_RETAINED)
+        );
+        assert_eq!(normalize_log_rotation(123, 999), (123, MAX_LOG_RETAINED));
+        assert_eq!(normalize_log_rotation(123, 0), (123, 0));
+        let p = EnginePolicy::default();
+        assert_eq!(p.log_max_bytes, DEFAULT_LOG_MAX_BYTES);
+        assert_eq!(p.log_retained, DEFAULT_LOG_RETAINED);
+    }
+
+    #[test]
+    fn rotation_at_threshold_shifts_backups() {
+        let dir = rot_test_dir("threshold");
+        let path = dir.join("engine-x.log");
+        let log = open_shared_log(&path, 100, 2).unwrap();
+        {
+            let mut g = lock(&log);
+            g.write_all(&[b'a'; 60]).unwrap();
+            g.write_all(&[b'b'; 60]).unwrap(); // 60+60 > 100 → rotate first
+            g.write_all(&[b'c'; 60]).unwrap(); // rotate again
+            g.flush().unwrap();
+        }
+        assert_eq!(read(&path), vec![b'c'; 60]);
+        assert_eq!(read(&dir.join("engine-x.log.1")), vec![b'b'; 60]);
+        assert_eq!(read(&dir.join("engine-x.log.2")), vec![b'a'; 60]);
+        assert!(!dir.join("engine-x.log.3").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rotation_retained_one_keeps_only_latest_backup() {
+        let dir = rot_test_dir("retained1");
+        let path = dir.join("engine-x.log");
+        let log = open_shared_log(&path, 10, 1).unwrap();
+        {
+            let mut g = lock(&log);
+            for chunk in *b"abcd" {
+                g.write_all(&[chunk; 8]).unwrap();
+            }
+            g.flush().unwrap();
+        }
+        assert_eq!(read(&path), vec![b'd'; 8]);
+        assert_eq!(read(&dir.join("engine-x.log.1")), vec![b'c'; 8]);
+        assert!(!dir.join("engine-x.log.2").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rotation_retained_zero_truncates_in_place() {
+        let dir = rot_test_dir("retained0");
+        let path = dir.join("engine-x.log");
+        // A pre-existing backup must be left alone (retained=0 rotation
+        // never touches backups).
+        std::fs::write(dir.join("engine-x.log.1"), b"old-backup").unwrap();
+        let log = open_shared_log(&path, 10, 0).unwrap();
+        {
+            let mut g = lock(&log);
+            g.write_all(&[b'a'; 8]).unwrap();
+            g.write_all(&[b'b'; 8]).unwrap(); // crosses → truncate, then write
+            g.flush().unwrap();
+        }
+        assert_eq!(read(&path), vec![b'b'; 8]);
+        assert_eq!(read(&dir.join("engine-x.log.1")), b"old-backup".to_vec());
+        assert!(!dir.join("engine-x.log.2").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rotation_removes_stale_backups_above_lowered_cap() {
+        let dir = rot_test_dir("stalecap");
+        let path = dir.join("engine-x.log");
+        // Leftovers from a previous higher `retained` setting.
+        for i in 1..=5 {
+            std::fs::write(dir.join(format!("engine-x.log.{i}")), format!("stale-{i}")).unwrap();
+        }
+        let log = open_shared_log(&path, 10, 2).unwrap();
+        {
+            let mut g = lock(&log);
+            g.write_all(&[b'a'; 8]).unwrap();
+            g.write_all(&[b'b'; 8]).unwrap(); // rotate with cap now 2
+            g.flush().unwrap();
+        }
+        assert_eq!(read(&path), vec![b'b'; 8]);
+        assert_eq!(read(&dir.join("engine-x.log.1")), vec![b'a'; 8]);
+        assert!(dir.join("engine-x.log.2").exists(), ".2 is within the cap");
+        for i in 3..=5 {
+            assert!(
+                !dir.join(format!("engine-x.log.{i}")).exists(),
+                "stale .{i} above the lowered cap must be removed"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rotation_oversized_chunk_to_empty_file_written_whole() {
+        let dir = rot_test_dir("oversized");
+        let path = dir.join("engine-x.log");
+        let log = open_shared_log(&path, 100, 2).unwrap();
+        {
+            let mut g = lock(&log);
+            g.write_all(&[b'x'; 200]).unwrap(); // documented overshoot
+            g.flush().unwrap();
+        }
+        assert_eq!(read(&path).len(), 200);
+        assert!(!dir.join("engine-x.log.1").exists());
+        // The NEXT small write rotates the oversized file away whole.
+        {
+            let mut g = lock(&log);
+            g.write_all(b"y").unwrap();
+            g.flush().unwrap();
+        }
+        assert_eq!(read(&path), b"y".to_vec());
+        assert_eq!(read(&dir.join("engine-x.log.1")).len(), 200);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rotation_counts_preexisting_bytes_across_restart() {
+        let dir = rot_test_dir("restart");
+        let path = dir.join("engine-x.log");
+        std::fs::write(&path, vec![b'o'; 90]).unwrap();
+        let log = open_shared_log(&path, 100, 2).unwrap();
+        {
+            let mut g = lock(&log);
+            g.write_all(&[b'n'; 20]).unwrap(); // 90+20 > 100 → rotate first
+            g.flush().unwrap();
+        }
+        assert_eq!(read(&path), vec![b'n'; 20]);
+        assert_eq!(read(&dir.join("engine-x.log.1")), vec![b'o'; 90]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rotation_never_touches_unrelated_files() {
+        let dir = rot_test_dir("unrelated");
+        let other = dir.join("keep.txt");
+        let other_log = dir.join("someone-elses.log");
+        std::fs::write(&other, b"precious").unwrap();
+        std::fs::write(&other_log, b"also precious").unwrap();
+        let path = dir.join("engine-x.log");
+        let log = open_shared_log(&path, 10, 2).unwrap();
+        {
+            let mut g = lock(&log);
+            for chunk in *b"abcde" {
+                g.write_all(&[chunk; 8]).unwrap();
+            }
+            g.flush().unwrap();
+        }
+        assert_eq!(read(&other), b"precious".to_vec());
+        assert_eq!(read(&other_log), b"also precious".to_vec());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rotation_never_follows_symlinks() {
+        use std::os::unix::fs::symlink;
+        let dir = rot_test_dir("symlink");
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"victim-bytes").unwrap();
+        let path = dir.join("engine-x.log");
+        symlink(&victim, &path).unwrap();
+        let log = open_shared_log(&path, 10, 2).unwrap();
+        {
+            let mut g = lock(&log);
+            g.write_all(b"hello-world-rotation").unwrap();
+            g.flush().unwrap();
+        }
+        // The link target was never written through; the active path is
+        // now a regular file holding our bytes.
+        assert_eq!(read(&victim), b"victim-bytes".to_vec());
+        assert!(!std::fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(read(&path), b"hello-world-rotation".to_vec());
+        // A symlinked .1 destination is unlinked on rotation, not
+        // followed: the victim survives the next rotation too.
+        symlink(&victim, dir.join("engine-x.log.1")).ok();
+        {
+            let mut g = lock(&log);
+            g.write_all(&[b'z'; 40]).unwrap();
+            g.flush().unwrap();
+        }
+        assert_eq!(read(&victim), b"victim-bytes".to_vec());
+        assert_eq!(
+            read(&dir.join("engine-x.log.1")),
+            b"hello-world-rotation".to_vec()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // --- free port picker never returns port 0 and is loopback ---

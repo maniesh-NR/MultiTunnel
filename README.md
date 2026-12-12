@@ -792,9 +792,12 @@ cargo test --workspace       # full suite (321 tests)
 MultiTunnel stands on the shoulders of several projects, and the UI's
 feature set follows two well-known tools:
 
-- **[Xray-core](https://github.com/XTLS/Xray-core)** (Apache-2.0) — the
-  VLESS + REALITY tunnel engine, fetched and SHA256-verified at runtime
-  (never redistributed inside the release archives).
+- **[Xray-core](https://github.com/XTLS/Xray-core)** (MPL-2.0) — the
+  VLESS + REALITY tunnel engine, fetched at runtime from official XTLS
+  releases (latest release at download time; extracted behind an
+  allowlist and hashed into a local SHA256SUMS for later cache checks —
+  not verified against an upstream-published digest; never
+  redistributed inside the release archives).
 - **[iced](https://github.com/iced-rs/iced)** (MIT) — the GUI toolkit
   behind the Material You app. Two renderer crates are vendored in
   `vendor/` with tiny, documented damage-tracking fixes (see

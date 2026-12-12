@@ -14,7 +14,9 @@ Every dependency below is permissively licensed; grouped by license
 expression. "OR" licenses let the distributor choose either side
 (this project elects the permissive side listed in the elections note
 below where a copyleft option exists). No GPL/AGPL/MPL component is
-linked into any binary.
+linked into any binary. (Official release builds embed no engine; a
+build embedding an engine zip or reusing Xray source would be
+licensed/noticed accordingly.)
 
 ### MIT OR Apache-2.0 (165 crates)
 
@@ -291,7 +293,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Components fetched at runtime (NOT redistributed in the zips)
+## Components fetched at runtime (NOT redistributed in the zips; official release builds)
+
+<!-- E69: "official release builds" qualifier — a hypothetical embedded-engine build would redistribute Xray-core under MPL-2.0 (see below). -->
 
 | Component | License | Upstream |
 |---|---|---|
@@ -299,11 +303,20 @@ SOFTWARE.
 | net-merge (link bonding; legacy v0.2 `connect` path only) | MIT | https://github.com/net-merge/net-merge |
 
 Since v0.3 MultiTunnel can download the Xray-core engine itself on first
-connect (user-triggered, from the official XTLS GitHub releases, verified
-against the published SHA256SUMS when present — see DECISIONS D14).
-Downloading at user request is not redistribution: no Xray bits ship in
-the release zips, and MPL-2.0 imposes no obligations on this project's
-own source distribution. Users who prefer manual placement can still
+connect (user-triggered, from the official XTLS GitHub releases — see
+DECISIONS D14). The archive is extracted behind a basename allowlist;
+MultiTunnel then records SHA256 hashes of the extracted files in a
+local SHA256SUMS and checks the cache against them on later runs
+(accept-with-warn by default; `MULTITUNNEL_ENGINE_STRICT=1` refuses
+mismatches). This is local tamper-evidence, not verification against an
+upstream-published digest. In the shipped release builds no Xray bits
+are included — the engine is fetched from XTLS at user request, and
+MPL-2.0 imposes no obligations on this project's own source
+distribution. (A hypothetical build embedding an engine zip via
+`MT_EMBED_ENGINE` would redistribute Xray-core and trigger MPL-2.0
+§3.2 source-availability duties for that artifact; such a build must
+pin the exact upstream tag and ship its license/source notice.)
+Users who prefer manual placement can still
 drop `xray.exe` into the engine directory themselves. The v0.3 GUI bonds
 links in-process (mt-net) and does not require net-merge at all; the
 legacy `multitunnel connect` command still launches a user-installed

@@ -399,6 +399,12 @@ pub enum Message {
     SocksPortChanged(String),
     HttpPortChanged(String),
     MergePortChanged(String),
+    /// E69: engine-log rotation threshold (bytes) edited.
+    EngineLogMaxChanged(String),
+    /// E69: rotated engine-log backups retained edited.
+    EngineLogRetainedChanged(String),
+    /// E69: per-listener connection cap edited.
+    ListenerMaxConnsChanged(String),
     AllowLanToggled(bool),
     LogLevelPicked(String),
     BondModePicked(String),
@@ -1289,6 +1295,34 @@ impl App {
             }
             None => {
                 self.settings_status = Some(format!("{label}: enter a port number (0-65535)"));
+                iced::Task::none()
+            }
+        }
+    }
+
+    /// E69: one generic numeric advanced field (empty = 0), same
+    /// parse-apply-save discipline as [`Self::advanced_port_field`].
+    /// Downstream clamps apply (engine rotation retained ≤16, listener
+    /// cap ≤100_000), so any parseable u64 is accepted here.
+    fn advanced_number_field(
+        &mut self,
+        apply: impl FnOnce(&mut SettingsView, u64),
+        raw: String,
+        label: &str,
+    ) -> iced::Task<Message> {
+        let trimmed = raw.trim().to_string();
+        let parsed: Option<u64> = if trimmed.is_empty() {
+            Some(0)
+        } else {
+            trimmed.parse().ok()
+        };
+        match parsed {
+            Some(v) => {
+                apply(&mut self.settings, v);
+                self.save_settings(self.settings.clone())
+            }
+            None => {
+                self.settings_status = Some(format!("{label}: enter a non-negative number"));
                 iced::Task::none()
             }
         }
@@ -2207,6 +2241,34 @@ impl App {
             }
             Message::MergePortChanged(t) => {
                 return self.advanced_port_field(|st, v| st.merge_port = v, t, "merge port");
+            }
+            Message::EngineLogMaxChanged(t) => {
+                return self.advanced_number_field(
+                    |st, v| st.engine_log_max_bytes = v,
+                    t,
+                    "engine log max bytes",
+                );
+            }
+            Message::EngineLogRetainedChanged(t) => {
+                // E69 review P2-7: clamp at apply time so the stored /
+                // redisplayed value matches the "(max 16)" label (the
+                // engine clamps again defensively).
+                return self.advanced_number_field(
+                    |st, v| st.engine_log_retained = u32::try_from(v).unwrap_or(u32::MAX).min(16),
+                    t,
+                    "engine log backups kept",
+                );
+            }
+            Message::ListenerMaxConnsChanged(t) => {
+                // E69 review P2-7: clamp at apply time (the listener
+                // builder clamps to 100_000 again defensively).
+                return self.advanced_number_field(
+                    |st, v| {
+                        st.listener_max_conns = u32::try_from(v).unwrap_or(u32::MAX).min(100_000)
+                    },
+                    t,
+                    "max connections per listener",
+                );
             }
             Message::AllowLanToggled(on) => {
                 self.settings.allow_lan = on;

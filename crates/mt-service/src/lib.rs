@@ -859,6 +859,22 @@ pub struct SettingsView {
     /// to the 580 minimum).
     #[serde(default = "default_window_h")]
     pub window_h: u32,
+    /// E69: engine log rotation threshold in bytes (per engine log file;
+    /// rotated backups are `<stem>.log.1`, `<stem>.log.2`, …). `0`
+    /// selects the mt-engine default (10 MiB). Absent in files written
+    /// before E69 → the default (D8 version-free migration).
+    #[serde(default = "default_engine_log_max_bytes")]
+    pub engine_log_max_bytes: u64,
+    /// E69: number of rotated engine-log backups retained per engine, in
+    /// addition to the active log (clamped to 16 by mt-engine). Absent →
+    /// the default (3).
+    #[serde(default = "default_engine_log_retained")]
+    pub engine_log_retained: u32,
+    /// E69: max concurrent connections PER local listener (SOCKS and
+    /// HTTP each). `0` = unlimited (the historical behavior). Absent →
+    /// 0 (D8 version-free migration).
+    #[serde(default)]
+    pub listener_max_conns: u32,
 }
 
 /// S18: how the app resolves light vs dark appearance. Serialized as
@@ -964,6 +980,13 @@ fn default_window_w() -> u32 {
 fn default_window_h() -> u32 {
     720
 }
+fn default_engine_log_max_bytes() -> u64 {
+    // E69: mirrors mt_engine::DEFAULT_LOG_MAX_BYTES (10 MiB).
+    10 * 1024 * 1024
+}
+fn default_engine_log_retained() -> u32 {
+    3
+}
 
 impl Default for SettingsView {
     /// S23: the STOCK settings — the single source of truth the
@@ -1001,6 +1024,9 @@ impl Default for SettingsView {
             qos_fair: false,
             window_w: default_window_w(),
             window_h: default_window_h(),
+            engine_log_max_bytes: default_engine_log_max_bytes(),
+            engine_log_retained: default_engine_log_retained(),
+            listener_max_conns: 0,
         }
     }
 }
@@ -1842,6 +1868,37 @@ mod s19_migration_tests {
         assert!(json.contains("\"qos_fair\":true"));
         let back: SettingsView = serde_json::from_str(&json).expect("reload");
         assert!(back.qos_fair);
+    }
+
+    /// E69: settings.json written before E69 (no rotation/cap keys)
+    /// loads with the stock caps (10 MiB, 3 backups, unlimited
+    /// listeners), and explicit choices round-trip.
+    #[test]
+    fn e69_rotation_and_max_conns_defaults_and_roundtrip() {
+        let json = r#"{
+            "theme_seed": 42,
+            "dark_mode": false,
+            "system_proxy": true,
+            "merge_policy": "balanced",
+            "autostart": false,
+            "log_level": "info"
+        }"#;
+        let v: SettingsView = serde_json::from_str(json).expect("old settings load");
+        assert_eq!(v.engine_log_max_bytes, 10 * 1024 * 1024);
+        assert_eq!(v.engine_log_retained, 3);
+        assert_eq!(v.listener_max_conns, 0, "absent key → unlimited");
+        let mut v = SettingsView::default_settings_for_tests();
+        v.engine_log_max_bytes = 1024;
+        v.engine_log_retained = 5;
+        v.listener_max_conns = 250;
+        let json = serde_json::to_string(&v).expect("serialize");
+        assert!(json.contains("\"engine_log_max_bytes\":1024"));
+        assert!(json.contains("\"engine_log_retained\":5"));
+        assert!(json.contains("\"listener_max_conns\":250"));
+        let back: SettingsView = serde_json::from_str(&json).expect("reload");
+        assert_eq!(back.engine_log_max_bytes, 1024);
+        assert_eq!(back.engine_log_retained, 5);
+        assert_eq!(back.listener_max_conns, 250);
     }
 }
 
