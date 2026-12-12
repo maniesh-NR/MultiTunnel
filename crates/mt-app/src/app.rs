@@ -17,7 +17,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use iced::widget::scrollable;
 
 use crate::theme::MtTheme;
-use crate::{screens, util, Element};
+use crate::{logs_io, screens, settings_io, util, Element};
 
 /// The six top-level screens (left navigation rail order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,6 +187,21 @@ pub enum LatencyState {
 pub struct Flags {
     /// `--smoke`: run the update loop headlessly, then exit 0.
     pub smoke: bool,
+    /// `--fixture`: select a mock fixture for deterministic testing.
+    pub fixture: Fixture,
+    /// Emit capture diagnostics; enabled only by the stand-alone mock binary.
+    #[cfg(feature = "mock")]
+    pub mock_diagnostics: bool,
+}
+
+/// Mock fixture selection for deterministic testing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fixture {
+    /// Default mock with three bonded adapters.
+    #[default]
+    Default,
+    /// No available or bonded adapters and no synthetic links.
+    NoAdapters,
 }
 
 impl Flags {
@@ -198,9 +213,26 @@ impl Flags {
         S: AsRef<str>,
     {
         let mut flags = Flags::default();
-        for a in args {
-            if a.as_ref() == "--smoke" {
+        let mut args_iter = args.into_iter().peekable();
+        while let Some(a) = args_iter.next() {
+            let s = a.as_ref();
+            if s == "--smoke" {
                 flags.smoke = true;
+            } else if s == "--fixture" {
+                flags.fixture = match args_iter.next_if(|arg| !arg.as_ref().starts_with('-')) {
+                    Some(val) => match val.as_ref() {
+                        "default" => Fixture::Default,
+                        "no-adapters" => Fixture::NoAdapters,
+                        other => {
+                            eprintln!("Unknown fixture '{}', using default", other);
+                            Fixture::Default
+                        }
+                    },
+                    None => {
+                        eprintln!("Missing fixture value, using default");
+                        Fixture::Default
+                    }
+                };
             }
         }
         flags
@@ -223,6 +255,9 @@ pub struct SmokeReport {
 pub enum Message {
     /// Periodic refresh tick (1 s subscription).
     Tick,
+    /// Settings viewport movement observed by the mock capture rig.
+    #[cfg(feature = "mock")]
+    MockSettingsScrolled(f32),
     /// A service event arrived (broadcast bridge).
     Event(ServiceEvent),
     /// Switch the active screen.
@@ -335,14 +370,16 @@ pub enum Message {
     LogsAutoscrollToggled,
     /// Loaded the adapter list (Adapters screen).
     AdaptersLoaded(Vec<mt_service::AdapterView>),
-    /// An adapter checkbox flipped (draft state, index into `adapters`).
-    AdapterToggled(usize),
+    /// An adapter checkbox flipped (draft state). Carries the stable
+    /// adapter ID, not a display index: grouped/sorted rows reorder
+    /// independently of `App::adapters`.
+    AdapterToggled(String),
     /// D20: an adapter's per-interface graph expanded/collapsed.
-    AdapterExpanded(usize),
+    AdapterExpanded(String),
     /// S11: move a SELECTED adapter row within the priority order
-    /// (index into `adapters`, delta −1/±1; ignored at the block edges
-    /// and for unselected rows).
-    AdapterMoved(usize, i32),
+    /// (stable adapter ID, delta −1/±1; ignored at the block edges and
+    /// for unselected rows).
+    AdapterMoved(String, i32),
     /// Push the drafted selection to the service.
     AdaptersApply,
     /// set_bonded_adapters finished.
@@ -391,6 +428,11 @@ pub enum Message {
     TitleContext,
     /// A click landed outside the open window menu (close it).
     TitleContextDismiss,
+    /// UI-25: the Escape key was pressed - dismiss the topmost overlay
+    /// (window menu, Edit dialog, import preview, paste preview) or disarm
+    /// the two-click reset. iced 0.13 has no widget focus traversal, so
+    /// this is the keyboard safety net for mouse-only dismiss paths.
+    Escape,
     /// A window-menu entry was picked.
     TitleMenu(TitleMenuItem),
     /// "always on top" toggled (window menu or Settings).
@@ -433,6 +475,40 @@ pub enum Message {
     SpeedUploadUrlChanged(String),
     /// Open the log folder in the OS file manager.
     OpenLogsFolder,
+    // --- UI-A/B/C: adapter search / sort / group ---
+    /// The adapter search text changed.
+    AdapterSearchChanged(String),
+    /// The adapter sort axis changed.
+    AdapterSortChanged(mt_service::AdapterSortCriteria),
+    /// The adapter sort direction changed.
+    AdapterSortDirectionChanged(mt_service::SortDirection),
+    /// The adapter grouping mode changed.
+    AdapterGroupChanged(mt_service::AdapterGroupMode),
+    // --- UI-D: settings import/export ---
+    /// Open the native "save settings" dialog and write the portable file.
+    ExportSettings,
+    /// The settings export finished (Ok(Some(path)) / Ok(None)=cancelled /
+    /// Err(msg)).
+    SettingsExported(Result<Option<String>, String>),
+    /// Open the native "open settings" dialog, validate the file and show a
+    /// preview (no mutation until the user confirms).
+    ImportSettings,
+    /// The settings file finished validating.
+    SettingsImported(Result<Option<settings_io::ImportPreview>, String>),
+    /// Apply the preview through the service (transactional + rollback).
+    SettingsImportConfirmed,
+    /// Dismiss the preview without changing anything.
+    SettingsImportCancelled,
+    /// The service finished applying (or rolling back) the import.
+    SettingsImportApplied(Result<SettingsView, String>),
+    // --- UI-E: logs export ---
+    /// Copy the visible log lines to the clipboard.
+    CopyLogs,
+    /// Open the native "save logs" dialog and write the redacted export.
+    ExportLogs,
+    /// The log export finished (Ok(Some(path)) / Ok(None)=cancelled /
+    /// Err(msg)).
+    LogsExported(Result<Option<String>, String>),
 }
 
 /// S16: one entry of the titlebar right-click window menu.
@@ -794,6 +870,29 @@ pub struct App {
     /// S22: the service's log directory (fetched once at init; the
     /// "Open log folder" button opens it in EVERY state).
     pub log_dir: Option<String>,
+    // --- UI-A/B/C: adapter search / sort / group (Adapters screen) ---
+    /// Live search text on the Adapters screen (filters name/description/IP).
+    pub adapter_search: String,
+    /// Current sort axis for the Adapters screen.
+    pub adapter_sort_criteria: mt_service::AdapterSortCriteria,
+    /// Current sort direction for the Adapters screen.
+    pub adapter_sort_direction: mt_service::SortDirection,
+    /// Current grouping mode for the Adapters screen.
+    pub adapter_group_mode: mt_service::AdapterGroupMode,
+    // --- UI-D: settings import/export (Settings screen) ---
+    /// Last settings import/export outcome (Ok(message) / Err(msg)).
+    pub export_settings_result: Option<Result<String, String>>,
+    /// Validated import awaiting explicit confirmation.
+    pub settings_import_preview: Option<settings_io::ImportPreview>,
+    /// A native dialog / file read is in flight.
+    pub settings_dialog_busy: bool,
+    /// A service apply (or its rollback) is in flight.
+    pub settings_import_busy: bool,
+    // --- UI-E: logs export (Logs screen) ---
+    /// Last log copy/export outcome (Ok(message) / Err(msg)).
+    pub export_logs_result: Option<Result<String, String>>,
+    /// A native log save dialog / write is in flight.
+    pub logs_export_busy: bool,
 }
 
 /// S17: the release version shown next to the app name in the titlebar.
@@ -807,6 +906,23 @@ pub fn app_version() -> &'static str {
 /// the give_up path engages the black hole exactly in that state.
 pub fn kill_switch_banner_visible(state: ServiceState, kill_switch: bool) -> bool {
     kill_switch && state == ServiceState::Failed
+}
+
+/// Apply a settings import through the service transactionally. A rejected
+/// save triggers one compensating write of `previous`; the returned error
+/// says whether that rollback succeeded so the UI can be honest about it.
+async fn apply_settings_transaction(
+    service: Arc<dyn MtService>,
+    target: SettingsView,
+    previous: SettingsView,
+) -> Result<SettingsView, String> {
+    match service.set_settings(target.clone()).await {
+        Ok(()) => Ok(target),
+        Err(e) => match service.set_settings(previous).await {
+            Ok(()) => Err(format!("{e}; the previous settings were restored")),
+            Err(rollback) => Err(format!("{e}; ROLLBACK ALSO FAILED: {rollback}")),
+        },
+    }
 }
 
 impl App {
@@ -892,6 +1008,19 @@ impl App {
             speed_up_testing: false,
             diag_path: None,
             log_dir: None,
+            // UI-A/B/C: adapter search/sort/group default to stock.
+            adapter_search: String::new(),
+            adapter_sort_criteria: mt_service::AdapterSortCriteria::default(),
+            adapter_sort_direction: mt_service::SortDirection::default(),
+            adapter_group_mode: mt_service::AdapterGroupMode::default(),
+            // UI-D: settings import/export idle.
+            export_settings_result: None,
+            settings_import_preview: None,
+            settings_dialog_busy: false,
+            settings_import_busy: false,
+            // UI-E: logs export idle.
+            export_logs_result: None,
+            logs_export_busy: false,
         }
     }
 
@@ -1026,6 +1155,48 @@ impl App {
     fn load_adapters(&self) -> iced::Task<Message> {
         let svc = Arc::clone(&self.service);
         iced::Task::perform(async move { svc.adapters().await }, Message::AdaptersLoaded)
+    }
+
+    /// UI-A/B/C: the filtered, sorted, grouped adapter rows for the Adapters
+    /// screen. Returns (group_label, rows) pairs — each row is an owned
+    /// `AdapterRow` clone so the GUI can still read the DRAFT checkbox state
+    /// (`selected`) without borrowing `self.adapters` across view build.
+    ///
+    /// Search, sort and grouping semantics live in `mt-service` so the GUI
+    /// and the tests share one implementation. Group labels stay in their
+    /// canonical order with empty groups omitted, and switching the group
+    /// mode never touches the search/sort fields.
+    pub fn adapter_groups(&self) -> Vec<(String, Vec<AdapterRow>)> {
+        let mut filtered: Vec<AdapterRow> = self
+            .adapters
+            .iter()
+            .filter(|r| mt_service::adapter_matches_search(&r.view, &self.adapter_search))
+            .cloned()
+            .collect();
+
+        filtered.sort_by(|a, b| {
+            mt_service::compare_adapters(
+                &a.view,
+                &b.view,
+                self.adapter_sort_criteria,
+                self.adapter_sort_direction,
+            )
+        });
+
+        let mut groups: Vec<(String, Vec<AdapterRow>)> = self
+            .adapter_group_mode
+            .labels()
+            .iter()
+            .map(|label| ((*label).to_string(), Vec::new()))
+            .collect();
+        for row in filtered {
+            let label = mt_service::adapter_group_label(&row.view, self.adapter_group_mode);
+            if let Some((_, rows)) = groups.iter_mut().find(|(l, _)| l == label) {
+                rows.push(row);
+            }
+        }
+        groups.retain(|(_, rows)| !rows.is_empty());
+        groups
     }
 
     /// D20: one per-interface rate sample from a fresh status snapshot.
@@ -1291,6 +1462,12 @@ impl App {
                     _ => iced::Task::none(),
                 };
             }
+            #[cfg(feature = "mock")]
+            Message::MockSettingsScrolled(y) => {
+                if self.flags.mock_diagnostics && self.screen == Screen::Settings {
+                    eprintln!("GUI-RIG scroll screen=Settings offset_y={y}");
+                }
+            }
             Message::ConnectToggle(on) => {
                 let cur = self
                     .status
@@ -1320,6 +1497,21 @@ impl App {
             }
             Message::StatusLoaded(s) => {
                 self.sample_adapter_rates(&s);
+                #[cfg(feature = "mock")]
+                if self.flags.mock_diagnostics {
+                    eprintln!(
+                        "GUI-RIG state fixture={:?} screen={:?} state={:?} available={} selected={} bonded={} links={} status_empty={}",
+                        self.flags.fixture,
+                        self.screen,
+                        s.state,
+                        self.adapters.len(),
+                        self.adapters.iter().filter(|row| row.selected).count(),
+                        self.settings.bonded_adapters.len(),
+                        s.links.len(),
+                        self.screen == Screen::Status
+                            && crate::screens::status_empty_state(self, Some(&s)).is_some(),
+                    );
+                }
                 self.status = Some(s);
             }
             Message::ProfilesLoaded(p) => self.profiles = p,
@@ -1871,12 +2063,14 @@ impl App {
                 sort_adapter_rows(&mut rows, &self.settings.bonded_adapters);
                 self.adapters = rows;
             }
-            Message::AdapterToggled(idx) => {
+            Message::AdapterToggled(id) => {
                 // S11 invariant: the list always reads selected-block-first
                 // (the block IS the priority order). Ticking ON appends at
                 // the END of the block (new adapter = lowest priority);
                 // ticking OFF drops it to the head of the unselected rest.
-                if idx < self.adapters.len() {
+                // Resolve the stable ID: grouped/sorted rows are not in
+                // `self.adapters` order.
+                if let Some(idx) = self.adapters.iter().position(|r| r.view.id == id) {
                     let mut row = self.adapters.remove(idx);
                     row.selected = !row.selected;
                     let insert_at = self.adapters.iter().filter(|r| r.selected).count();
@@ -1884,19 +2078,20 @@ impl App {
                 }
                 self.adapters_status = None;
             }
-            Message::AdapterExpanded(idx) => {
-                if let Some(row) = self.adapters.get_mut(idx) {
+            Message::AdapterExpanded(id) => {
+                if let Some(row) = self.adapters.iter_mut().find(|r| r.view.id == id) {
                     row.expanded = !row.expanded;
                 }
             }
-            Message::AdapterMoved(idx, delta) => {
+            Message::AdapterMoved(id, delta) => {
                 // Swap with the previous/next SELECTED row — moving is a
                 // priority-order operation, so unselected rows in between
-                // are skipped, not displaced.
-                let Some(row) = self.adapters.get(idx) else {
+                // are skipped, not displaced. The visible row may live in
+                // any group; priority order itself is global.
+                let Some(idx) = self.adapters.iter().position(|r| r.view.id == id) else {
                     return iced::Task::none();
                 };
-                if !row.selected {
+                if !self.adapters[idx].selected {
                     return iced::Task::none();
                 }
                 if delta < 0 {
@@ -2216,6 +2411,285 @@ impl App {
                     }
                 }
             }
+            // --- UI-A: adapter search ---
+            Message::AdapterSearchChanged(text) => {
+                self.adapter_search = text;
+            }
+            // --- UI-B: adapter sort axis ---
+            Message::AdapterSortChanged(criteria) => {
+                self.adapter_sort_criteria = criteria;
+            }
+            // --- UI-B: adapter sort direction ---
+            Message::AdapterSortDirectionChanged(direction) => {
+                self.adapter_sort_direction = direction;
+            }
+            // --- UI-C: adapter grouping ---
+            Message::AdapterGroupChanged(mode) => {
+                self.adapter_group_mode = mode;
+            }
+            // --- UI-D: settings export (native save dialog) ---
+            Message::ExportSettings => {
+                if self.settings_dialog_busy {
+                    return iced::Task::none();
+                }
+                self.settings_dialog_busy = true;
+                self.export_settings_result = None;
+                let settings = self.settings.clone();
+                return iced::Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let Some(path) = rfd::FileDialog::new()
+                                .add_filter("MultiTunnel settings", &["json"])
+                                .set_file_name("multitunnel-settings.json")
+                                .save_file()
+                            else {
+                                return Ok(None);
+                            };
+                            settings_io::write_export(
+                                &settings,
+                                &path,
+                                env!("CARGO_PKG_VERSION"),
+                                settings_io::now_unix_ms(),
+                            )?;
+                            Ok(Some(path.display().to_string()))
+                        })
+                        .await
+                        .map_err(|e| format!("settings export task: {e}"))?
+                    },
+                    Message::SettingsExported,
+                );
+            }
+            Message::SettingsExported(result) => {
+                self.settings_dialog_busy = false;
+                match result {
+                    Ok(Some(path)) => {
+                        self.export_settings_result =
+                            Some(Ok(format!("settings exported to {path}")));
+                        self.settings_status = Some(format!("settings exported to {path}"));
+                        util::push_log(
+                            &mut self.logs,
+                            format!("INFO  settings exported to {path}"),
+                        );
+                    }
+                    Ok(None) => {
+                        self.settings_status = Some("settings export cancelled".to_string());
+                    }
+                    Err(e) => {
+                        self.export_settings_result = Some(Err(e.clone()));
+                        self.settings_status = Some(format!("export failed: {e}"));
+                        util::push_log(
+                            &mut self.logs,
+                            format!("WARN  settings export failed: {e}"),
+                        );
+                    }
+                }
+            }
+            // --- UI-D: settings import (native open dialog -> preview) ---
+            Message::ImportSettings => {
+                if self.settings_dialog_busy || self.settings_import_busy {
+                    return iced::Task::none();
+                }
+                self.settings_dialog_busy = true;
+                self.export_settings_result = None;
+                self.settings_import_preview = None;
+                let current = self.settings.clone();
+                return iced::Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let Some(path) = rfd::FileDialog::new()
+                                .add_filter("MultiTunnel settings", &["json"])
+                                .pick_file()
+                            else {
+                                return Ok(None);
+                            };
+                            settings_io::preview_from_path(&path, &current).map(Some)
+                        })
+                        .await
+                        .map_err(|e| format!("settings import task: {e}"))?
+                    },
+                    Message::SettingsImported,
+                );
+            }
+            Message::SettingsImported(result) => {
+                self.settings_dialog_busy = false;
+                match result {
+                    Ok(Some(preview)) => {
+                        let changed = preview.changed_fields.len();
+                        self.export_settings_result = Some(Ok(format!(
+                            "{}: {changed} field(s) to import — review and confirm",
+                            preview.path
+                        )));
+                        self.settings_import_preview = Some(preview);
+                    }
+                    Ok(None) => {
+                        self.settings_status = Some("settings import cancelled".to_string());
+                    }
+                    Err(e) => {
+                        self.export_settings_result = Some(Err(e.clone()));
+                        self.settings_status = Some(format!("import failed: {e}"));
+                        util::push_log(
+                            &mut self.logs,
+                            format!("WARN  settings import failed: {e}"),
+                        );
+                    }
+                }
+            }
+            Message::SettingsImportConfirmed => {
+                let Some(preview) = self.settings_import_preview.clone() else {
+                    return iced::Task::none();
+                };
+                let current = self.settings.clone();
+                let target = match settings_io::apply_preview(&current, &preview) {
+                    Ok(target) => target,
+                    Err(e) => {
+                        self.export_settings_result = Some(Err(e.clone()));
+                        self.settings_status = Some(format!("import rejected: {e}"));
+                        return iced::Task::none();
+                    }
+                };
+                if target == current {
+                    self.settings_import_preview = None;
+                    self.export_settings_result =
+                        Some(Ok("import contains no changes".to_string()));
+                    self.settings_status = Some("import contains no changes".to_string());
+                    return iced::Task::none();
+                }
+                self.settings_import_busy = true;
+                let service = Arc::clone(&self.service);
+                // Transactional apply: the GUI state changes only after the
+                // service confirms; on a rejected/failed save the previous
+                // settings are written back so the persisted state matches
+                // what the user still sees.
+                return iced::Task::perform(
+                    apply_settings_transaction(service, target, current),
+                    Message::SettingsImportApplied,
+                );
+            }
+            Message::SettingsImportCancelled => {
+                self.settings_import_preview = None;
+                self.settings_status = Some("settings import cancelled".to_string());
+            }
+            Message::SettingsImportApplied(result) => {
+                self.settings_import_busy = false;
+                match result {
+                    Ok(settings) => {
+                        let path = self
+                            .settings_import_preview
+                            .as_ref()
+                            .map(|p| p.path.clone())
+                            .unwrap_or_else(|| "file".to_string());
+                        self.settings_import_preview = None;
+                        self.export_settings_result =
+                            Some(Ok(format!("settings imported from {path}")));
+                        self.settings_status = Some(format!("settings imported from {path}"));
+                        util::push_log(
+                            &mut self.logs,
+                            format!("INFO  settings imported from {path}"),
+                        );
+                        return self.apply_settings_view(settings);
+                    }
+                    Err(e) => {
+                        self.export_settings_result = Some(Err(e.clone()));
+                        self.settings_status =
+                            Some(format!("import failed: {e} — the preview is still open"));
+                        util::push_log(
+                            &mut self.logs,
+                            format!("WARN  settings import failed: {e}"),
+                        );
+                    }
+                }
+            }
+            // --- UI-E: logs copy/export ---
+            Message::CopyLogs => {
+                let lines: Vec<&str> = self
+                    .logs
+                    .iter()
+                    .filter(|l| self.log_filter.matches(l))
+                    .map(String::as_str)
+                    .collect();
+                if lines.is_empty() {
+                    self.export_logs_result = Some(Err("no visible log lines to copy".to_string()));
+                    return iced::Task::none();
+                }
+                let count = lines.len();
+                let text = lines.join("\n");
+                self.export_logs_result =
+                    Some(Ok(format!("copied {count} log line(s) to clipboard")));
+                util::push_log(&mut self.logs, format!("INFO  copied {count} log line(s)"));
+                return iced::clipboard::write(text);
+            }
+            Message::ExportLogs => {
+                if self.logs_export_busy {
+                    return iced::Task::none();
+                }
+                let exported_at_ms = settings_io::now_unix_ms();
+                // Snapshot the visible ring before leaving the UI thread:
+                // redaction and file rendering then run off-thread too, not
+                // just the dialog/write.
+                let visible: Vec<String> = self
+                    .logs
+                    .iter()
+                    .filter(|l| self.log_filter.matches(l))
+                    .cloned()
+                    .collect();
+                if visible.is_empty() {
+                    self.export_logs_result =
+                        Some(Err("no visible log lines to export".to_string()));
+                    return iced::Task::none();
+                }
+                let filter_label = self.log_filter.label().to_string();
+                let diagnostics_path = self.diag_path.clone();
+                self.logs_export_busy = true;
+                self.export_logs_result = None;
+                let file_name = logs_io::default_filename(exported_at_ms);
+                return iced::Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let context = logs_io::LogExportContext {
+                                app_version: app_version(),
+                                exported_at_ms,
+                                filter_label: &filter_label,
+                                diagnostics_path: diagnostics_path.as_deref(),
+                            };
+                            let text = logs_io::build_export(
+                                visible.iter().map(String::as_str),
+                                &context,
+                            )?;
+                            let Some(path) = rfd::FileDialog::new()
+                                .add_filter("Log text", &["txt", "log"])
+                                .set_file_name(file_name)
+                                .save_file()
+                            else {
+                                return Ok(None);
+                            };
+                            logs_io::write_export(&path, &text)?;
+                            Ok(Some(path.display().to_string()))
+                        })
+                        .await
+                        .map_err(|e| format!("log export task: {e}"))?
+                    },
+                    Message::LogsExported,
+                );
+            }
+            Message::LogsExported(result) => {
+                self.logs_export_busy = false;
+                match result {
+                    Ok(Some(path)) => {
+                        self.export_logs_result = Some(Ok(format!("log file exported to {path}")));
+                        util::push_log(
+                            &mut self.logs,
+                            format!("INFO  log file exported to {path}"),
+                        );
+                    }
+                    Ok(None) => {
+                        self.export_logs_result = Some(Ok("log export cancelled".to_string()));
+                    }
+                    Err(e) => {
+                        self.export_logs_result = Some(Err(e.clone()));
+                        util::push_log(&mut self.logs, format!("WARN  log export failed: {e}"));
+                    }
+                }
+            }
             Message::LogDirLoaded(dir) => {
                 self.log_dir = Some(dir);
             }
@@ -2335,6 +2809,31 @@ impl App {
                 ));
             }
             Message::TitleContextDismiss => self.title_menu = None,
+            Message::Escape => {
+                // Dismiss exactly ONE layer per press, topmost first, so a
+                // user can back out of stacked overlays one Escape at a time.
+                if self.title_menu.take().is_some() {
+                    // window menu closed
+                } else if self.edit.is_some() {
+                    // A saving draft stays open: the write is already in
+                    // flight and its EditSaved result needs the dialog for
+                    // the error path; otherwise close like EditCancel.
+                    if !self.edit.as_ref().is_some_and(|d| d.saving) {
+                        self.edit = None;
+                    }
+                } else if self.settings_import_preview.is_some() {
+                    // While an apply is in flight the preview is the retry
+                    // surface; keep it until the apply resolves.
+                    if !self.settings_import_busy {
+                        self.settings_import_preview = None;
+                        self.settings_status = Some("settings import cancelled".to_string());
+                    }
+                } else if self.paste_preview.take().is_some() {
+                    // paste preview dismissed; the paste field is untouched
+                } else {
+                    self.reset_armed = false;
+                }
+            }
             Message::TitleMenu(item) => {
                 self.title_menu = None;
                 return match item {
@@ -2598,6 +3097,13 @@ impl App {
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                     iced::mouse::Button::Left,
                 )) => Some(Message::WheelReleased),
+                // UI-25: Escape dismisses the topmost overlay. iced 0.13 has
+                // no widget focus traversal or focus-ring API, so this is the
+                // keyboard path for every mouse-only "close" affordance.
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Message::Escape),
                 _ => None,
             }),
             tray_events,
@@ -3388,7 +3894,8 @@ mod tests {
                     description: String::new(),
                     ipv4: vec!["192.168.1.5".into()],
                     up: true,
-                    selected: true,
+                    selected: false,
+                    ..mt_service::AdapterView::default()
                 },
                 selected: true,
                 expanded: false,
@@ -3400,7 +3907,8 @@ mod tests {
                     description: String::new(),
                     ipv4: vec!["192.168.1.6".into()],
                     up: true,
-                    selected: true,
+                    selected: false,
+                    ..mt_service::AdapterView::default()
                 },
                 selected: true,
                 expanded: false,
@@ -3568,7 +4076,14 @@ mod tests {
     #[tokio::test]
     async fn smoke_run_drives_app_with_mock() {
         let service = Arc::new(crate::mock::MockService::new());
-        let mut app = App::init_async(service, Flags { smoke: true }).await;
+        let mut app = App::init_async(
+            service,
+            Flags {
+                smoke: true,
+                ..Flags::default()
+            },
+        )
+        .await;
         assert!(app.status.is_some());
         assert_eq!(app.profiles.len(), 3, "mock seeds three synthetic profiles");
         assert_eq!(
@@ -3619,19 +4134,19 @@ mod tests {
 
         // Untick cellular (draft dirty, not persisted): it drops out of the
         // selected block but keeps its row position here (it was last).
-        drop(app.update(Message::AdapterToggled(2)));
+        drop(app.update(Message::AdapterToggled("mock-cellular".into())));
         assert!(!app.adapters[2].selected);
         assert!(app.adapters[2].view.selected, "draft only — not applied");
         assert!(app.adapters_dirty());
 
         // Re-tick cellular: it must APPEND at the END of the selected
         // block (a re-admitted adapter gets the lowest priority).
-        drop(app.update(Message::AdapterToggled(2)));
+        drop(app.update(Message::AdapterToggled("mock-cellular".into())));
         assert!(app.adapters[2].selected);
         assert!(!app.adapters_dirty(), "back to the saved set and order");
 
         // Untick ethernet: its row leaves the block (index moves!).
-        drop(app.update(Message::AdapterToggled(1)));
+        drop(app.update(Message::AdapterToggled("mock-ethernet".into())));
         let ids: Vec<&str> = app.adapters.iter().map(|r| r.view.id.as_str()).collect();
         let mut expected = vec!["mock-wifi", "mock-cellular", "mock-ethernet"];
         expected.extend_from_slice(&UNTICKED);
@@ -3640,7 +4155,7 @@ mod tests {
             "unselected row sinks below the selected block"
         );
         // Re-tick ethernet (now index 2): appends at the END of the block.
-        drop(app.update(Message::AdapterToggled(2)));
+        drop(app.update(Message::AdapterToggled("mock-ethernet".into())));
         let ids: Vec<&str> = app.adapters.iter().map(|r| r.view.id.as_str()).collect();
         let mut expected = vec!["mock-wifi", "mock-cellular", "mock-ethernet"];
         expected.extend_from_slice(&UNTICKED);
@@ -3650,14 +4165,14 @@ mod tests {
         );
         assert!(app.adapters_dirty(), "order differs from the saved one");
 
-        // REORDER: move Wi-Fi (index 0) DOWN — swaps with cellular.
-        drop(app.update(Message::AdapterMoved(0, 1)));
+        // REORDER: move Wi-Fi DOWN — swaps with cellular.
+        drop(app.update(Message::AdapterMoved("mock-wifi".into(), 1)));
         let ids: Vec<&str> = app.adapters.iter().map(|r| r.view.id.as_str()).collect();
         let mut expected = vec!["mock-cellular", "mock-wifi", "mock-ethernet"];
         expected.extend_from_slice(&UNTICKED);
         assert_eq!(ids, expected);
         // Edge moves are no-ops (Wi-Fi is at the top of the block).
-        drop(app.update(Message::AdapterMoved(0, -1)));
+        drop(app.update(Message::AdapterMoved("mock-cellular".into(), -1)));
         let ids: Vec<&str> = app.adapters.iter().map(|r| r.view.id.as_str()).collect();
         assert_eq!(ids, expected);
 
@@ -3695,8 +4210,8 @@ mod tests {
             .contains("priority"));
 
         // Revert drops an unsaved draft (selection AND order).
-        drop(app.update(Message::AdapterToggled(2))); // untick ethernet
-        drop(app.update(Message::AdapterMoved(0, 1))); // cellular below wifi
+        drop(app.update(Message::AdapterToggled("mock-ethernet".into()))); // untick ethernet
+        drop(app.update(Message::AdapterMoved("mock-cellular".into(), 1))); // cellular below wifi
         drop(app.update(Message::AdaptersReverted));
         let ids: Vec<&str> = app.adapters.iter().map(|r| r.view.id.as_str()).collect();
         assert_eq!(
@@ -4383,5 +4898,544 @@ mod tests {
             .iter()
             .any(|l| l.contains("server edit failed: boom")));
         assert!(app.edit.is_some(), "dialog stays open with the error");
+    }
+
+    // --- UI-A/B/C: adapter_groups tests ---
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn adapter_groups_all_and_search() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::init_async(service, Flags::default()).await;
+
+        // Seed adapters directly (bypassing the service for determinism).
+        app.adapters = vec![
+            AdapterRow {
+                view: mt_service::AdapterView {
+                    id: "eth0".to_string(),
+                    name: "Ethernet".to_string(),
+                    description: "Intel Ethernet".to_string(),
+                    ipv4: vec!["192.168.1.5".to_string()],
+                    up: true,
+                    selected: false,
+                    ..mt_service::AdapterView::default()
+                },
+                selected: true,
+                expanded: false,
+            },
+            AdapterRow {
+                view: mt_service::AdapterView {
+                    id: "wlan0".to_string(),
+                    name: "Wi-Fi".to_string(),
+                    description: "Intel Wireless".to_string(),
+                    ipv4: vec!["192.168.1.10".to_string()],
+                    up: true,
+                    selected: false,
+                    ..mt_service::AdapterView::default()
+                },
+                selected: false,
+                expanded: false,
+            },
+            AdapterRow {
+                view: mt_service::AdapterView {
+                    id: "bt0".to_string(),
+                    name: "Bluetooth".to_string(),
+                    description: "Intel Bluetooth".to_string(),
+                    ipv4: vec![],
+                    up: false,
+                    selected: false,
+                    ..mt_service::AdapterView::default()
+                },
+                selected: false,
+                expanded: false,
+            },
+        ];
+
+        // No search: all adapters, all in one group.
+        let groups = app.adapter_groups();
+        let total: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
+        assert_eq!(total, 3);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, "All Adapters");
+
+        // Search by name (case-insensitive).
+        app.adapter_search = "wi-fi".to_string();
+        let groups = app.adapter_groups();
+        let total: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
+        assert_eq!(total, 1);
+        assert_eq!(groups[0].1[0].view.id, "wlan0");
+
+        // Search by IP.
+        app.adapter_search = "192.168.1.5".to_string();
+        let groups = app.adapter_groups();
+        let total: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
+        assert_eq!(total, 1);
+        assert_eq!(groups[0].1[0].view.id, "eth0");
+
+        // Search by description.
+        app.adapter_search = "bluetooth".to_string();
+        let groups = app.adapter_groups();
+        let total: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
+        assert_eq!(total, 1);
+        assert_eq!(groups[0].1[0].view.id, "bt0");
+
+        // Search matches nothing.
+        app.adapter_search = "nonexistent".to_string();
+        let groups = app.adapter_groups();
+        let total: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
+        assert_eq!(total, 0);
+    }
+
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn adapter_groups_search_ipv6_and_switch_preserves_state() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::init_async(service, Flags::default()).await;
+        app.adapters = vec![AdapterRow {
+            view: mt_service::AdapterView {
+                id: "eth0".to_string(),
+                name: "Ethernet".to_string(),
+                description: "Intel Ethernet".to_string(),
+                ipv4: vec![],
+                ipv6: vec!["2001:db8::42".to_string()],
+                up: true,
+                ..mt_service::AdapterView::default()
+            },
+            selected: false,
+            expanded: false,
+        }];
+
+        app.adapter_search = "DB8::42".to_string();
+        app.adapter_sort_criteria = mt_service::AdapterSortCriteria::Ip;
+        app.adapter_sort_direction = mt_service::SortDirection::Descending;
+        app.adapter_group_mode = mt_service::AdapterGroupMode::AllTogether;
+        assert_eq!(app.adapter_groups()[0].1.len(), 1, "IPv6 search matches");
+
+        // Switching the grouping mode must not clear search/sort.
+        drop(app.update(Message::AdapterGroupChanged(
+            mt_service::AdapterGroupMode::AdapterType,
+        )));
+        assert_eq!(app.adapter_search, "DB8::42");
+        assert_eq!(
+            app.adapter_sort_criteria,
+            mt_service::AdapterSortCriteria::Ip
+        );
+        assert_eq!(
+            app.adapter_sort_direction,
+            mt_service::SortDirection::Descending
+        );
+        let groups = app.adapter_groups();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, "Ethernet");
+        assert_eq!(groups[0].1.len(), 1);
+    }
+
+    /// Grouped rows are display-ordered independently of `App::adapters`;
+    /// every row action carries the stable adapter ID so the right row is
+    /// changed even when a group-local index differs from the global one.
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn grouped_adapter_actions_target_stable_ids() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::init_async(service, Flags::default()).await;
+        let row = |id: &str, name: &str, selected: bool| AdapterRow {
+            view: mt_service::AdapterView {
+                id: id.to_string(),
+                name: name.to_string(),
+                description: name.to_string(),
+                up: true,
+                selected,
+                ..mt_service::AdapterView::default()
+            },
+            selected,
+            expanded: false,
+        };
+        // Global order: Wi-Fi(0), Ethernet(1). Name-sorted type groups show
+        // Ethernet first, so the visible row index is NOT the global index.
+        app.adapters = vec![row("wifi", "Wi-Fi", true), row("eth", "Ethernet", false)];
+        app.adapter_group_mode = mt_service::AdapterGroupMode::AdapterType;
+        app.adapter_sort_criteria = mt_service::AdapterSortCriteria::Name;
+        let groups = app.adapter_groups();
+        assert_eq!(groups[0].0, "Ethernet");
+        assert_eq!(groups[0].1[0].view.id, "eth");
+
+        drop(app.update(Message::AdapterExpanded("eth".into())));
+        assert!(app.adapters[1].expanded, "eth expanded");
+        assert!(!app.adapters[0].expanded, "wifi untouched");
+
+        drop(app.update(Message::AdapterToggled("eth".into())));
+        assert!(app.adapters[1].selected, "eth ticked");
+        assert!(app.adapters[0].selected, "wifi keeps its state");
+
+        drop(app.update(Message::AdapterMoved("eth".into(), -1)));
+        let ids: Vec<&str> = app.adapters.iter().map(|r| r.view.id.as_str()).collect();
+        assert_eq!(ids[0], "eth", "eth moved above wifi by stable id");
+    }
+
+    /// UI-D: a parsed file is only a preview until "Apply import"; cancel and
+    /// a failed service save both leave the live settings untouched.
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn settings_import_is_previewed_confirmed_and_rolls_back_on_error() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::init_async(service, Flags::default()).await;
+        let original = app.settings.clone();
+        let target = SettingsView {
+            theme_seed: 0xABCDEF,
+            merge_policy: "priority".into(),
+            ..SettingsView::default()
+        };
+        let json = settings_io::export_json(&target, "0.17.0", 1).expect("export");
+        let preview = settings_io::parse_preview(&json, "portable.json", &original).expect("parse");
+        assert!(preview.changed_fields.contains(&"theme_seed".to_string()));
+
+        drop(app.update(Message::SettingsImported(Ok(Some(preview)))));
+        assert!(app.settings_import_preview.is_some());
+        assert_eq!(app.settings, original, "preview mutates nothing");
+
+        drop(app.update(Message::SettingsImportCancelled));
+        assert!(app.settings_import_preview.is_none());
+        assert_eq!(app.settings, original);
+
+        let preview = settings_io::parse_preview(&json, "portable.json", &original).expect("parse");
+        drop(app.update(Message::SettingsImported(Ok(Some(preview)))));
+        let task = app.update(Message::SettingsImportConfirmed);
+        assert!(app.settings_import_busy, "apply started");
+        drop(task); // the iced runtime owns the service call; state is below
+
+        let applied =
+            settings_io::apply_preview(&original, app.settings_import_preview.as_ref().unwrap())
+                .expect("apply");
+        drop(app.update(Message::SettingsImportApplied(Ok(applied))));
+        assert!(!app.settings_import_busy);
+        assert!(app.settings_import_preview.is_none());
+        assert_eq!(app.settings.theme_seed, 0xABCDEF);
+        assert_eq!(app.settings.merge_policy, "priority");
+
+        // A service failure keeps the preview for a retry and does not
+        // report success.
+        let json = settings_io::export_json(&target, "0.17.0", 1).expect("export");
+        let preview =
+            settings_io::parse_preview(&json, "portable.json", &app.settings).expect("parse");
+        drop(app.update(Message::SettingsImported(Ok(Some(preview)))));
+        let before = app.settings.clone();
+        drop(app.update(Message::SettingsImportApplied(Err(
+            "service refused; previous settings were restored".into(),
+        ))));
+        assert!(app.settings_import_preview.is_some(), "retry possible");
+        assert_eq!(app.settings, before, "local state not half-applied");
+        assert!(app
+            .settings_status
+            .as_deref()
+            .unwrap_or_default()
+            .contains("previous settings were restored"));
+    }
+
+    /// UI-D: a rejected import is compensated by writing the previous
+    /// settings back; a second failure is reported as an incomplete rollback.
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn settings_import_rolls_back_through_the_service() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let original = service.settings().await;
+        let target = SettingsView {
+            theme_seed: 0xABCDEF,
+            ..original.clone()
+        };
+
+        service.fail_settings_saves(1).await;
+        let err = apply_settings_transaction(service.clone(), target.clone(), original.clone())
+            .await
+            .expect_err("the first save is rejected");
+        assert!(err.contains("previous settings were restored"), "{err}");
+        assert_eq!(
+            service.settings().await,
+            original,
+            "the compensating write restored the previous snapshot"
+        );
+
+        service.fail_settings_saves(2).await;
+        let err = apply_settings_transaction(service.clone(), target, original)
+            .await
+            .expect_err("both saves fail");
+        assert!(err.contains("ROLLBACK ALSO FAILED"), "{err}");
+    }
+
+    /// UI-E: copy/export report empty buffers and export outcomes instead of
+    /// silently succeeding.
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn logs_copy_and_export_feedback() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::init_async(service, Flags::default()).await;
+        app.logs.clear();
+
+        drop(app.update(Message::CopyLogs));
+        assert!(matches!(
+            app.export_logs_result,
+            Some(Err(ref e)) if e.contains("no visible log lines")
+        ));
+
+        drop(app.update(Message::ExportLogs));
+        assert!(matches!(
+            app.export_logs_result,
+            Some(Err(ref e)) if e.contains("no visible log lines")
+        ));
+
+        app.logs
+            .push_back("WARN  carrier down: Ethernet".to_string());
+        app.logs.push_back("INFO  synthetic".to_string());
+        app.log_filter = LogFilter::Warning;
+        let task = app.update(Message::CopyLogs);
+        drop(task);
+        assert!(matches!(
+            app.export_logs_result,
+            Some(Ok(ref message)) if message.contains("copied 1 log line")
+        ));
+
+        drop(app.update(Message::LogsExported(Ok(Some("C:/tmp/logs.txt".into())))));
+        assert!(matches!(
+            app.export_logs_result,
+            Some(Ok(ref message)) if message.contains("exported to C:/tmp/logs.txt")
+        ));
+        assert!(!app.logs_export_busy);
+    }
+
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn adapter_groups_sort_by_name_ip_status() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::init_async(service, Flags::default()).await;
+
+        app.adapters = vec![
+            AdapterRow {
+                view: mt_service::AdapterView {
+                    id: "c".to_string(),
+                    name: "Zebra".to_string(),
+                    description: "d".to_string(),
+                    ipv4: vec!["10.0.0.1".to_string()],
+                    up: false,
+                    selected: false,
+                    ..mt_service::AdapterView::default()
+                },
+                selected: false,
+                expanded: false,
+            },
+            AdapterRow {
+                view: mt_service::AdapterView {
+                    id: "a".to_string(),
+                    name: "Alpha".to_string(),
+                    description: "d".to_string(),
+                    ipv4: vec!["1.2.3.4".to_string()],
+                    up: true,
+                    selected: false,
+                    ..mt_service::AdapterView::default()
+                },
+                selected: false,
+                expanded: false,
+            },
+            AdapterRow {
+                view: mt_service::AdapterView {
+                    id: "b".to_string(),
+                    name: "Beta".to_string(),
+                    description: "d".to_string(),
+                    ipv4: vec!["192.168.1.1".to_string()],
+                    up: false,
+                    selected: false,
+                    ..mt_service::AdapterView::default()
+                },
+                selected: false,
+                expanded: false,
+            },
+        ];
+
+        // Sort by name ascending.
+        app.adapter_sort_criteria = mt_service::AdapterSortCriteria::Name;
+        app.adapter_sort_direction = mt_service::SortDirection::Ascending;
+        let groups = app.adapter_groups();
+        let names: Vec<&str> = groups[0].1.iter().map(|r| r.view.name.as_str()).collect();
+        assert_eq!(names, vec!["Alpha", "Beta", "Zebra"]);
+
+        // Sort by name descending.
+        app.adapter_sort_direction = mt_service::SortDirection::Descending;
+        let groups = app.adapter_groups();
+        let names: Vec<&str> = groups[0].1.iter().map(|r| r.view.name.as_str()).collect();
+        assert_eq!(names, vec!["Zebra", "Beta", "Alpha"]);
+
+        // Sort by IP ascending.
+        app.adapter_sort_criteria = mt_service::AdapterSortCriteria::Ip;
+        app.adapter_sort_direction = mt_service::SortDirection::Ascending;
+        let groups = app.adapter_groups();
+        let names: Vec<&str> = groups[0].1.iter().map(|r| r.view.name.as_str()).collect();
+        assert_eq!(names, vec!["Alpha", "Zebra", "Beta"]); // 1.2.3.4 < 10.0.0.1 < 192.168.1.1
+
+        // Sort by status ascending (UP first).
+        app.adapter_sort_criteria = mt_service::AdapterSortCriteria::Status;
+        app.adapter_sort_direction = mt_service::SortDirection::Ascending;
+        let groups = app.adapter_groups();
+        let names: Vec<&str> = groups[0].1.iter().map(|r| r.view.name.as_str()).collect();
+        assert_eq!(names, vec!["Alpha", "Beta", "Zebra"]); // Alpha UP; down ties by name
+    }
+
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn adapter_groups_by_type_and_wired_wireless() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::init_async(service, Flags::default()).await;
+
+        app.adapters = vec![
+            AdapterRow {
+                view: mt_service::AdapterView {
+                    id: "wifi".to_string(),
+                    name: "Wi-Fi".to_string(),
+                    description: "wireless".to_string(),
+                    ipv4: vec![],
+                    up: true,
+                    selected: false,
+                    ..mt_service::AdapterView::default()
+                },
+                selected: false,
+                expanded: false,
+            },
+            AdapterRow {
+                view: mt_service::AdapterView {
+                    id: "eth".to_string(),
+                    name: "Ethernet".to_string(),
+                    description: "wired".to_string(),
+                    ipv4: vec![],
+                    up: true,
+                    selected: false,
+                    ..mt_service::AdapterView::default()
+                },
+                selected: false,
+                expanded: false,
+            },
+            AdapterRow {
+                view: mt_service::AdapterView {
+                    id: "bt".to_string(),
+                    name: "Bluetooth".to_string(),
+                    description: "pan".to_string(),
+                    ipv4: vec![],
+                    up: false,
+                    selected: false,
+                    ..mt_service::AdapterView::default()
+                },
+                selected: false,
+                expanded: false,
+            },
+        ];
+
+        // Group by adapter type.
+        app.adapter_group_mode = mt_service::AdapterGroupMode::AdapterType;
+        let groups = app.adapter_groups();
+        let labels: Vec<&str> = groups.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(labels, vec!["Ethernet", "Wi-Fi", "Bluetooth"]);
+
+        // Group by wired/wireless.
+        app.adapter_group_mode = mt_service::AdapterGroupMode::WiredWireless;
+        let groups = app.adapter_groups();
+        let labels: Vec<&str> = groups.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(labels, vec!["Wired", "Wireless"]);
+    }
+    /// UI-25: Escape dismisses exactly ONE overlay per press, topmost first,
+    /// so stacked layers can be backed out one keypress at a time.
+    #[cfg(feature = "mock")]
+    #[test]
+    fn escape_dismisses_one_overlay_per_press() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::new(service, Flags::default());
+
+        // Nothing open: a no-op that must not panic.
+        drop(app.update(Message::Escape));
+
+        // The window menu sits above an armed destructive reset.
+        app.title_menu = Some(iced::Point::new(10.0, 44.0));
+        app.reset_armed = true;
+        drop(app.update(Message::Escape));
+        assert!(app.title_menu.is_none(), "topmost overlay closed");
+        assert!(app.reset_armed, "only one layer per press");
+
+        // The next press reaches the reset arming.
+        drop(app.update(Message::Escape));
+        assert!(!app.reset_armed, "two-click reset disarmed");
+    }
+
+    /// UI-25: Escape cancels the Edit dialog (same as EditCancel) and the
+    /// settings-import preview, leaving persisted settings untouched.
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn escape_cancels_edit_and_import_preview() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::init_async(service, Flags::default()).await;
+        let id = app.profiles[0].id.clone();
+
+        drop(app.update(Message::EditServer(id.clone())));
+        let details = app.service.profile_details(&id).await.expect("details");
+        drop(app.update(Message::EditLoaded(id, Ok(details))));
+        assert!(app.edit.is_some(), "dialog open");
+        drop(app.update(Message::Escape));
+        assert!(app.edit.is_none(), "Escape closes the Edit dialog");
+
+        let original = app.settings.clone();
+        let target = SettingsView {
+            theme_seed: 0xABCDEF,
+            ..SettingsView::default()
+        };
+        let json = settings_io::export_json(&target, "0.17.0", 1).expect("export");
+        let preview = settings_io::parse_preview(&json, "portable.json", &original).expect("parse");
+        drop(app.update(Message::SettingsImported(Ok(Some(preview)))));
+        assert!(app.settings_import_preview.is_some());
+        drop(app.update(Message::Escape));
+        assert!(app.settings_import_preview.is_none(), "preview dismissed");
+        assert_eq!(app.settings, original, "nothing was applied");
+    }
+
+    /// Execution 21 acceptance (audit High): while an apply is in flight the
+    /// preview is the retry surface, so Escape must leave it (and the busy
+    /// flag) alone; the failure path still finds it for a retry.
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn escape_keeps_import_preview_while_apply_in_flight() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::init_async(service, Flags::default()).await;
+        let original = app.settings.clone();
+        let target = SettingsView {
+            theme_seed: 0x123456,
+            ..SettingsView::default()
+        };
+        let json = settings_io::export_json(&target, "portable.json", 1).expect("export");
+        let preview = settings_io::parse_preview(&json, "portable.json", &original).expect("parse");
+        drop(app.update(Message::SettingsImported(Ok(Some(preview)))));
+        drop(app.update(Message::SettingsImportConfirmed));
+        assert!(app.settings_import_busy, "apply in flight");
+
+        drop(app.update(Message::Escape));
+        assert!(
+            app.settings_import_preview.is_some(),
+            "in-flight preview kept for the retry path"
+        );
+        assert!(app.settings_import_busy, "busy flag untouched");
+        assert_eq!(app.settings, original, "nothing applied yet");
+    }
+
+    /// Execution 21 acceptance (audit Low): Escape does not discard an Edit
+    /// draft whose save is already in flight; EditSaved still has a dialog.
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn escape_keeps_edit_dialog_while_saving() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::init_async(service, Flags::default()).await;
+        let id = app.profiles[0].id.clone();
+
+        drop(app.update(Message::EditServer(id.clone())));
+        let details = app.service.profile_details(&id).await.expect("details");
+        drop(app.update(Message::EditLoaded(id, Ok(details))));
+        drop(app.update(Message::EditSave));
+        assert!(
+            app.edit.as_ref().is_some_and(|d| d.saving),
+            "save in flight"
+        );
+
+        drop(app.update(Message::Escape));
+        assert!(app.edit.is_some(), "saving draft stays open");
     }
 }

@@ -807,3 +807,267 @@ observability. Follow-up: init tracing in the tests and correlate one
 wedge. A stall-CLOSE dropped by a blackout outliving both grace
 windows still leaves a no-gap peer's read hanging until its app gives
 up (D32 item 4, unchanged).
+
+## D35 - Execution 21: UI-10 hierarchy helpers, UI-25 keyboard limits, UI-12 help approach (2026-12-08)
+
+1. UI-10: text roles are expressed ONLY through the `theme.rs` helpers
+   (`screen_title`, `section_heading`, `card_heading`, `primary_text`,
+   `secondary_text`, `metadata_text`, `small_metadata_text`, `warning_text`,
+   `error_text`, `success_text`, `hint_text`). Each helper binds exactly one M3
+   type-scale role and one M3 color role. Screens must not reintroduce inline
+   `text(...).size(...).color(...)` pairs for these roles; component-internal
+   labels (button/chip/table/graph text) keep their widget-level styles.
+2. UI-25: iced 0.13 has no focus traversal, no focus-ring API and no
+   accessibility tree. Full keyboard accessibility is NOT claimed. The app
+   ships an Escape safety net (topmost overlay dismissal, one layer per press)
+   because every dismiss affordance was mouse-only. Tab order, focus visibility
+   and accessible names remain open until a framework upgrade (iced >= 0.14
+   AccessKit) or an `advanced` custom-widget layer; the latter was evaluated
+   and rejected for this execution (no focus manager even with `advanced`).
+3. UI-12: approach C (existing public-API tooltip + visible inline captions)
+   is the shipped decision. Enabling `advanced` (approach B) adds widget
+   internals but no accessibility or focus benefit, so it stays OFF. Tooltip
+   copy must state it is hover-only.
+4. GUI verification contract addition: `mt-app --smoke` exercises model/update/
+   view construction but NEVER the iced runtime, so layout panics (scroll-axis
+   fill) are invisible to it. Every GUI-affecting change also needs a real
+   launch smoke: start the binary, confirm the process stays alive with empty
+   stderr, then terminate.
+5. The empty-state crash (height Fill inside a page scrollable) is the
+   precedent for rule 4: fixed by making `empty_state` content-sized
+   (`Length::Shrink`); empty states live inside scrollables by design.6. Acceptance outcome (Execution 21): PASS after two audit rounds. Rule
+   added: an iced 0.13 utton without on_press renders Status::Disabled,
+   so non-interactive affordances (help icons) must be containers, and every
+   help icon sits in a 
+ow! beside the control it explains. Row-wrapping
+   existing controls must be diffed for duplicates (the always-on-top switch
+   was briefly rendered twice).
+7. Foundation baseline: the Execution 22 commit, not `ea82c94`. `ea82c94`
+   references `empty_states::*` without defining the module and does not build
+   on its own; a stage is only "complete" once the tree builds and passes the
+   full gate. Low-severity findings are deferred, not patched, when the fix adds
+   a new failure mode (Escape auto-repeat: a key-release latch can stick).
+
+### D35 follow-up — S29 fixture and acceptance (Executions 38–41)
+
+- Use `mt-app --fixture no-adapters` with the standalone in-memory mock so
+  capture setup does not touch physical adapters, real-service state or
+  persistent user configuration. Show the dedicated Status card only for
+  the fixture with a loaded disconnected snapshot, zero adapter rows and
+  bonded IDs, and zero links. Production Status retains the earlier UI-07
+  integration and normal connection controls.
+- Require a real iced launch and capture the eight original Status/Settings
+  states from one verified executable at both scales. Runtime diagnostics,
+  decoded pixels and AI-assisted visual review are distinct forms of
+  evidence. These screenshots are not reference-image regression tests or
+  proof of button interaction or hardware reappearance. Record owner
+  acceptance of the originals separately before closing S29.
+- UI-25 is still one-overlay-per-Escape dismissal. iced 0.13 lacks focus
+  traversal, a focus-ring API and an accessibility tree; the visual review
+  does not establish full keyboard accessibility.
+
+### D36 — S26 transport remediation: terminal handoff + session ownership (Execution 53, 2026-12-10)
+
+Two adoption blockers from Execution 51, both resolved:
+
+**Blocker A — failed handoff can advance ACK and leak backlog.**
+Original `session_inbound` published OPEN/DATA, then released the reorder guard,
+then computed the cumulative ACK from `expected - 1`. Failed sends were ignored,
+backlog charged before enqueue, and the failed batch could ACK frames the pump
+never received. Correction (Execution 52):
+- `handoff_failed` flag set under the reorder guard on decode error or send
+  failure.
+- `closed` claimed atomically under the guard; async `finish_close(Error, true)`
+  executes after guard release.
+- DATA backlog reserved (`fetch_add`) before `send`; on `Err` the exact bytes
+  are `fetch_sub` rolled back; successful prefix preserved.
+- Failed batch stops the drain loop; `expected` advanced for the whole batch
+  but session irrevocably marked `closed` before another reader can ACK that
+  frontier.
+- Three wire regressions observe peer `CLOSE(Error)` + `PONG` with no ACK
+  covering the failed sequence.
+
+**Blocker B — cleanup could act on a replacement session.**
+Pump retained numeric ID + receiver; after await, looked up current session by
+ID. If ID was reused, cleanup could close the replacement. Correction:
+- `SessionRegistry` with `active` and `pending_close` maps under one mutex.
+- `owns(map, &Arc<Session>)` via `Arc::ptr_eq` on the current map entry.
+- Pump retains original `Arc<Session>` before awaiting; `remove_active`
+  returns `true` only if the map entry still points to that instance.
+- `flush_then_close` checks ownership before queuing terminal CLOSE.
+- Allocator exhaustion: `next_session_id.try_update` returns `Err` at zero;
+  `open_local_session` surfaces "session IDs exhausted; a fresh bond is
+  required". No tombstone registry needed.
+- Upstream pump calls `account_read(bytes.len())` on each DATA dequeue.
+
+12 focused regressions (7 original ordering + 3 handoff wire + 1 stale cleanup
++ 1 stale writer). Mutation protection: `PUBLISH_LOCK_HELD` assertion catches
+publication-outside-lock regression. Windows 600/600, WSL 633/633, mt-bond
+integration 11/11 both platforms. S26 follow-up remains OPEN pending hosted CI;
+S29 CLOSED.
+
+## D36 — S26 half-close truncation: defer application-visible EOF until downstream pump completes (Execution 56, 2026-12-11)
+
+Execution 55 discovered a deterministic half-close truncation defect: the
+CLOSE frame handler (endpoint.rs:1112-1133) sent local EOF to the client
+before the downstream pump completed, silently truncating server response
+data. Regression test `final_data_eof_ordering_is_preserved` (4 KiB payload)
+exposed 0/4096 bytes received vs 4096 expected.
+
+**Root cause:** The half-close branch of the CLOSE handler executed
+`s.inbound_tx.send(Inbound::Eof(CloseReason::Eof))` immediately upon
+receiving the client's CLOSE(Eof), before the downstream pump (target reads
+→ DATA frames) could finish sending the server's response. The client's
+BondStream received clean EOF and `read_to_end` returned 0 bytes.
+
+**Correction:**
+- `Session.half_close_notify: Notify` added to signal the session pump
+  that the peer half-closed.
+- CLOSE handler half-close branch: `s.half_close_notify.notify_one()`
+  instead of sending local EOF; the session pump shuts down its target
+  write side, waits for the downstream pump to complete, then calls
+  `close_session(Eof, true)` to send the FINAL CLOSE frame.
+- Upstream pump watches `half_close_notify`, drains any pending DATA from
+  the channel, yields 10 ms (`tokio::time::sleep(10 ms)`) to allow the
+  target task to read the data, then shuts down `target_write` and returns
+  `CloseReason::Eof`.
+- The session pump's `tokio::select!` waits for both pumps; when upstream
+  returns Eof, it waits for downstream to finish, then calls
+  `close_session(Eof, true)` which sends the final CLOSE frame to the
+  client. The client receives clean EOF only after the complete response.
+
+**Regression test:** `final_data_eof_ordering_is_preserved` (4 KiB payload,
+same as healthy_close) exercises the exact production half-close path.
+Three forced-schedule invocations pass deterministically.
+
+**Files changed:**
+- `endpoint.rs`: +20/-2 (Session.half_close_notify, CLOSE handler defers EOF)
+- `daemon.rs`: +87/-6 (upstream pump watches Notify, drains channel, yields)
+- `integration.rs`: +73 (deterministic regression test, 4 KiB payload)
+
+All 11 existing integration tests + new regression + 12 S26 focused regressions pass.
+Windows and WSL workspace tests pass; fmt/clippy/release clean.
+
+S26 follow-up remains OPEN pending exact-candidate hosted CI; S29 CLOSED.
+
+## D37 - S26/Execution 58: transmission completion is the confirmed cumulative frontier, not replay-map emptiness (2026-12-11)
+
+**Problem.** `flush_then_close` decided that the final boundary was delivered
+by observing an empty replay map. `replay_stranded` removes a frame from that
+map while retransmitting it, so a concurrent flush could observe the transient
+emptiness and send a clean `CLOSE(Eof)` for a tail the peer never confirmed.
+Grace expiry forwarded the original reason, so a truncated transfer also ended
+in a clean EOF; ACKs retired map entries without a monotonic authoritative
+frontier. Independent review then found two end-to-end gaps: a truncated
+HALF-close left the peer reaping silently (no local terminal event, so the app
+read could hang), and the daemon turned the forward side's truncation into a
+clean FIN at the target.
+
+**Decision.** The completion obligation is the SEQUENCE BOUNDARY:
+- `Session.acked_seq` is an exclusive, monotonic confirmed frontier:
+  `acknowledge(seq) = fetch_max(seq + 1)` after rejecting `seq >= admitted`.
+  ACK handling retires only entries at or above the new frontier;
+  retransmission ownership can never change what is confirmed, and a
+  corrupt/hostile high ACK cannot confirm unadmitted data.
+- `Session.admission` (`Mutex<Option<u64>>`) linearizes `admit_seq` with the
+  one-time `seal_boundary`. `close_session` seals while holding the close
+  claim; `half_close_session` seals before spawning its flush; `open_remote`
+  admits seq 0. A write either receives a sequence before the boundary (and
+  is part of the obligation) or fails admission - it cannot vanish after the
+  boundary was captured.
+- `flush_then_close` completes only when `confirmed_through() >= boundary`.
+  An expired window turns the peer-visible reason into `CloseReason::Error`,
+  reaps the correct instance, and never emits a clean EOF for unconfirmed
+  DATA. Local `Inbound::Eof` publication is unchanged for a full close (it
+  reports the local read direction, not transmission completion).
+- A HALF-close that expires unconfirmed claims the instance and delivers a
+  local `Inbound::Eof(Error)` through the real inbound channel in addition to
+  the peer CLOSE: the peer treats `CLOSE(Error)` as a full close and sends
+  nothing back, so an expiry without the local event would leave
+  `BondStream::poll_read` waiting forever.
+- `track_unconfirmed` checks confirmation INSIDE the replay-map lock, so an
+  ACK racing an insert is either observed by the check or retires the entry
+  in its own locked section; an already-confirmed sequence cannot be
+  resurrected by replay, park, or a resumed send.
+- Outbound `AsyncWrite`: a parked write stores `(byte_count, future)`; the
+  resumed `poll_write` returns that count without submitting the buffer
+  again, and `poll_flush`/`poll_shutdown` drain the parked write before
+  sealing (shutdown returns Pending/Err, never a false Ready).
+- A truncated/aborted forward stream must not reach the target as a clean
+  end-of-request: the pump arms SO_LINGER=0 and suppresses tokio's Drop-time
+  FIN (`OwnedWriteHalf::forget`) so the eventual close is RST. Only
+  `CloseReason::Eof` performs a normal `shutdown()`.
+
+**Why not map-based completion plus a flag?** Any completion predicate
+derived from mutable retransmission state remains vulnerable to the
+remove/reinsert window. The ACK frontier is independent of that state and
+also gives expired windows a truthful reason.
+
+**Tests.** Four deterministic regressions use only production paths: a
+test-only gate pauses `replay_stranded` between remove and reinsert (a real
+stranded tail is owned by the replay pass; no CLOSE may be delivered until a
+real cumulative ACK, then `CLOSE(Eof)` and reap); a paused-clock test drives
+the real 30 s grace with unconfirmed DATA and requires `CLOSE(Error)` plus
+reap; the same clock drives a truncated half-close and requires the local
+terminal `Inbound::Eof(Error)`; and a real server pump over loopback requires
+the target to observe an abort after a partial request. All four fail with
+the pre-fix predicates restored and pass 3/3 on the final source. Two
+outbound state-machine tests and two real-pump half-close notification tests
+replace the dead constant-false `HALF_CLOSE_ENQUEUE` probe.
+
+**Residuals.** A hostile peer can lie in an ACK; rejecting unadmitted
+sequences bounds the damage but no ACK-based scheme can detect a peer that
+falsely acknowledges data it dropped (protocol trust boundary, unchanged). A
+permanently dead bond still bounds the peer's wait at CLOSE_GRACE_TIMEOUT and
+now reports Error. A cancelled write after admission but before insertion
+leaves a gap that can only resolve to terminal Error at expiry, never clean
+EOF. A fully blacked-out bond with a caught-up peer retains the documented
+D.32/D.7 no-gap residual.
+
+## D38 - S26/Execution 60: AsyncWrite acceptance is atomic at the Ready poll; Pending only waits for capacity (2026-12-12)
+
+**Problem.** BondStream::poll_write copied the caller prefix, started
+send_data (which admitted a sequence and tracked the frame), and parked
+(n, future) when the bounded carrier queue was full. Returning Pending
+after admission violated the AsyncWrite contract: a cancelled write still
+transmitted, the next poll_write returned the parked buffer count for a
+different (possibly shorter) buffer, and flush/shutdown drained the parked
+send - committing bytes the caller had cancelled.
+
+**Decision.** Waiting and acceptance are distinct phases
+(Endpoint::poll_accept_frame):
+- Pending means only a payload-independent OwnedPermit reservation is
+  outstanding (PendingCapacity): no payload copied, no sequence
+  allocated, no obligation created. Cancelling the caller future commits
+  nothing; the next poll evaluates its own buffer.
+- Acceptance happens entirely inside the poll returning Ready(Ok(n)):
+  admit under the admission lock, track in the replay map, charge carrier
+  queued/ssigned, synchronously permit-send (or park synchronously
+  when no carrier is usable). Exactly the current prefix, exactly once.
+- poll_flush/poll_shutdown discard an unused reservation; they never
+  accept bytes. Previously accepted bytes are already endpoint-owned and
+  survive flush/shutdown/half-close exactly as before (E58 boundary/ACK
+  completion unchanged).
+- A reservation whose carrier dies errors and is re-picked (bounded retry
+  inside the poll, then synchronous park); the accepting poll never
+  returns Pending without a registered reserve waker.
+- A write pending across session termination returns an error, never
+  silent success-without-admission.
+
+**Why not discard/retry the parked send?** The old parked state had already
+consumed a sequence and created an obligation; discarding it would open a
+permanent gap. Preventing admission-before-acceptance removes the invalid
+intermediate state instead of disposing of it.
+
+**Tests.** Six gated-queue outbound regressions drive the real bounded
+WRITER_QUEUE behind a gated carrier writer (cancel-then-shorter with wire
+payload/sequence-contiguity asserts, cancel-then-flush, cancel-then-
+shutdown, repeated polling, partial prefix, termination-while-pending) and
+two endpoint tests pin slot counter charging and reservation recovery on
+carrier-channel closure. Both original E59 diagnostics fail on ba32ba9 with
+these tests and pass 3/3 on the final source.
+
+**Residuals unchanged.** A falsely-ACKing peer remains a trust-boundary
+residual; a reservation pinned to a live-but-blocked carrier waits like the
+pre-existing tracked-send backpressure did; closed-session send_data
+(daemon path) legacy Ok semantics are untouched.

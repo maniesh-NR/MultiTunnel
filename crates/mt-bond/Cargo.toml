@@ -23,3 +23,8 @@ tracing = "0.1"
 # S23: SO_SNDBUF/SO_RCVBUF on the daemon's WAN-facing streams (already a
 # transitive dep — no new code enters the lockfile).
 socket2 = "0.6"
+
+[dev-dependencies]
+# E58: the paused-clock grace-expiry test exercises the REAL 30 s close
+# window in virtual time (no production deadline is overridden or weakened).
+tokio = { version = "1", features = ["test-util"] }

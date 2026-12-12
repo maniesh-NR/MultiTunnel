@@ -20,8 +20,136 @@ use crate::app::{
 };
 use crate::graph::{RateGraph, RateGraphStyle};
 use crate::theme as t3;
+use crate::theme::{
+    card_heading, error_text, help_icon, hint_text, metadata_text, primary_text, screen_title,
+    secondary_text, section_heading, small_metadata_text, warning_text,
+};
 use crate::util;
 use crate::Element;
+
+// ---------------------------------------------------------------------------
+// UI-07: Empty states
+// ---------------------------------------------------------------------------
+
+/// Configuration for an empty state illustration.
+pub struct EmptyStateConfig {
+    /// The icon or illustration to show (uses text glyph as placeholder).
+    pub illustration: &'static str,
+    /// Primary message explaining why the list is empty.
+    pub title: &'static str,
+    /// Optional actionable hint or next step for the user.
+    pub hint: Option<&'static str>,
+    /// Optional primary action button (label, message).
+    pub action: Option<(&'static str, Message)>,
+}
+
+impl EmptyStateConfig {
+    /// Creates a standard "no items" empty state.
+    pub fn no_items(illustration: &'static str, title: &'static str) -> Self {
+        Self {
+            illustration,
+            title,
+            hint: None,
+            action: None,
+        }
+    }
+
+    /// Creates an empty state with a hint.
+    pub fn with_hint(mut self, hint: &'static str) -> Self {
+        self.hint = Some(hint);
+        self
+    }
+
+    /// Creates an empty state with a primary action button.
+    pub fn with_action(mut self, label: &'static str, msg: Message) -> Self {
+        self.action = Some((label, msg));
+        self
+    }
+}
+
+/// Renders an empty state illustration with title, hint, and optional action.
+pub fn empty_state(app: &App, config: EmptyStateConfig) -> Element<'_> {
+    let s = app.theme.scheme;
+
+    let mut col = column![
+        text(config.illustration)
+            .size(48.0)
+            .color(s.on_surface_variant),
+        vertical_space().height(Length::Fixed(16.0)),
+        section_heading(app, config.title).width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_x(iced::Alignment::Center);
+
+    if let Some(hint) = &config.hint {
+        col = col.push(hint_text(app, *hint).width(Length::Fill));
+    }
+
+    if let Some((label, msg)) = &config.action {
+        col = col.push(m3_button(label, true, ButtonKind::Filled, msg.clone(), app));
+    }
+
+    // Height is Shrink on purpose: every empty state lives inside a page
+    // scrollable, and iced panics ("scrollable content must not fill its
+    // vertical scrolling axis") when a child fills the scroll axis. The
+    // 32 px padding keeps the block visually centered within its own size.
+    container(col)
+        .padding(32)
+        .width(Length::Fill)
+        .height(Length::Shrink)
+        .align_x(iced::Alignment::Center)
+        .align_y(iced::Alignment::Center)
+        .into()
+}
+
+// ---------------------------------------------------------------------------
+// UI-07: Predefined empty state configurations
+// ---------------------------------------------------------------------------
+
+/// Predefined empty state configurations for consistent UX across screens.
+pub mod empty_states {
+    use super::{EmptyStateConfig, Message};
+    use crate::app::Screen;
+
+    /// No adapters configured (Status screen - compact version).
+    pub fn no_adapters_status() -> EmptyStateConfig {
+        EmptyStateConfig::no_items("🔌", "No adapters configured")
+            .with_hint("Add an adapter in the Adapters screen to begin tunneling")
+    }
+
+    /// No adapters configured (Adapters screen - full version).
+    pub fn no_adapters() -> EmptyStateConfig {
+        EmptyStateConfig::no_items("🔌", "No adapters configured")
+            .with_hint("Add an adapter to start routing traffic through tunnels")
+            .with_action("Add adapter", Message::Screen(Screen::Adapters))
+    }
+
+    /// No servers configured (Servers screen).
+    pub fn no_servers() -> EmptyStateConfig {
+        EmptyStateConfig::no_items("🌐", "No servers yet")
+            .with_hint("Paste a share link or import a config to add a server")
+            .with_action("Add server", Message::Screen(Screen::Servers))
+    }
+
+    /// No routing rules configured (Routing screen).
+    pub fn no_rules() -> EmptyStateConfig {
+        EmptyStateConfig::no_items("📋", "No routing rules")
+            .with_hint("All traffic falls through to the default action")
+            .with_action("Add rule", Message::Screen(Screen::Routing))
+    }
+
+    /// No log events (Logs screen).
+    pub fn no_logs() -> EmptyStateConfig {
+        EmptyStateConfig::no_items("📝", "Waiting for events")
+            .with_hint("Log entries will appear here as tunnels connect and traffic flows")
+    }
+
+    /// No log events matching filter (Logs screen).
+    pub fn no_logs_filtered() -> EmptyStateConfig {
+        EmptyStateConfig::no_items("🔍", "No matching log lines")
+            .with_hint("Adjust the log level filter to see more entries")
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Shared scaffolding
@@ -46,9 +174,7 @@ pub fn titlebar(app: &App) -> Element<'_> {
         .color(s.on_surface_variant);
     // S17: the release version rides next to the name — the same number
     // the release zip carries (workspace-inherited CARGO_PKG_VERSION).
-    let version = text(format!("v{}", crate::app::app_version()))
-        .size(ts.label_m.size)
-        .color(s.on_surface_variant);
+    let version = metadata_text(app, format!("v{}", crate::app::app_version()));
     let identity = row![logo, title]
         .spacing(10)
         .align_y(iced::Alignment::Center);
@@ -240,16 +366,10 @@ pub fn nav_rail(app: &App) -> Element<'_> {
 /// below it (S13). The graph canvas must scale with the window, so it
 /// cannot live inside a scrollable (D19 §3).
 fn scaffold_fixed<'a>(app: &'a App, title: &'a str, body: Element<'a>) -> Element<'a> {
-    let ts = app.theme.ts;
-    let inner = column![
-        text(title)
-            .size(ts.headline_s.size)
-            .color(app.theme.scheme.on_background),
-        body,
-    ]
-    .spacing(16)
-    .width(Length::Fill)
-    .height(Length::Fill);
+    let inner = column![screen_title(app, title), body,]
+        .spacing(16)
+        .width(Length::Fill)
+        .height(Length::Fill);
     let content = container(inner)
         .padding(24)
         .width(Length::Fill)
@@ -264,26 +384,27 @@ fn scaffold_fixed<'a>(app: &'a App, title: &'a str, body: Element<'a>) -> Elemen
 
 /// Screen scaffold: headline + body column, scrollable.
 fn scaffold<'a>(app: &'a App, title: &'a str, body: Element<'a>) -> Element<'a> {
-    let s = app.theme.scheme;
-    let ts = app.theme.ts;
-    let inner = column![
-        text(title).size(ts.headline_s.size).color(s.on_background),
-        body,
-    ]
-    .spacing(16)
-    .width(Length::Fill);
+    let inner = column![screen_title(app, title), body,]
+        .spacing(16)
+        .width(Length::Fill);
     let content = container(inner)
         .padding(24)
         .width(Length::Fill)
         .max_width(980);
-    scrollable(
+    let viewport = scrollable(
         container(content)
             .width(Length::Fill)
             .align_x(iced::Alignment::Center),
     )
     .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    .height(Length::Fill);
+    #[cfg(feature = "mock")]
+    let viewport = if app.flags.mock_diagnostics && app.screen == Screen::Settings {
+        viewport.on_scroll(|view| Message::MockSettingsScrolled(view.absolute_offset().y))
+    } else {
+        viewport
+    };
+    viewport.into()
 }
 
 /// A color at reduced opacity (graph fills / grid).
@@ -343,6 +464,24 @@ enum ButtonKind {
 // Status
 // ---------------------------------------------------------------------------
 
+/// Dedicated Status presentation for the standalone, disconnected empty fixture.
+pub(crate) fn status_empty_state(
+    app: &App,
+    snapshot: Option<&mt_service::StatusSnapshot>,
+) -> Option<EmptyStateConfig> {
+    (app.flags.fixture == crate::Fixture::NoAdapters
+        && app.adapters.is_empty()
+        && app.settings.bonded_adapters.is_empty()
+        && snapshot.is_some_and(|status| {
+            status.state == ServiceState::Disconnected && status.links.is_empty()
+        }))
+    .then(|| {
+        EmptyStateConfig::no_items("⊘", "No network adapters available")
+            .with_hint("Connect a network adapter, then open Adapters to refresh the list.")
+            .with_action("Open Adapters", Message::Screen(Screen::Adapters))
+    })
+}
+
 /// Status screen (S9 / D19, D22, S13): ONE connection frame on top —
 /// tunnel state text, the connect toggle and the server picker stacked
 /// in a fixed-width left column, with the global bandwidth graph filling
@@ -354,6 +493,17 @@ enum ButtonKind {
 /// adapter rows at the space left after three stacked cards).
 pub fn status(app: &App) -> Element<'_> {
     let s = app.theme.scheme;
+    if let Some(config) = status_empty_state(app, app.status.as_ref()) {
+        let card = container(empty_state(app, config))
+            .style(t3::card(s, s.surface_container_low))
+            .width(Length::Fill)
+            .max_width(560);
+        let body = container(card)
+            .width(Length::Fill)
+            .align_x(iced::Alignment::Center);
+        return scaffold(app, "Status", body.into());
+    }
+
     let ts = app.theme.ts;
 
     let (state, state_bg, state_fg) = match app.status.as_ref().map(|x| x.state) {
@@ -417,18 +567,10 @@ pub fn status(app: &App) -> Element<'_> {
         _ => "connect",
     };
     let mut left_col = column![
-        text("Tunnel state")
-            .size(ts.label_m.size)
-            .color(s.on_surface_variant),
+        metadata_text(app, "Tunnel state"),
         text(state).size(ts.headline_m.size).color(state_fg),
-        text(profile_line)
-            .size(ts.body_m.size)
-            .color(state_fg)
-            .width(Length::Fill),
-        text(meta_line)
-            .size(ts.body_s.size)
-            .color(state_fg)
-            .width(Length::Fill),
+        primary_text(app, profile_line.as_str()).width(Length::Fill),
+        secondary_text(app, meta_line.as_str()).width(Length::Fill),
         vertical_space().height(Length::Fixed(8.0)),
         toggler(app.is_connected())
             .size(36.0)
@@ -439,11 +581,7 @@ pub fn status(app: &App) -> Element<'_> {
     .spacing(6)
     .width(Length::Fixed(STATUS_FRAME_LEFT_WIDTH));
     if !picker_label.is_empty() {
-        left_col = left_col.push(
-            text(picker_label)
-                .size(ts.body_s.size)
-                .color(s.on_surface_variant),
-        );
+        left_col = left_col.push(secondary_text(app, picker_label.as_str()));
     }
     left_col = left_col.push(picker);
 
@@ -468,9 +606,7 @@ pub fn status(app: &App) -> Element<'_> {
         graph.into()
     } else {
         column![
-            text("connect to see live bandwidth")
-                .size(ts.body_m.size)
-                .color(s.on_surface_variant),
+            hint_text(app, "connect to see live bandwidth"),
             vertical_space().height(Length::Fill),
         ]
         .width(Length::Fill)
@@ -541,19 +677,18 @@ pub fn status(app: &App) -> Element<'_> {
         .into()
     };
     let mut diag_col = column![
-        text("Exit & speed")
-            .size(ts.title_m.size)
-            .color(s.on_surface),
-        text(if has_active {
-            "check which IP the internet sees and measure the download and upload rates — \
+        section_heading(app, "Exit & speed"),
+        secondary_text(
+            app,
+            if has_active {
+                "check which IP the internet sees and measure the download and upload rates — \
              the live tunnel when connected, a temporary probe tunnel otherwise (setup \
              is excluded from the rates)"
-        } else {
-            "check which IP the internet sees and measure the download and upload rates — \
+            } else {
+                "check which IP the internet sees and measure the download and upload rates — \
              pick an active server first"
-        })
-        .size(ts.body_s.size)
-        .color(s.on_surface_variant)
+            }
+        )
         .width(Length::Fill),
     ]
     .spacing(6)
@@ -566,10 +701,7 @@ pub fn status(app: &App) -> Element<'_> {
     // speed-test outputs on the RIGHT side (user wording, verbatim).
     // Each column: small heading, stacked result rows, quiet placeholder
     // while idle.
-    let mut exit_out = column![text("Exit IP")
-        .size(ts.label_m.size)
-        .color(s.on_surface_variant),]
-    .spacing(6);
+    let mut exit_out = column![metadata_text(app, "Exit IP")].spacing(6);
     if let Some(res) = &app.exit {
         match res {
             Ok(info) => {
@@ -608,18 +740,14 @@ pub fn status(app: &App) -> Element<'_> {
                     )
                 };
                 exit_out = exit_out
-                    .push(
-                        text(info.exit_ip.clone())
-                            .size(ts.body_m.size)
-                            .color(s.on_surface)
-                            .width(Length::Fill),
-                    )
+                    .push(primary_text(app, info.exit_ip.clone()).width(Length::Fill))
                     .push(route)
                     .push(
-                        text(format!("{} · {} · {}", info.country, info.city, info.isp))
-                            .size(ts.body_s.size)
-                            .color(s.on_surface_variant)
-                            .width(Length::Fill),
+                        secondary_text(
+                            app,
+                            format!("{} · {} · {}", info.country, info.city, info.isp),
+                        )
+                        .width(Length::Fill),
                     )
                     .push(
                         container(
@@ -634,26 +762,15 @@ pub fn status(app: &App) -> Element<'_> {
                     );
             }
             Err(e) => {
-                exit_out = exit_out.push(
-                    text(format!("exit probe failed: {e}"))
-                        .size(ts.body_s.size)
-                        .color(s.error)
-                        .width(Length::Fill),
-                );
+                exit_out = exit_out
+                    .push(error_text(app, format!("exit probe failed: {e}")).width(Length::Fill));
             }
         }
     } else {
-        exit_out = exit_out.push(
-            text("no result yet — check the exit IP")
-                .size(ts.body_s.size)
-                .color(s.on_surface_variant)
-                .width(Length::Fill),
-        );
+        exit_out = exit_out
+            .push(secondary_text(app, "no result yet — check the exit IP").width(Length::Fill));
     }
-    let mut speed_out = column![text("Speed test")
-        .size(ts.label_m.size)
-        .color(s.on_surface_variant),]
-    .spacing(6);
+    let mut speed_out = column![metadata_text(app, "Speed test")].spacing(6);
     if let Some(res) = &app.speed {
         match res {
             Ok(info) => {
@@ -696,28 +813,18 @@ pub fn status(app: &App) -> Element<'_> {
                         .width(Length::Fill),
                     )
                     .push(
-                        text("measures the download path through this server; the engine's per-adapter graphs show the live spread while connected")
-                            .size(ts.label_m.size)
-                            .color(s.on_surface_variant)
+                        metadata_text(app, "measures the download path through this server; the engine's per-adapter graphs show the live spread while connected")
                             .width(Length::Fill),
                     );
             }
             Err(e) => {
-                speed_out = speed_out.push(
-                    text(format!("speed test failed: {e}"))
-                        .size(ts.body_s.size)
-                        .color(s.error)
-                        .width(Length::Fill),
-                );
+                speed_out = speed_out
+                    .push(error_text(app, format!("speed test failed: {e}")).width(Length::Fill));
             }
         }
     } else {
-        speed_out = speed_out.push(
-            text("no result yet — run the speed test")
-                .size(ts.body_s.size)
-                .color(s.on_surface_variant)
-                .width(Length::Fill),
-        );
+        speed_out = speed_out
+            .push(secondary_text(app, "no result yet — run the speed test").width(Length::Fill));
     }
     // S22: the upload button appears ONLY after the download test has
     // concluded (user wording, verbatim) and lives in the RIGHT column
@@ -782,10 +889,7 @@ pub fn status(app: &App) -> Element<'_> {
                 }
                 Err(e) => {
                     speed_out = speed_out.push(
-                        text(format!("upload test failed: {e}"))
-                            .size(ts.body_s.size)
-                            .color(s.error)
-                            .width(Length::Fill),
+                        error_text(app, format!("upload test failed: {e}")).width(Length::Fill),
                     );
                 }
             }
@@ -819,9 +923,7 @@ pub fn status(app: &App) -> Element<'_> {
                     .map_or_else(|| "—".to_string(), |v| format!("{v:.0} ms"));
                 let identity = row![
                     text(dot.to_string()).size(ts.title_m.size).color(dot_color),
-                    text(util::short(&l.name, 32))
-                        .size(ts.body_m.size)
-                        .color(s.on_surface),
+                    primary_text(app, util::short(&l.name, 32)),
                     horizontal_space().width(Length::Fill),
                 ]
                 .spacing(8)
@@ -876,9 +978,7 @@ pub fn status(app: &App) -> Element<'_> {
                 if let Some(adapter) = &l.adapter_name {
                     link_view = link_view.push(
                         row![
-                            text("via")
-                                .size(ts.label_m.size)
-                                .color(s.on_surface_variant),
+                            metadata_text(app, "via"),
                             text(adapter.clone())
                                 .size(ts.label_m.size)
                                 .color(s.on_surface)
@@ -920,21 +1020,16 @@ pub fn status(app: &App) -> Element<'_> {
             .size(ts.title_s.size)
             .color(s.on_surface_variant),
     );
-    bottom_col = bottom_col.push(
-        text("press an adapter's name for its live traffic graph")
-            .size(ts.label_s.size)
-            .color(s.on_surface_variant),
-    );
+    bottom_col = bottom_col.push(small_metadata_text(
+        app,
+        "press an adapter's name for its live traffic graph",
+    ));
     let mut adapters_col = column![].spacing(8);
     if app.adapters.is_empty() {
-        adapters_col = adapters_col.push(
-            text("no adapters found — check the Adapters tab")
-                .size(ts.body_m.size)
-                .color(s.on_surface_variant),
-        );
+        adapters_col = adapters_col.push(empty_state(app, empty_states::no_adapters_status()));
     }
-    for (i, r) in app.adapters.iter().enumerate() {
-        adapters_col = adapters_col.push(status_adapter_row(app, i, r));
+    for r in &app.adapters {
+        adapters_col = adapters_col.push(status_adapter_row(app, r));
     }
     bottom_col = bottom_col.push(adapters_col);
 
@@ -1002,7 +1097,7 @@ pub const STATUS_FRAME_LEFT_WIDTH: f32 = 296.0;
 /// the expander (the user's ask), with live rate chips; expanding reveals
 /// that adapter's mini graph, fed by the same 1 s per-adapter sampler the
 /// Adapters tab uses.
-fn status_adapter_row<'a>(app: &'a App, i: usize, r: &'a crate::app::AdapterRow) -> Element<'a> {
+fn status_adapter_row<'a>(app: &'a App, r: &'a crate::app::AdapterRow) -> Element<'a> {
     let s = app.theme.scheme;
     let ts = app.theme.ts;
     let v = &r.view;
@@ -1024,11 +1119,18 @@ fn status_adapter_row<'a>(app: &'a App, i: usize, r: &'a crate::app::AdapterRow)
     )
     .padding(Padding::new(4.0).left(8.0).right(8.0))
     .style(t3::text_button(s))
-    .on_press(Message::AdapterExpanded(i)),]
+    .on_press(Message::AdapterExpanded(v.id.clone())),]
     .spacing(8)
     .align_y(iced::Alignment::Center);
 
-    line = line.push(if v.up {
+    line = line.push(if !v.status_known {
+        chip(
+            "unknown",
+            app,
+            s.surface_container_high,
+            s.on_surface_variant,
+        )
+    } else if v.up {
         chip("up", app, s.secondary_container, s.on_secondary_container)
     } else {
         chip("down", app, s.error_container, s.on_error_container)
@@ -1112,12 +1214,7 @@ fn status_adapter_row<'a>(app: &'a App, i: usize, r: &'a crate::app::AdapterRow)
                 .padding(Padding::new(4.0).left(28.0).right(4.0).bottom(4.0))
                 .style(t3::card(s, s.surface_container)),
         );
-        card_col = card_col.push(
-            text(hint)
-                .size(ts.label_s.size)
-                .color(s.on_surface_variant)
-                .width(Length::Fill),
-        );
+        card_col = card_col.push(small_metadata_text(app, hint).width(Length::Fill));
     }
     container(card_col)
         .padding(10)
@@ -1185,11 +1282,10 @@ pub fn servers(app: &App) -> Element<'_> {
             );
         }
         None => {
-            add_col = add_col.push(
-                text("the parsed server appears here before it is added")
-                    .size(ts.body_s.size)
-                    .color(s.on_surface_variant),
-            );
+            add_col = add_col.push(secondary_text(
+                app,
+                "the parsed server appears here before it is added",
+            ));
         }
     }
     add_col = add_col.push(
@@ -1214,22 +1310,13 @@ pub fn servers(app: &App) -> Element<'_> {
 
     // --- notice -----------------------------------------------------------
     if let Some(n) = &app.notice {
-        col = col.push(
-            text(n.clone())
-                .size(ts.body_s.size)
-                .color(s.on_surface_variant)
-                .width(Length::Fill),
-        );
+        col = col.push(secondary_text(app, n.clone()).width(Length::Fill));
     }
 
     // --- profile cards ----------------------------------------------------
     let mut list = column![].spacing(8);
     if app.profiles.is_empty() {
-        list = list.push(
-            text("no servers yet — paste a share link above")
-                .size(ts.body_m.size)
-                .color(s.on_surface_variant),
-        );
+        list = list.push(empty_state(app, empty_states::no_servers()));
     }
     for p in &app.profiles {
         list = list.push(profile_card(app, p));
@@ -1245,9 +1332,7 @@ pub fn servers(app: &App) -> Element<'_> {
     col = col.push(
         row![
             m3_button("Export link", false, ButtonKind::Outlined, Message::PasteClear, app),
-            text("disabled: MtService has no export_link (ProfileView carries no link material) — wave 3")
-                .size(ts.label_m.size)
-                .color(s.on_surface_variant)
+            metadata_text(app, "disabled: MtService has no export_link (ProfileView carries no link material) — wave 3")
                 .width(Length::Fill),
         ]
         .spacing(10)
@@ -1259,7 +1344,6 @@ pub fn servers(app: &App) -> Element<'_> {
 
 fn profile_card<'a>(app: &'a App, p: &'a ProfileView) -> Element<'a> {
     let s = app.theme.scheme;
-    let ts = app.theme.ts;
 
     let latency_chip = match app.latency.get(&p.id) {
         Some(LatencyState::InFlight) => chip(
@@ -1297,10 +1381,7 @@ fn profile_card<'a>(app: &'a App, p: &'a ProfileView) -> Element<'a> {
     };
 
     let row1 = row![
-        text(util::short(&p.tag, 36))
-            .size(ts.title_s.size)
-            .color(s.on_surface)
-            .width(Length::Fill),
+        card_heading(app, util::short(&p.tag, 36)).width(Length::Fill),
         active_badge,
         latency_chip,
     ]
@@ -1309,10 +1390,8 @@ fn profile_card<'a>(app: &'a App, p: &'a ProfileView) -> Element<'a> {
 
     // Keep server details on their own full-width line so long endpoints
     // wrap without squeezing the action buttons off the card.
-    let endpoint = text(format!("{}  ·  {}", p.protocol, p.endpoint))
-        .size(ts.body_s.size)
-        .color(s.on_surface_variant)
-        .width(Length::Fill);
+    let endpoint =
+        secondary_text(app, format!("{}  ·  {}", p.protocol, p.endpoint)).width(Length::Fill);
 
     let actions = row![
         m3_button(
@@ -1349,21 +1428,12 @@ fn profile_card<'a>(app: &'a App, p: &'a ProfileView) -> Element<'a> {
 
     let mut details = column![row1].spacing(6);
     if !p.remark.is_empty() {
-        details = details.push(
-            text(p.remark.clone())
-                .size(ts.body_s.size)
-                .color(s.on_surface_variant)
-                .width(Length::Fill),
-        );
+        details = details.push(secondary_text(app, p.remark.clone()).width(Length::Fill));
     }
     details = details.push(endpoint);
     if let Some(LatencyState::Done(Err(error))) = app.latency.get(&p.id) {
-        details = details.push(
-            text(format!("Latency test failed: {error}"))
-                .size(ts.body_s.size)
-                .color(s.error)
-                .width(Length::Fill),
-        );
+        details = details
+            .push(error_text(app, format!("Latency test failed: {error}")).width(Length::Fill));
     }
     container(details.push(actions))
         .padding(14)
@@ -1425,10 +1495,11 @@ pub fn edit_overlay(app: &App) -> Element<'_> {
     };
 
     let mut form = column![
-        text(format!("Edit server — {} · {}", d.protocol, d.security))
-            .size(ts.title_m.size)
-            .color(s.on_surface)
-            .width(Length::Fill),
+        section_heading(
+            app,
+            format!("Edit server — {} · {}", d.protocol, d.security)
+        )
+        .width(Length::Fill),
         edit_field_row(app, "name", &d.tag, EditField::Tag, "server name", false),
         edit_field_row(
             app,
@@ -1459,11 +1530,7 @@ pub fn edit_overlay(app: &App) -> Element<'_> {
     .spacing(10);
 
     if d.is_reality() {
-        form = form.push(
-            text("REALITY security (vless+reality+tcp)")
-                .size(ts.label_l.size)
-                .color(s.on_surface_variant),
-        );
+        form = form.push(metadata_text(app, "REALITY security (vless+reality+tcp)"));
         form = form.push(edit_field_row(
             app,
             "SNI",
@@ -1505,11 +1572,10 @@ pub fn edit_overlay(app: &App) -> Element<'_> {
             false,
         ));
     } else {
-        form = form.push(
-            text("security fields apply to REALITY profiles only")
-                .size(ts.label_m.size)
-                .color(s.on_surface_variant),
-        );
+        form = form.push(metadata_text(
+            app,
+            "security fields apply to REALITY profiles only",
+        ));
     }
 
     if let Some(err) = &d.error {
@@ -1541,10 +1607,11 @@ pub fn edit_overlay(app: &App) -> Element<'_> {
         .align_y(iced::Alignment::Center),
     );
     form = form.push(
-        text("editing the ACTIVE server applies on the next reconnect")
-            .size(ts.label_m.size)
-            .color(s.on_surface_variant)
-            .width(Length::Fill),
+        metadata_text(
+            app,
+            "editing the ACTIVE server applies on the next reconnect",
+        )
+        .width(Length::Fill),
     );
 
     // Scrollable so the form never overflows short windows.
@@ -1608,12 +1675,8 @@ pub fn routing(app: &App) -> Element<'_> {
         ),
         horizontal_space().width(Length::Fill),
         match &app.rules_status {
-            Some(t) => text(t.clone())
-                .size(ts.body_s.size)
-                .color(s.on_surface_variant),
-            None => text("first match wins, top to bottom")
-                .size(ts.body_s.size)
-                .color(s.on_surface_variant),
+            Some(t) => secondary_text(app, t.clone()),
+            None => secondary_text(app, "first match wins, top to bottom"),
         },
     ]
     .spacing(8)
@@ -1660,11 +1723,7 @@ pub fn routing(app: &App) -> Element<'_> {
     rows = rows.push(import_card);
 
     if app.rules.is_empty() {
-        rows = rows.push(
-            text("no rules — everything falls through to the default action")
-                .size(ts.body_m.size)
-                .color(s.on_surface_variant),
-        );
+        rows = rows.push(empty_state(app, empty_states::no_rules()));
     }
     for (i, r) in app.rules.iter().enumerate() {
         rows = rows.push(rule_row(app, i, r));
@@ -1744,17 +1803,99 @@ pub fn adapters(app: &App) -> Element<'_> {
     let selected = app.adapters.iter().filter(|r| r.selected).count();
     let priority_mode = app.settings.merge_policy == "priority";
 
-    let adapter_status = app.adapters_status.clone().unwrap_or_else(|| {
-        format!(
-            "{selected} bonded — order below = adapter priority{}",
-            if priority_mode {
-                " (priority policy: fills #1 until saturated, then #2…)"
-            } else {
-                " (used by the 'priority' policy)"
-            }
-        )
-    });
-    let toolbar = row![
+    // --- UI-A/B/C: search / sort / group controls -------------------------
+    let search = text_input("search adapter…", &app.adapter_search)
+        .on_input(Message::AdapterSearchChanged)
+        .padding(6)
+        .width(Length::Fixed(200.0))
+        .style(t3::text_field(s));
+
+    let sort_pick = pick_list(
+        [
+            mt_service::AdapterSortCriteria::Name.label(),
+            mt_service::AdapterSortCriteria::Ip.label(),
+            mt_service::AdapterSortCriteria::Status.label(),
+        ],
+        Some(app.adapter_sort_criteria.label()),
+        |l| {
+            let c = match l {
+                "Name" => mt_service::AdapterSortCriteria::Name,
+                "IP" => mt_service::AdapterSortCriteria::Ip,
+                "Status" => mt_service::AdapterSortCriteria::Status,
+                _ => mt_service::AdapterSortCriteria::Name,
+            };
+            Message::AdapterSortChanged(c)
+        },
+    )
+    .width(Length::Fixed(130.0))
+    .padding(6)
+    .style(t3::pick_list_style(s))
+    .menu_style(t3::menu_style(s));
+
+    let dir_pick = pick_list(
+        [
+            mt_service::SortDirection::Ascending.label(),
+            mt_service::SortDirection::Descending.label(),
+        ],
+        Some(app.adapter_sort_direction.label()),
+        |l| {
+            let d = match l {
+                "Ascending" => mt_service::SortDirection::Ascending,
+                "Descending" => mt_service::SortDirection::Descending,
+                _ => mt_service::SortDirection::Ascending,
+            };
+            Message::AdapterSortDirectionChanged(d)
+        },
+    )
+    .width(Length::Fixed(130.0))
+    .padding(6)
+    .style(t3::pick_list_style(s))
+    .menu_style(t3::menu_style(s));
+
+    let group_pick = pick_list(
+        [
+            mt_service::AdapterGroupMode::AllTogether.label(),
+            mt_service::AdapterGroupMode::AdapterType.label(),
+            mt_service::AdapterGroupMode::WiredWireless.label(),
+        ],
+        Some(app.adapter_group_mode.label()),
+        |l| {
+            let m = match l {
+                "All Adapters" => mt_service::AdapterGroupMode::AllTogether,
+                "Type" => mt_service::AdapterGroupMode::AdapterType,
+                "Wired / Wireless" => mt_service::AdapterGroupMode::WiredWireless,
+                _ => mt_service::AdapterGroupMode::AllTogether,
+            };
+            Message::AdapterGroupChanged(m)
+        },
+    )
+    .width(Length::Fixed(150.0))
+    .padding(6)
+    .style(t3::pick_list_style(s))
+    .menu_style(t3::menu_style(s));
+
+    // Two rows: search/sort fit the supported minimum width without a
+    // horizontal scrollbar; group + apply actions get their own line.
+    let search_sort = row![
+        text("search")
+            .size(ts.body_m.size)
+            .color(s.on_surface_variant),
+        search,
+        text("sort by")
+            .size(ts.body_m.size)
+            .color(s.on_surface_variant),
+        sort_pick,
+        text("dir").size(ts.body_m.size).color(s.on_surface_variant),
+        dir_pick,
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
+    let group_actions = row![
+        text("group by")
+            .size(ts.body_m.size)
+            .color(s.on_surface_variant),
+        group_pick,
+        horizontal_space().width(Length::Fill),
         m3_button(
             "Apply",
             dirty,
@@ -1779,11 +1920,21 @@ pub fn adapters(app: &App) -> Element<'_> {
     ]
     .spacing(8)
     .align_y(iced::Alignment::Center);
+    let controls = column![search_sort, group_actions].spacing(8);
+
+    let adapter_status = app.adapters_status.clone().unwrap_or_else(|| {
+        format!(
+            "{selected} bonded — order below = adapter priority{}",
+            if priority_mode {
+                " (priority policy: fills #1 until saturated, then #2…)"
+            } else {
+                " (used by the 'priority' policy)"
+            }
+        )
+    });
 
     let explainer = column![
-        text("Bonded adapters")
-            .size(ts.title_m.size)
-            .color(s.on_surface),
+        section_heading(app, "Bonded adapters"),
         text(
             "Check the network adapters the tunnel should bond across — each \
              checked adapter gets its own engine bound to that NIC \
@@ -1805,160 +1956,193 @@ pub fn adapters(app: &App) -> Element<'_> {
     ]
     .spacing(6);
 
-    let mut rows = column![
-        toolbar,
-        text(adapter_status)
-            .size(ts.body_s.size)
-            .color(s.on_surface_variant)
-            .width(Length::Fill),
-        explainer,
-    ]
-    .spacing(10);
-    if app.adapters.is_empty() {
-        rows = rows.push(
-            text("no adapters found — plug one in or press Refresh")
-                .size(ts.body_m.size)
-                .color(s.on_surface_variant),
-        );
-    }
-    // S11: position within the selected block (1-based) — the draft's
-    // priority order, i.e. exactly what Apply will persist.
-    let mut running_pos = 0usize;
-    for (i, r) in app.adapters.iter().enumerate() {
-        let v = &r.view;
-        let arrow = if r.expanded { "▾" } else { "▸" };
-        let pos = if r.selected {
-            running_pos += 1;
-            Some(running_pos)
-        } else {
-            None
-        };
-        let mut line = row![
-            // D20: expand/collapse the per-interface graph.
-            button(text(arrow.to_string()).size(ts.body_m.size))
-                .padding(Padding::new(2.0).left(6.0).right(6.0))
-                .style(t3::text_button(s))
-                .on_press(Message::AdapterExpanded(i)),
-            checkbox(v.name.clone(), r.selected)
-                .size(ts.body_m.size)
-                .spacing(8)
-                .on_toggle(move |_| Message::AdapterToggled(i))
-                .style(t3::checkbox(s))
-                .width(Length::Fill),
+    let groups = app.adapter_groups();
+    let total_rows: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
+
+    let rows = {
+        let mut rows = column![
+            controls,
+            secondary_text(app, adapter_status).width(Length::Fill),
+            explainer,
         ]
-        .spacing(8)
-        .align_y(iced::Alignment::Center);
-
-        // S11: priority position chip on every bonded row.
-        if let Some(p) = pos {
-            line = line.push(chip(
-                format!("#{p}"),
-                app,
-                s.primary_container,
-                s.on_primary_container,
-            ));
+        .spacing(10);
+        if total_rows == 0 {
+            rows = rows.push(empty_state(app, empty_states::no_adapters()));
         }
-        line = line.push(if v.up {
-            chip("up", app, s.secondary_container, s.on_secondary_container)
-        } else {
-            chip("down", app, s.error_container, s.on_error_container)
-        });
-        // Variable-length details use a full-width area beneath the controls.
-        let can_up = pos.is_some_and(|p| p > 1);
-        let can_down = pos.is_some() && app.adapters[i + 1..].iter().any(|r| r.selected);
-        line = line.push(
-            button(text("↑").size(ts.body_m.size))
-                .padding(Padding::new(2.0).left(6.0).right(6.0))
-                .style(t3::text_button(s))
-                .on_press_maybe(can_up.then_some(Message::AdapterMoved(i, -1))),
-        );
-        line = line.push(
-            button(text("↓").size(ts.body_m.size))
-                .padding(Padding::new(2.0).left(6.0).right(6.0))
-                .style(t3::text_button(s))
-                .on_press_maybe(can_down.then_some(Message::AdapterMoved(i, 1))),
-        );
-
-        let mut details = column![].spacing(4);
-        if !v.description.is_empty() {
-            details = details.push(
-                text(util::short(&v.description, 40))
-                    .size(ts.body_s.size)
-                    .color(s.on_surface_variant)
-                    .width(Length::Fill),
-            );
-        }
-        if v.ipv4.is_empty() {
-            details = details.push(chip(
-                "no IPv4",
-                app,
-                s.error_container,
-                s.on_error_container,
-            ));
-        } else {
-            details = details.push(
-                text(format!("IPv4: {}", v.ipv4.join(" · ")))
-                    .size(ts.label_m.size)
-                    .color(s.on_surface_variant)
-                    .width(Length::Fill),
-            );
-        }
-
-        // Keep the expandable graph in the same adapter card.
-        let mut card_col = column![line, details].spacing(8);
-        if r.expanded {
-            let samples: Vec<crate::graph::Sample> = app
-                .adapter_rates
-                .get(&v.id)
-                .map(|series| series.iter().copied().collect())
-                .unwrap_or_default();
-            let carries_traffic = samples.iter().any(|(u, d)| *u > 0 || *d > 0);
-            let mini = RateGraph {
-                samples,
-                style: RateGraphStyle {
-                    down_stroke: t3::col(s.primary),
-                    down_fill: translucent(t3::col(s.primary), 0.25),
-                    up_stroke: t3::col(s.tertiary),
-                    up_fill: translucent(t3::col(s.tertiary), 0.25),
-                    grid: translucent(t3::col(s.on_surface_variant), 0.30),
-                    label: t3::col(s.on_surface_variant),
-                },
-                font_size: ts.label_s.size,
-                legend: false, // the Status graph owns the legend
-            }
-            .mini(110.0);
-            let hint = if !app.is_connected() {
-                "connect to see this adapter's tunnel traffic".to_string()
-            } else if !r.selected {
-                "not bonded — tick the adapter to route tunnel traffic through it".to_string()
-            } else {
-                let prio = match app.priority_position_of(&v.id) {
-                    Some(p) => format!("priority #{p}"),
-                    None => "bonded".to_string(),
-                };
-                if !carries_traffic {
-                    format!("{prio} — no tunnel bytes in the last 2 minutes")
-                } else {
-                    format!(
-                        "{prio} — tunnel traffic through this adapter \
-                         (↓ down / ↑ up, same colors as the Status graph)"
-                    )
-                }
-            };
-            card_col = card_col.push(
-                container(mini)
-                    .padding(Padding::new(4.0).left(28.0).right(4.0).bottom(4.0))
-                    .style(t3::card(s, s.surface_container)),
-            );
-            card_col = card_col.push(text(hint).size(ts.label_s.size).color(s.on_surface_variant));
-        }
-        rows = rows.push(
-            container(card_col)
-                .padding(14)
-                .style(t3::card(s, s.surface_container_low))
+        for (group_label, group_rows) in &groups {
+            // Group header.
+            rows = rows.push(
+                container(
+                    text(group_label.clone())
+                        .size(ts.label_l.size)
+                        .color(s.primary)
+                        .width(Length::Fill),
+                )
+                .padding(
+                    Padding::new(8.0)
+                        .left(14.0)
+                        .right(14.0)
+                        .top(10.0)
+                        .bottom(4.0),
+                )
+                .style(move |_t| iced::widget::container::Style {
+                    background: t3::bg(s.surface_container_lowest),
+                    ..Default::default()
+                })
                 .width(Length::Fill),
-        );
-    }
+            );
+            let selected_total = app.adapters.iter().filter(|r| r.selected).count();
+            for r in group_rows {
+                let v = &r.view;
+                let arrow = if r.expanded { "▾" } else { "▸" };
+                let pos = app
+                    .adapters
+                    .iter()
+                    .filter(|row| row.selected)
+                    .position(|row| row.view.id == v.id)
+                    .map(|p| p + 1);
+                let row_id = v.id.clone();
+                let mut line = row![
+                    // D20: expand/collapse the per-interface graph.
+                    button(text(arrow.to_string()).size(ts.body_m.size))
+                        .padding(Padding::new(2.0).left(6.0).right(6.0))
+                        .style(t3::text_button(s))
+                        .on_press(Message::AdapterExpanded(row_id.clone())),
+                    checkbox(v.name.clone(), r.selected)
+                        .size(ts.body_m.size)
+                        .spacing(8)
+                        .on_toggle(move |_| Message::AdapterToggled(row_id.clone()))
+                        .style(t3::checkbox(s))
+                        .width(Length::Fill),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center);
+
+                // S11: priority position chip on every bonded row.
+                if let Some(p) = pos {
+                    line = line.push(chip(
+                        format!("#{p}"),
+                        app,
+                        s.primary_container,
+                        s.on_primary_container,
+                    ));
+                }
+                line = line.push(if !v.status_known {
+                    chip(
+                        "unknown",
+                        app,
+                        s.surface_container_high,
+                        s.on_surface_variant,
+                    )
+                } else if v.up {
+                    chip("up", app, s.secondary_container, s.on_secondary_container)
+                } else {
+                    chip("down", app, s.error_container, s.on_error_container)
+                });
+                // Variable-length details use a full-width area beneath the controls.
+                let can_up = pos.is_some_and(|p| p > 1);
+                let can_down = pos.is_some_and(|p| p < selected_total);
+                let move_id = v.id.clone();
+                line = line.push(
+                    button(text("↑").size(ts.body_m.size))
+                        .padding(Padding::new(2.0).left(6.0).right(6.0))
+                        .style(t3::text_button(s))
+                        .on_press_maybe(
+                            can_up.then_some(Message::AdapterMoved(move_id.clone(), -1)),
+                        ),
+                );
+                line = line.push(
+                    button(text("↓").size(ts.body_m.size))
+                        .padding(Padding::new(2.0).left(6.0).right(6.0))
+                        .style(t3::text_button(s))
+                        .on_press_maybe(can_down.then_some(Message::AdapterMoved(move_id, 1))),
+                );
+
+                let mut details = column![].spacing(4);
+                if !v.description.is_empty() {
+                    details = details.push(
+                        secondary_text(app, util::short(&v.description, 40)).width(Length::Fill),
+                    );
+                }
+                if v.ipv4.is_empty() {
+                    details = details.push(chip(
+                        "no IPv4",
+                        app,
+                        s.error_container,
+                        s.on_error_container,
+                    ));
+                } else {
+                    details = details.push(
+                        metadata_text(app, format!("IPv4: {}", v.ipv4.join(" · ")))
+                            .width(Length::Fill),
+                    );
+                }
+                if !v.ipv6.is_empty() {
+                    details = details.push(
+                        metadata_text(app, format!("IPv6: {}", v.ipv6.join(" · ")))
+                            .width(Length::Fill),
+                    );
+                }
+
+                // Keep the expandable graph in the same adapter card.
+                let mut card_col = column![line, details].spacing(8);
+                if r.expanded {
+                    let samples: Vec<crate::graph::Sample> = app
+                        .adapter_rates
+                        .get(&v.id)
+                        .map(|series| series.iter().copied().collect())
+                        .unwrap_or_default();
+                    let carries_traffic = samples.iter().any(|(u, d)| *u > 0 || *d > 0);
+                    let mini = RateGraph {
+                        samples,
+                        style: RateGraphStyle {
+                            down_stroke: t3::col(s.primary),
+                            down_fill: translucent(t3::col(s.primary), 0.25),
+                            up_stroke: t3::col(s.tertiary),
+                            up_fill: translucent(t3::col(s.tertiary), 0.25),
+                            grid: translucent(t3::col(s.on_surface_variant), 0.30),
+                            label: t3::col(s.on_surface_variant),
+                        },
+                        font_size: ts.label_s.size,
+                        legend: false, // the Status graph owns the legend
+                    }
+                    .mini(110.0);
+                    let hint = if !app.is_connected() {
+                        "connect to see this adapter's tunnel traffic".to_string()
+                    } else if !r.selected {
+                        "not bonded — tick the adapter to route tunnel traffic through it"
+                            .to_string()
+                    } else {
+                        let prio = match app.priority_position_of(&v.id) {
+                            Some(p) => format!("priority #{p}"),
+                            None => "bonded".to_string(),
+                        };
+                        if !carries_traffic {
+                            format!("{prio} — no tunnel bytes in the last 2 minutes")
+                        } else {
+                            format!(
+                                "{prio} — tunnel traffic through this adapter \
+                                 (↓ down / ↑ up, same colors as the Status graph)"
+                            )
+                        }
+                    };
+                    card_col = card_col.push(
+                        container(mini)
+                            .padding(Padding::new(4.0).left(28.0).right(4.0).bottom(4.0))
+                            .style(t3::card(s, s.surface_container)),
+                    );
+                    card_col = card_col.push(small_metadata_text(app, hint));
+                }
+                rows = rows.push(
+                    container(card_col)
+                        .padding(14)
+                        .style(t3::card(s, s.surface_container_low))
+                        .width(Length::Fill),
+                );
+            }
+        }
+        rows
+    };
 
     let card = container(rows)
         .padding(16)
@@ -2133,16 +2317,20 @@ pub fn settings(app: &App) -> Element<'_> {
     .spacing(8);
 
     let appearance = column![
-        text("Appearance").size(ts.title_m.size).color(s.on_surface),
+        section_heading(app, "Appearance"),
         row![
             wheel,
+            help_icon(
+                "Click and drag on the color wheel to pick a custom accent color. \
+                 The selected color is used for buttons, toggles, and other UI accents. \n\n\
+                 Alternatively, click a preset swatch or enter a hex/decimal value in the seed field.",
+                app
+            ),
             column![
-                text("accent color")
-                    .size(ts.label_l.size)
-                    .color(s.on_surface_variant),
+                metadata_text(app, "accent color"),
                 row![
                     seed_chip,
-                    text(hex).size(ts.body_m.size).color(s.on_surface)
+                    primary_text(app, hex)
                 ]
                 .spacing(10)
                 .align_y(iced::Alignment::Center),
@@ -2163,29 +2351,46 @@ pub fn settings(app: &App) -> Element<'_> {
         ]
         .spacing(20)
         .align_y(iced::Alignment::Start),
-        text("mode")
-            .size(ts.label_l.size)
-            .color(s.on_surface_variant),
+        metadata_text(app, "mode"),
         mode_row,
-        text(mode_caption)
-            .size(ts.label_m.size)
-            .color(s.on_surface_variant),
+        metadata_text(app, mode_caption),
     ]
     .spacing(10);
 
     // Network card ---------------------------------------------------------
     let network = column![
-        text("Network").size(ts.title_m.size).color(s.on_surface),
-        toggler(app.settings.system_proxy)
-            .label("set system proxy while connected")
-            .size(28.0)
-            .on_toggle(Message::SystemProxyToggled)
-            .style(t3::switch(s)),
-        toggler(app.settings.kill_switch)
-            .label("kill switch (block traffic if the tunnel dies)")
-            .size(28.0)
-            .on_toggle(Message::KillSwitchToggled)
-            .style(t3::switch(s)),
+        section_heading(app, "Network"),
+        row![
+            toggler(app.settings.system_proxy)
+                .label("set system proxy while connected")
+                .size(28.0)
+                .on_toggle(Message::SystemProxyToggled)
+                .style(t3::switch(s)),
+            // Help icon for system proxy
+            help_icon(
+                "When enabled, MultiTunnel configures the Windows system proxy (WinINET) to route \
+                 HTTP/HTTPS traffic through the tunnel. Requires elevation on first use.",
+                app
+            ),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
+        row![
+            toggler(app.settings.kill_switch)
+                .label("kill switch (block traffic if the tunnel dies)")
+                .size(28.0)
+                .on_toggle(Message::KillSwitchToggled)
+                .style(t3::switch(s)),
+            // Help icon for kill switch
+            help_icon(
+                "When ON and the tunnel dies spontaneously, the system proxy points to a dead port \
+                 (fail-closed) so apps fail instead of leaking traffic. Manual disconnect always restores \
+                 the proxy. Does not affect SOCKS/HTTP port traffic (already fail-closed).",
+                app
+            ),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
         text(
             "on: when the tunnel dies on its own, the system proxy is pointed at a \
              dead local port — apps FAIL instead of silently leaking outside the \
@@ -2198,11 +2403,22 @@ pub fn settings(app: &App) -> Element<'_> {
         .size(ts.body_s.size)
         .color(s.on_surface_variant),
         // S21 (feature o): the fair-share bandwidth scheduler.
-        toggler(app.settings.qos_fair)
-            .label("QoS fair share (stop one app hogging all bandwidth)")
-            .size(28.0)
-            .on_toggle(Message::QosToggled)
-            .style(t3::switch(s)),
+        row![
+            toggler(app.settings.qos_fair)
+                .label("QoS fair share (stop one app hogging all bandwidth)")
+                .size(28.0)
+                .on_toggle(Message::QosToggled)
+                .style(t3::switch(s)),
+            // Help icon for QoS - inline help on hover (iced 0.13: no keyboard focus)
+            help_icon(
+                "When enabled, connections to the same destination share bandwidth equally. \
+                 Prevents a single download from starving other traffic. \
+                 Grouping is by destination domain/IP.",
+                app
+            ),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
         text(
             "on: connections are grouped by the site they talk to; when two or \
              more groups race for a loaded tunnel, each gets an equal share — \
@@ -2219,6 +2435,13 @@ pub fn settings(app: &App) -> Element<'_> {
             text("merge policy")
                 .size(ts.body_m.size)
                 .color(s.on_surface_variant),
+            help_icon(
+                "Controls how new connections are distributed across bonded adapters. \
+                 balanced: least-loaded adapter. round-robin: strict turn-taking. \
+                 priority: fill adapters in order. failover: first adapter only. \
+                 lowest-latency: best RTT adapter.",
+                app
+            ),
             pick_list(
                 MERGE_POLICIES,
                 Some(app.settings.merge_policy.as_str()),
@@ -2320,11 +2543,7 @@ pub fn settings(app: &App) -> Element<'_> {
                     .join(", ")
             )
         };
-        port_exclusion_card = port_exclusion_card.push(
-            text(range_summary)
-                .size(ts.body_s.size)
-                .color(s.on_surface_variant),
-        );
+        port_exclusion_card = port_exclusion_card.push(secondary_text(app, range_summary));
         for (kind, label, port, combo, input) in [
             (
                 LocalPortKind::Socks,
@@ -2396,17 +2615,22 @@ pub fn settings(app: &App) -> Element<'_> {
             }
         }
     } else if let Some(Err(error)) = app.excluded_tcp_port_ranges.as_ref() {
-        port_exclusion_card = port_exclusion_card.push(
-            text(format!("Excluded TCP ranges could not be read: {error}"))
-                .size(ts.body_s.size)
-                .color(s.error),
-        );
+        port_exclusion_card = port_exclusion_card.push(error_text(
+            app,
+            format!("Excluded TCP ranges could not be read: {error}"),
+        ));
     }
     let bond_mode_row = row![
         text("bonding mode")
             .size(ts.body_m.size)
             .color(s.on_surface_variant)
             .width(Length::Fixed(210.0)),
+        help_icon(
+            "per-connection: each TCP connection uses one adapter. stream: bytes of every \
+             connection are split across ALL selected adapters and re-merged on the server. \
+             Requires mt-merge-server daemon on the tunnel server.",
+            app
+        ),
         pick_list(BOND_MODES, Some(app.settings.bond_mode.as_str()), |m| {
             Message::BondModePicked(m.to_string())
         },)
@@ -2422,6 +2646,11 @@ pub fn settings(app: &App) -> Element<'_> {
             .size(ts.body_m.size)
             .color(s.on_surface_variant)
             .width(Length::Fixed(210.0)),
+        help_icon(
+            "Controls verbosity of the Xray engine logs. debug: most verbose. info: normal. \
+             warn: only warnings. error: only errors. off: no engine logs.",
+            app
+        ),
         pick_list(LOG_LEVELS, Some(app.settings.log_level.as_str()), |l| {
             Message::LogLevelPicked(l.to_string())
         },)
@@ -2433,10 +2662,8 @@ pub fn settings(app: &App) -> Element<'_> {
     .spacing(10)
     .align_y(iced::Alignment::Center);
     let advanced = column![
-        text("Advanced").size(ts.title_m.size).color(s.on_surface),
-        text("mux stays OFF by design — it would collapse bonding into one stream per link")
-            .size(ts.body_s.size)
-            .color(s.on_surface_variant),
+        section_heading(app, "Advanced"),
+        secondary_text(app, "mux stays OFF by design — it would collapse bonding into one stream per link"),
         port_field(s, &ts, "SOCKS port (0 = ephemeral)", app.settings.socks_port, Message::SocksPortChanged),
         port_field(s, &ts, "HTTP port (0 = ephemeral)", app.settings.http_port, Message::HttpPortChanged),
         port_exclusion_card,
@@ -2458,16 +2685,31 @@ pub fn settings(app: &App) -> Element<'_> {
         .size(ts.body_s.size)
         .color(s.on_surface_variant),
         log_level_row,
-        toggler(app.settings.allow_lan)
-            .label("allow LAN clients (bind 0.0.0.0 — exposes the proxy)")
-            .size(28.0)
-            .on_toggle(Message::AllowLanToggled)
-            .style(t3::switch(s)),
+        row![
+            toggler(app.settings.allow_lan)
+                .label("allow LAN clients (bind 0.0.0.0 — exposes the proxy)")
+                .size(28.0)
+                .on_toggle(Message::AllowLanToggled)
+                .style(t3::switch(s)),
+            help_icon(
+                "When ON, the SOCKS/HTTP proxy binds to 0.0.0.0 allowing other devices on \
+                 the local network to use this machine as a proxy gateway. SECURITY RISK: \
+                 exposes your tunnel to the local network. Use only on trusted networks.",
+                app
+            ),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
         row![
             text("latency test target")
                 .size(ts.body_m.size)
                 .color(s.on_surface_variant)
                 .width(Length::Fixed(210.0)),
+            help_icon(
+                "Host:port used for latency checks (e.g., 8.8.8.8:53 or cloudflare.com:443). \
+                 The app measures round-trip time to this target to evaluate adapter health.",
+                app
+            ),
             text_input("host:port", &app.settings.probe_target)
                 .on_input(Message::ProbeTargetChanged)
                 .padding(6)
@@ -2481,6 +2723,11 @@ pub fn settings(app: &App) -> Element<'_> {
                 .size(ts.body_m.size)
                 .color(s.on_surface_variant)
                 .width(Length::Fixed(210.0)),
+            help_icon(
+                "HTTP endpoint that returns the client's public IP (e.g., https://api.ipify.org). \
+                 Used by the 'Check exit IP' button to verify the tunnel's egress IP.",
+                app
+            ),
             text_input("http://host/path", &app.settings.exit_probe_url)
                 .on_input(Message::ExitUrlChanged)
                 .padding(6)
@@ -2494,6 +2741,11 @@ pub fn settings(app: &App) -> Element<'_> {
                 .size(ts.body_m.size)
                 .color(s.on_surface_variant)
                 .width(Length::Fixed(210.0)),
+            help_icon(
+                "HTTP endpoint serving a test file for download speed measurement (e.g., \
+                 a 10MB file on a fast CDN). The app downloads this file to measure throughput.",
+                app
+            ),
             text_input("http://host/path", &app.settings.speed_test_url)
                 .on_input(Message::SpeedUrlChanged)
                 .padding(6)
@@ -2507,6 +2759,11 @@ pub fn settings(app: &App) -> Element<'_> {
                 .size(ts.body_m.size)
                 .color(s.on_surface_variant)
                 .width(Length::Fixed(210.0)),
+            help_icon(
+                "HTTP endpoint accepting POST requests for upload speed measurement. \
+                 The app uploads random data to this endpoint to measure upstream throughput.",
+                app
+            ),
             text_input("http://host/path", &app.settings.speed_test_upload_url)
                 .on_input(Message::SpeedUploadUrlChanged)
                 .padding(6)
@@ -2515,33 +2772,64 @@ pub fn settings(app: &App) -> Element<'_> {
         ]
         .spacing(10)
         .align_y(iced::Alignment::Center),
-        text("stream mode splits every connection's bytes across the bonded adapters and merges them on the server (needs the mt-merge-server daemon and an Xray finalRules allow for the merge port on the server — re-run server/setup-xray-reality.sh; falls back to per-connection when unreachable)")
-            .size(ts.body_s.size)
-            .color(s.on_surface_variant),
+        secondary_text(app, "stream mode splits every connection's bytes across the bonded adapters and merges them on the server (needs the mt-merge-server daemon and an Xray finalRules allow for the merge port on the server — re-run server/setup-xray-reality.sh; falls back to per-connection when unreachable)"),
     ]
     .spacing(10);
 
     // Startup card ---------------------------------------------------------
     let startup = column![
-        text("Startup").size(ts.title_m.size).color(s.on_surface),
-        toggler(app.settings.autostart)
-            .label("start with the system")
-            .size(28.0)
-            .on_toggle(Message::AutostartToggled)
-            .style(t3::switch(s)),
+        section_heading(app, "Startup"),
+        row![
+            toggler(app.settings.autostart)
+                .label("start with the system")
+                .size(28.0)
+                .on_toggle(Message::AutostartToggled)
+                .style(t3::switch(s)),
+            help_icon(
+                "When enabled, MultiTunnel launches automatically on user login. \
+                 On Windows, this creates a Run key entry. The app starts minimized to tray \
+                 if 'keep running in the tray when closed' is also enabled.",
+                app
+            ),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
     ]
     .spacing(10);
 
     // Window & tray card (S15, D25; S16 adds always-on-top) -----------------
     let window_tray = column![
-        text("Window & tray")
-            .size(ts.title_m.size)
-            .color(s.on_surface),
-        toggler(app.settings.close_to_tray)
-            .label("keep running in the tray when closed")
-            .size(28.0)
-            .on_toggle(Message::CloseToTrayToggled)
-            .style(t3::switch(s)),
+        section_heading(app, "Window & tray"),
+        row![
+            toggler(app.settings.close_to_tray)
+                .label("keep running in the tray when closed")
+                .size(28.0)
+                .on_toggle(Message::CloseToTrayToggled)
+                .style(t3::switch(s)),
+            help_icon(
+                "When ON, clicking the window close button hides the window to the system tray \
+                 instead of exiting. The tunnel keeps running. Left-click the tray icon to \
+                 reopen; right-click for Quick Settings. Windows only.",
+                app
+            ),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
+        row![
+            toggler(app.settings.always_on_top)
+                .label("keep the window always on top")
+                .size(28.0)
+                .on_toggle(Message::AlwaysOnTopToggled)
+                .style(t3::switch(s)),
+            help_icon(
+                "When ON, the MultiTunnel window stays above all other windows. Also toggleable \
+                 from the title bar's right-click menu. Useful for monitoring the connection \
+                 while working in other applications.",
+                app
+            ),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
         text(
             "on: the ✕ button hides the window into the tray icon — the \
              tunnel keeps running; left-click the icon to reopen, \
@@ -2551,11 +2839,6 @@ pub fn settings(app: &App) -> Element<'_> {
         )
         .size(ts.body_s.size)
         .color(s.on_surface_variant),
-        toggler(app.settings.always_on_top)
-            .label("keep the window always on top")
-            .size(28.0)
-            .on_toggle(Message::AlwaysOnTopToggled)
-            .style(t3::switch(s)),
         text(
             "on: the window floats above all other windows. Also \
              switchable from the title bar's right-click menu. off \
@@ -2575,14 +2858,23 @@ pub fn settings(app: &App) -> Element<'_> {
             .to_string(),
     };
     let diagnostics_card = column![
-        text("Diagnostics")
-            .size(ts.title_m.size)
-            .color(s.on_surface),
-        toggler(app.settings.diagnostics)
-            .label("diagnostics mode (verbose support log)")
-            .size(28.0)
-            .on_toggle(Message::DiagnosticsToggled)
-            .style(t3::switch(s)),
+        section_heading(app, "Diagnostics"),
+        row![
+            toggler(app.settings.diagnostics)
+                .label("diagnostics mode (verbose support log)")
+                .size(28.0)
+                .on_toggle(Message::DiagnosticsToggled)
+                .style(t3::switch(s)),
+            help_icon(
+                "When ON, creates a timestamped log file per session with connection lifecycle \
+                 events, engine output (log level forced to debug), link health, and a redacted \
+                 settings/profile summary. Useful for troubleshooting connection issues. \
+                 Files are stored in the log folder (accessible via 'Open log folder').",
+                app
+            ),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
         text(
             "on: one timestamped file per session in the log folder collects \
              connection lifecycle events, engine output (log level forced to \
@@ -2592,9 +2884,7 @@ pub fn settings(app: &App) -> Element<'_> {
         )
         .size(ts.body_s.size)
         .color(s.on_surface_variant),
-        text(diag_caption)
-            .size(ts.body_s.size)
-            .color(s.on_surface_variant),
+        secondary_text(app, diag_caption),
         m3_button(
             "Open log folder",
             true,
@@ -2602,9 +2892,10 @@ pub fn settings(app: &App) -> Element<'_> {
             Message::OpenLogsFolder,
             app
         ),
-        text("opens the log folder itself — works whether the mode is on or off")
-            .size(ts.label_m.size)
-            .color(s.on_surface_variant),
+        metadata_text(
+            app,
+            "opens the log folder itself — works whether the mode is on or off"
+        ),
     ]
     .spacing(10);
 
@@ -2617,7 +2908,7 @@ pub fn settings(app: &App) -> Element<'_> {
         ("Reset all settings to defaults", true)
     };
     let reset_card = column![
-        text("Reset").size(ts.title_m.size).color(s.on_surface),
+        section_heading(app, "Reset"),
         m3_button(
             reset_label,
             reset_enabled,
@@ -2637,6 +2928,113 @@ pub fn settings(app: &App) -> Element<'_> {
         .color(s.on_surface_variant),
     ]
     .spacing(10);
+
+    // --- UI-D: settings import/export card -------------------------------
+    let io_busy = app.settings_dialog_busy || app.settings_import_busy;
+    let mut ie_card = column![
+        section_heading(app, "Import / Export"),
+        text(
+            "Portable JSON with a versioned header and an explicit field list. \
+             Server credentials live in the profile store and are never part of \
+             this file; machine-specific adapter bindings are excluded too.",
+        )
+        .size(ts.body_s.size)
+        .color(s.on_surface_variant),
+        row![
+            m3_button(
+                if app.settings_dialog_busy {
+                    "Exporting…"
+                } else {
+                    "Export settings…"
+                },
+                !app.settings_dialog_busy,
+                ButtonKind::Tonal,
+                Message::ExportSettings,
+                app
+            ),
+            m3_button(
+                if app.settings_dialog_busy {
+                    "Opening…"
+                } else {
+                    "Import settings…"
+                },
+                !io_busy,
+                ButtonKind::Outlined,
+                Message::ImportSettings,
+                app
+            ),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center),
+    ]
+    .spacing(10);
+
+    if let Some(result) = &app.export_settings_result {
+        let (banner, color) = match result {
+            Ok(message) => (message.clone(), s.on_surface_variant),
+            Err(error) => (format!("settings import/export failed: {error}"), s.error),
+        };
+        ie_card = ie_card.push(text(banner).size(ts.body_s.size).color(color));
+    }
+
+    if let Some(preview) = &app.settings_import_preview {
+        let changed = if preview.changed_fields.is_empty() {
+            "none — the file matches the current settings".to_string()
+        } else {
+            preview.changed_fields.join(", ")
+        };
+        let mut review = column![
+            card_heading(app, "Import preview — confirm before anything is written"),
+            secondary_text(app, format!("file: {}", preview.path)),
+            text(format!(
+                "exported {} by MultiTunnel {} (schema {})",
+                preview.exported_at, preview.app_version, preview.schema_version
+            ))
+            .size(ts.body_s.size)
+            .color(s.on_surface_variant),
+            text(format!("changed fields: {changed}"))
+                .size(ts.body_s.size)
+                .color(s.on_surface),
+            secondary_text(
+                app,
+                "adapter bindings are machine-specific and stay unchanged"
+            ),
+        ]
+        .spacing(4);
+        for warning in &preview.warnings {
+            review = review.push(warning_text(app, format!("warning: {warning}")));
+        }
+        let can_apply = !app.settings_import_busy && !preview.changed_fields.is_empty();
+        review = review.push(
+            row![
+                m3_button(
+                    if app.settings_import_busy {
+                        "Applying…"
+                    } else {
+                        "Apply import"
+                    },
+                    can_apply,
+                    ButtonKind::Filled,
+                    Message::SettingsImportConfirmed,
+                    app
+                ),
+                m3_button(
+                    "Cancel",
+                    !app.settings_import_busy,
+                    ButtonKind::Text,
+                    Message::SettingsImportCancelled,
+                    app
+                ),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+        );
+        ie_card = ie_card.push(
+            container(review)
+                .padding(10)
+                .style(t3::card(s, s.surface_container_high)),
+        );
+    }
 
     let mut col = column![
         container(appearance)
@@ -2663,6 +3061,10 @@ pub fn settings(app: &App) -> Element<'_> {
             .padding(16)
             .style(t3::card(s, s.surface_container_low))
             .width(Length::Fill),
+        container(ie_card)
+            .padding(16)
+            .style(t3::card(s, s.surface_container_low))
+            .width(Length::Fill),
         container(reset_card)
             .padding(16)
             .style(t3::card(s, s.surface_container_low))
@@ -2671,11 +3073,7 @@ pub fn settings(app: &App) -> Element<'_> {
     .spacing(12);
 
     if let Some(t) = &app.settings_status {
-        col = col.push(
-            text(t.clone())
-                .size(ts.body_s.size)
-                .color(s.on_surface_variant),
-        );
+        col = col.push(secondary_text(app, t.clone()));
     }
 
     scaffold(app, "Settings", col.into())
@@ -2716,26 +3114,51 @@ pub fn logs(app: &App) -> Element<'_> {
         ("Auto-scroll: off", ButtonKind::Text)
     };
 
-    let toolbar = row![
-        text("level:")
-            .size(ts.body_m.size)
-            .color(s.on_surface_variant),
-        filter,
-        horizontal_space().width(Length::Fill),
-        m3_button(
-            auto_label,
-            true,
-            auto_kind,
-            Message::LogsAutoscrollToggled,
-            app,
-        ),
-        m3_button("Clear", true, ButtonKind::Text, Message::LogsCleared, app),
-    ]
-    .spacing(8)
-    .align_y(iced::Alignment::Center);
+    let toolbar = {
+        let mut controls = column![row![
+            text("level:")
+                .size(ts.body_m.size)
+                .color(s.on_surface_variant),
+            filter,
+            horizontal_space().width(Length::Fill),
+            m3_button(
+                auto_label,
+                true,
+                auto_kind,
+                Message::LogsAutoscrollToggled,
+                app,
+            ),
+            m3_button("Clear", true, ButtonKind::Text, Message::LogsCleared, app),
+            m3_button("Copy", true, ButtonKind::Text, Message::CopyLogs, app),
+            m3_button(
+                if app.logs_export_busy {
+                    "Exporting…"
+                } else {
+                    "Export Logs…"
+                },
+                !app.logs_export_busy,
+                ButtonKind::Tonal,
+                Message::ExportLogs,
+                app,
+            ),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center)]
+        .spacing(4);
+        if let Some(result) = &app.export_logs_result {
+            let (banner, color) = match result {
+                Ok(message) => (message.clone(), s.on_surface_variant),
+                Err(error) => (format!("log copy/export failed: {error}"), s.error),
+            };
+            controls = controls.push(text(banner).size(ts.body_s.size).color(color));
+        }
+        controls
+    };
 
     let mut lines = column![].spacing(2);
+    let mut visible = 0usize;
     for line in app.logs.iter().filter(|l| app.log_filter.matches(l)) {
+        visible += 1;
         let color = if line.starts_with("ERROR") {
             s.error
         } else if line.starts_with("WARN") {
@@ -2750,12 +3173,13 @@ pub fn logs(app: &App) -> Element<'_> {
                 .width(Length::Fill),
         );
     }
-    if app.logs.is_empty() {
-        lines = lines.push(
-            text("waiting for events…")
-                .size(ts.body_s.size)
-                .color(s.on_surface_variant),
-        );
+    if visible == 0 {
+        let msg = if app.logs.is_empty() {
+            empty_state(app, empty_states::no_logs())
+        } else {
+            empty_state(app, empty_states::no_logs_filtered())
+        };
+        lines = lines.push(msg);
     }
 
     // The viewport: the ONLY scrollable on this screen (the page itself is
@@ -2820,4 +3244,53 @@ pub fn logs(app: &App) -> Element<'_> {
     .height(Length::Fill);
 
     scaffold_fixed(app, "Logs", card.into())
+}
+
+#[cfg(all(test, feature = "mock"))]
+mod tests {
+    use super::*;
+    use crate::{Fixture, Flags, MockService};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn status_empty_fixture_shows_adapter_setup_instead_of_traffic_instructions() {
+        let flags = Flags {
+            fixture: Fixture::NoAdapters,
+            ..Flags::default()
+        };
+        let app = App::init_async(Arc::new(MockService::new_no_adapters()), flags).await;
+        let config = status_empty_state(&app, app.status.as_ref()).unwrap();
+        assert_eq!(config.title, "No network adapters available");
+        assert_eq!(
+            config.hint,
+            Some("Connect a network adapter, then open Adapters to refresh the list.")
+        );
+        assert!(matches!(
+            config.action,
+            Some(("Open Adapters", Message::Screen(Screen::Adapters)))
+        ));
+        drop(status(&app));
+
+        assert!(status_empty_state(&app, None).is_none());
+        let mut snapshot = app.status.clone().unwrap();
+        snapshot.state = ServiceState::Connecting;
+        assert!(status_empty_state(&app, Some(&snapshot)).is_none());
+    }
+
+    #[tokio::test]
+    async fn status_empty_fixture_does_not_replace_default_or_nonempty_status() {
+        let app = App::init_async(Arc::new(MockService::new()), Flags::default()).await;
+        assert!(status_empty_state(&app, app.status.as_ref()).is_none());
+        drop(status(&app));
+
+        let flags = Flags {
+            fixture: Fixture::NoAdapters,
+            ..Flags::default()
+        };
+        let app = App::init_async(Arc::new(MockService::new()), flags).await;
+        assert!(status_empty_state(&app, app.status.as_ref()).is_none());
+
+        let app = App::init_async(Arc::new(MockService::new_no_adapters()), Flags::default()).await;
+        assert!(status_empty_state(&app, app.status.as_ref()).is_none());
+    }
 }

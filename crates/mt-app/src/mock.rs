@@ -69,6 +69,9 @@ struct Inner {
     excluded_ports: Vec<mt_service::TcpPortRange>,
     /// When set, `excluded_tcp_port_ranges` fails with this message.
     exclusion_scan_error: Option<String>,
+    /// Test seam: fail this many upcoming `set_settings` calls.
+    #[cfg(test)]
+    settings_save_failures: usize,
 }
 
 /// The mock backend. Cheap to clone; holds the broadcast hub.
@@ -81,6 +84,15 @@ pub struct MockService {
 impl MockService {
     /// Builds the mock with plausible defaults (settings, profiles, rules).
     pub fn new() -> Self {
+        Self::with_adapters(true)
+    }
+
+    /// Builds the disconnected S29 fixture without adapters or link telemetry.
+    pub fn new_no_adapters() -> Self {
+        Self::with_adapters(false)
+    }
+
+    fn with_adapters(seed_network: bool) -> Self {
         let (tx, _) = broadcast::channel(512);
         let profiles = seed_profiles();
         let active = profiles.first().map(|p| p.id.clone());
@@ -93,11 +105,15 @@ impl MockService {
         // Cellular) — the "one adapter hogs everything" shape the
         // balanced policy exists to fix.
         let settings = SettingsView {
-            bonded_adapters: vec![
-                "mock-wifi".to_string(),
-                "mock-ethernet".to_string(),
-                "mock-cellular".to_string(),
-            ],
+            bonded_adapters: if seed_network {
+                vec![
+                    "mock-wifi".into(),
+                    "mock-ethernet".into(),
+                    "mock-cellular".into(),
+                ]
+            } else {
+                Vec::new()
+            },
             ..SettingsView::default()
         };
         let inner = Inner {
@@ -106,23 +122,38 @@ impl MockService {
             profiles,
             rules: seed_rules(),
             settings,
-            links: seed_links(0),
+            links: if seed_network {
+                seed_links(0)
+            } else {
+                Vec::new()
+            },
             logs: VecDeque::new(),
             up_since: None,
             restarts: 0,
             gen: 0,
             rng: 0x853c_49e6_748f_ea9b,
-            adapters: seed_adapters(),
+            adapters: if seed_network {
+                seed_adapters()
+            } else {
+                Vec::new()
+            },
             occupied_ports: Vec::new(),
             settings_save_error: None,
             excluded_ports: Vec::new(),
             exclusion_scan_error: None,
+            #[cfg(test)]
+            settings_save_failures: 0,
         };
         let svc = Self {
             inner: Arc::new(Mutex::new(inner)),
             tx,
         };
-        svc.log("INFO", "mock: service ready (standalone data)");
+        let ready = if seed_network {
+            "mock: service ready (standalone data)"
+        } else {
+            "mock: service ready (no-adapters fixture)"
+        };
+        svc.log("INFO", ready);
         svc
     }
 
@@ -176,6 +207,12 @@ impl MockService {
 
     fn rng_below(inner: &mut Inner, n: u64) -> u64 {
         Self::rng_next(inner) % n.max(1)
+    }
+
+    /// Test seam: make the next `count` settings saves fail.
+    #[cfg(test)]
+    pub async fn fail_settings_saves(&self, count: usize) {
+        self.inner.lock().await.settings_save_failures += count;
     }
 }
 
@@ -297,71 +334,96 @@ fn seed_links(rng0: u64) -> Vec<LinkStatus> {
 /// (S13) has to reach a realistic-length adapter list, and the Adapters
 /// tab shows the bonded block sorted above the unticked rows.
 fn seed_adapters() -> Vec<mt_service::AdapterView> {
+    let view = |id: &str,
+                name: &str,
+                description: &str,
+                ipv4: &[&str],
+                ipv6: &[&str],
+                if_type: Option<u32>,
+                up: bool| mt_service::AdapterView {
+        id: id.to_string(),
+        name: name.to_string(),
+        description: description.to_string(),
+        ipv4: ipv4.iter().map(|ip| (*ip).to_string()).collect(),
+        up,
+        status_known: true,
+        selected: false, // recomputed from settings on every adapters() call
+        if_type,
+        ipv6: ipv6.iter().map(|ip| (*ip).to_string()).collect(),
+    };
     vec![
-        mt_service::AdapterView {
-            id: "mock-wifi".to_string(),
-            name: "Wi-Fi".to_string(),
-            description: "Mock Wireless-AC adapter".to_string(),
-            ipv4: vec!["192.168.1.42".to_string()],
-            up: true,
-            selected: true, // recomputed from settings on every adapters() call
-        },
-        mt_service::AdapterView {
-            id: "mock-ethernet".to_string(),
-            name: "Ethernet".to_string(),
-            description: "Mock Gigabit PCIe NIC".to_string(),
-            ipv4: vec!["10.0.0.5".to_string(), "169.254.9.9".to_string()],
-            up: true,
-            selected: false,
-        },
-        mt_service::AdapterView {
-            id: "mock-cellular".to_string(),
-            name: "Cellular".to_string(),
-            description: "Mock 5G dongle".to_string(),
-            ipv4: vec!["100.72.14.5".to_string()],
-            up: true,
-            selected: false,
-        },
-        mt_service::AdapterView {
-            id: "mock-bluetooth".to_string(),
-            name: "Bluetooth".to_string(),
-            description: "Mock Bluetooth device (PAN)".to_string(),
-            ipv4: vec![],
-            up: false,
-            selected: false,
-        },
-        mt_service::AdapterView {
-            id: "mock-vethernet-wsl".to_string(),
-            name: "vEthernet (WSL)".to_string(),
-            description: "Mock Hyper-V virtual switch for WSL2".to_string(),
-            ipv4: vec!["172.28.16.1".to_string()],
-            up: true,
-            selected: false,
-        },
-        mt_service::AdapterView {
-            id: "mock-tailscale".to_string(),
-            name: "Tailscale".to_string(),
-            description: "Mock Tailscale virtual NIC".to_string(),
-            ipv4: vec!["100.84.113.77".to_string()],
-            up: true,
-            selected: false,
-        },
-        mt_service::AdapterView {
-            id: "mock-loopback".to_string(),
-            name: "Loopback Pseudo-Interface 1".to_string(),
-            description: "Mock software loopback interface".to_string(),
-            ipv4: vec!["127.0.0.1".to_string()],
-            up: true,
-            selected: false,
-        },
-        mt_service::AdapterView {
-            id: "mock-virtualbox".to_string(),
-            name: "VirtualBox Host-Only".to_string(),
-            description: "Mock VirtualBox host-only adapter".to_string(),
-            ipv4: vec!["192.168.56.1".to_string()],
-            up: false,
-            selected: false,
-        },
+        view(
+            "mock-wifi",
+            "Wi-Fi",
+            "Mock Wireless-AC adapter",
+            &["192.168.1.42"],
+            &["2001:db8::42"],
+            Some(mt_service::IF_TYPE_IEEE80211),
+            true,
+        ),
+        view(
+            "mock-ethernet",
+            "Ethernet",
+            "Mock Gigabit PCIe NIC",
+            &["10.0.0.5", "169.254.9.9"],
+            &[],
+            Some(mt_service::IF_TYPE_ETHERNET_CSMACD),
+            true,
+        ),
+        view(
+            "mock-cellular",
+            "Cellular",
+            "Mock 5G dongle",
+            &["100.72.14.5"],
+            &[],
+            Some(mt_service::IF_TYPE_PPP),
+            true,
+        ),
+        view(
+            "mock-bluetooth",
+            "Bluetooth",
+            "Mock Bluetooth device (PAN)",
+            &[],
+            &[],
+            Some(mt_service::IF_TYPE_ETHERNET_CSMACD),
+            false,
+        ),
+        view(
+            "mock-vethernet-wsl",
+            "vEthernet (WSL)",
+            "Mock Hyper-V virtual switch for WSL2",
+            &["172.28.16.1"],
+            &[],
+            None,
+            true,
+        ),
+        view(
+            "mock-tailscale",
+            "Tailscale",
+            "Mock Tailscale virtual NIC",
+            &["100.84.113.77"],
+            &[],
+            None,
+            true,
+        ),
+        view(
+            "mock-loopback",
+            "Loopback Pseudo-Interface 1",
+            "Mock software loopback interface",
+            &["127.0.0.1"],
+            &["::1"],
+            Some(mt_service::IF_TYPE_SOFTWARE_LOOPBACK),
+            true,
+        ),
+        view(
+            "mock-virtualbox",
+            "VirtualBox Host-Only",
+            "Mock VirtualBox host-only adapter",
+            &["192.168.56.1"],
+            &[],
+            None,
+            false,
+        ),
     ]
 }
 
@@ -423,6 +485,9 @@ impl MtService for MockService {
     async fn connect(&self) {
         let cancel = {
             let mut g = self.inner.lock().await;
+            if g.adapters.is_empty() {
+                return;
+            }
             if matches!(g.state, ServiceState::Connected | ServiceState::Connecting) {
                 return;
             }
@@ -669,6 +734,14 @@ impl MtService for MockService {
     }
 
     async fn set_settings(&self, settings: SettingsView) -> Result<(), String> {
+        #[cfg(test)]
+        {
+            let mut g = self.inner.lock().await;
+            if g.settings_save_failures > 0 {
+                g.settings_save_failures -= 1;
+                return Err("mock settings save failure".to_string());
+            }
+        }
         let mut g = self.inner.lock().await;
         if let Some(error) = &g.settings_save_error {
             return Err(error.clone());

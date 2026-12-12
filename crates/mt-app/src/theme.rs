@@ -14,8 +14,9 @@
 use mt_m3::{state_layer, M3Color, M3Palette, M3Scheme, M3Shape, M3TypeScale, StateLayer};
 use mt_service::SettingsView;
 
-use iced::widget::{button, container, text_input, toggler};
-use iced::{Background, Border, Color, Shadow};
+use crate::{App, Element};
+use iced::widget::{button, container, text, text_input, toggler};
+use iced::{Background, Border, Color, Padding, Shadow};
 
 /// M3 shape scale (const-evaluated from mt-m3).
 const SHAPE: M3Shape = mt_m3::shape();
@@ -647,6 +648,194 @@ pub fn wheel_marker_position(seed: u32, side: f32) -> iced::Point {
     let r = s * side / 2.0;
     let rad = (h - 90.0).to_radians();
     iced::Point::new(side / 2.0 + rad.cos() * r, side / 2.0 + rad.sin() * r)
+}
+
+// ---------------------------------------------------------------------------
+// UI-12: Tooltip system (reusable inline help)
+// ---------------------------------------------------------------------------
+
+/// Creates a tooltip with M3 styling that shows on hover.
+/// Uses iced_widget's built-in Tooltip widget.
+/// Note: iced 0.13 has no widget focus API, so the trigger cannot receive
+/// keyboard focus and this tooltip is hover-only. Enabling the `advanced`
+/// feature would not add focus traversal either (it exposes widget internals,
+/// not a focus manager). Keyboard-relevant help therefore also appears as
+/// visible captions on the Settings screen (UI-12 approach C).
+pub fn tooltip<'a>(
+    content: impl Into<Element<'a>>,
+    tooltip_text: &'a str,
+    app: &App,
+    position: iced::widget::tooltip::Position,
+) -> Element<'a> {
+    let s = app.theme.scheme;
+    let ts = app.theme.ts;
+    let tooltip_content = container(text(tooltip_text).size(ts.body_s.size))
+        .padding(Padding::new(8.0).left(12.0).right(12.0))
+        .style(move |_t| container::Style {
+            background: Some(Background::Color(col(s.inverse_surface))),
+            border: border(SHAPE.small, s.outline, 1.0),
+            text_color: Some(col(s.on_inverse_surface)),
+            shadow: Shadow::default(),
+        });
+
+    iced::widget::tooltip(content, tooltip_content, position).into()
+}
+
+/// Creates a tooltip with default FollowCursor positioning.
+pub fn tooltip_follow<'a>(
+    content: impl Into<Element<'a>>,
+    tooltip_text: &'a str,
+    app: &App,
+) -> Element<'a> {
+    tooltip(
+        content,
+        tooltip_text,
+        app,
+        iced::widget::tooltip::Position::FollowCursor,
+    )
+}
+
+/// A help icon (a "?" glyph) that shows a tooltip on hover.
+/// Returns a non-interactive element that shows help text when hovered.
+/// The trigger is a plain container; iced 0.13 has no focus API, so it
+/// is hover-only and NOT keyboard reachable (documented UI-25 limitation).
+pub fn help_icon<'a>(tooltip_text: &'a str, app: &App) -> Element<'a> {
+    let s = app.theme.scheme;
+    let ts = app.theme.ts;
+    // A plain text container, NOT a button: an iced 0.13 button without an
+    // on_press is styled Status::Disabled, which dims the glyph. The tooltip
+    // trigger only needs hover bounds, so a non-interactive container keeps
+    // the intended on_surface_variant color and does not disturb row layout.
+    let icon = container(text("?").size(ts.label_m.size).color(s.on_surface_variant))
+        .padding(Padding::new(2.0).left(8.0).right(8.0));
+    tooltip_follow(icon, tooltip_text, app)
+}
+
+// Visual hierarchy text style constants for consistent typography across screens.
+// The helpers below wrap this mapping so screens can avoid repeating raw size/color pairs for these roles.
+//
+// M3 type scale roles used:
+//   title_l: Screen titles (top-level page headings)
+//   title_m: Section headings (major sections within a screen)
+//   title_s: Card headings (headings within cards/containers)
+//   body_m:  Primary content text (main readable content)
+//   body_s:  Secondary description text (supporting details)
+//   label_m: Metadata text (labels, captions, small details)
+//   label_s: Small metadata text (very small labels, hints)
+//
+// M3 color roles used:
+//   on_surface:         Primary content, headings
+//   on_surface_variant: Secondary descriptions, metadata, hints
+//   tertiary:           Warning messages
+//   error:              Error messages
+//   primary:            Success messages, primary actions
+
+// ---------------------------------------------------------------------------
+// UI-10: Visual hierarchy - reusable text style helpers
+// ---------------------------------------------------------------------------
+
+/// Creates a screen title (top-level page heading).
+/// Uses M3 display_large equivalent (title_l).
+pub fn screen_title<'a>(app: &App, content: impl Into<String>) -> iced::widget::Text<'a> {
+    let ts = app.theme.ts;
+    let s = app.theme.scheme;
+    text(content.into())
+        .size(ts.title_l.size)
+        .color(s.on_surface)
+}
+
+/// Creates a section heading (major section within a screen).
+/// Uses M3 title_large equivalent (title_m).
+pub fn section_heading<'a>(app: &App, content: impl Into<String>) -> iced::widget::Text<'a> {
+    let ts = app.theme.ts;
+    let s = app.theme.scheme;
+    text(content.into())
+        .size(ts.title_m.size)
+        .color(s.on_surface)
+}
+
+/// Creates a card heading (heading within a card/container).
+/// Uses M3 title_medium equivalent (title_s).
+pub fn card_heading<'a>(app: &App, content: impl Into<String>) -> iced::widget::Text<'a> {
+    let ts = app.theme.ts;
+    let s = app.theme.scheme;
+    text(content.into())
+        .size(ts.title_s.size)
+        .color(s.on_surface)
+}
+
+/// Creates primary content text (main readable content).
+/// Uses M3 body_large equivalent (body_m).
+pub fn primary_text<'a>(app: &App, content: impl Into<String>) -> iced::widget::Text<'a> {
+    let ts = app.theme.ts;
+    let s = app.theme.scheme;
+    text(content.into())
+        .size(ts.body_m.size)
+        .color(s.on_surface)
+}
+
+/// Creates secondary description text (supporting details).
+/// Uses M3 body_medium equivalent (body_s).
+pub fn secondary_text<'a>(app: &App, content: impl Into<String>) -> iced::widget::Text<'a> {
+    let ts = app.theme.ts;
+    let s = app.theme.scheme;
+    text(content.into())
+        .size(ts.body_s.size)
+        .color(s.on_surface_variant)
+}
+
+/// Creates metadata text (labels, captions, small details).
+/// Uses M3 label_large equivalent (label_m).
+pub fn metadata_text<'a>(app: &App, content: impl Into<String>) -> iced::widget::Text<'a> {
+    let ts = app.theme.ts;
+    let s = app.theme.scheme;
+    text(content.into())
+        .size(ts.label_m.size)
+        .color(s.on_surface_variant)
+}
+
+/// Creates small metadata text (very small labels, hints).
+/// Uses M3 label_small equivalent (label_s).
+pub fn small_metadata_text<'a>(app: &App, content: impl Into<String>) -> iced::widget::Text<'a> {
+    let ts = app.theme.ts;
+    let s = app.theme.scheme;
+    text(content.into())
+        .size(ts.label_s.size)
+        .color(s.on_surface_variant)
+}
+
+/// Creates a warning message (non-critical issue).
+/// Uses tertiary color on surface_variant background.
+pub fn warning_text<'a>(app: &App, content: impl Into<String>) -> iced::widget::Text<'a> {
+    let ts = app.theme.ts;
+    let s = app.theme.scheme;
+    text(content.into()).size(ts.body_s.size).color(s.tertiary)
+}
+
+/// Creates an error message (critical issue requiring attention).
+/// Uses error color.
+pub fn error_text<'a>(app: &App, content: impl Into<String>) -> iced::widget::Text<'a> {
+    let ts = app.theme.ts;
+    let s = app.theme.scheme;
+    text(content.into()).size(ts.body_s.size).color(s.error)
+}
+
+/// Creates a success message (positive confirmation).
+/// Uses primary color.
+pub fn success_text<'a>(app: &App, content: impl Into<String>) -> iced::widget::Text<'a> {
+    let ts = app.theme.ts;
+    let s = app.theme.scheme;
+    text(content.into()).size(ts.body_s.size).color(s.primary)
+}
+
+/// Creates a muted/hint text (placeholder, disabled, subtle info).
+/// Uses on_surface_variant at body_s size.
+pub fn hint_text<'a>(app: &App, content: impl Into<String>) -> iced::widget::Text<'a> {
+    let ts = app.theme.ts;
+    let s = app.theme.scheme;
+    text(content.into())
+        .size(ts.body_s.size)
+        .color(s.on_surface_variant)
 }
 
 #[cfg(test)]

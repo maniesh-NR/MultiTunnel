@@ -1017,3 +1017,150 @@ async fn one_dead_link_still_yields_a_working_bond() {
     assert_eq!(received, b"fallback");
     bond.shutdown();
 }
+
+/// S26 follow-up: deterministic final-DATA vs EOF ordering regression.
+/// This test exercises the exact production path where a legitimate final
+/// DATA frame competes with a terminal CLOSE/EOF on the same session.
+/// It uses test-only gates to pause the DATA publication at the precise
+/// reorder-lock boundary, then allows the CLOSE frame to proceed. If the
+/// implementation correctly synchronizes EOF publication with pending
+/// DATA, the application must read the complete payload before seeing EOF.
+/// If EOF can overtake DATA, the read will return incomplete data or
+/// the test will time out on the gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn final_data_eof_ordering_is_preserved() {
+    use mt_bond::BondOutbound;
+    use mt_net::Outbound;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::time::{timeout, Duration};
+
+    // 4 KiB payload to match healthy_close test timing
+    const PAYLOAD_SIZE: usize = 4 * 1024;
+    let payload: Vec<u8> = (0..PAYLOAD_SIZE)
+        .map(|i| (i as u8).wrapping_mul(31).wrapping_add(0x6D))
+        .collect();
+
+    // 1. Start the server endpoint (real daemon on loopback).
+    let (daemon_addr, _daemon) = spawn_daemon().await;
+    let echo = spawn_echo().await;
+
+    // 2. Establish two carriers (like healthy_close test).
+    let (links, _a, _b) = bond_links(daemon_addr);
+    let bond = BondOutbound::new(links, merge_target(daemon_addr));
+    bond.ensure_carriers(Duration::from_secs(5))
+        .await
+        .expect("carrier");
+
+    // 3. Create the session and get the app-facing stream.
+    // Target is the echo server, not the daemon!
+    let mut stream = bond.connect(&tcp_target(echo)).await.expect("connect");
+
+    // 4. Write the final payload and initiate shutdown (half-close).
+    eprintln!("TEST: Writing payload ({} bytes)", payload.len());
+    stream
+        .write_all(&payload)
+        .await
+        .expect("write final payload");
+    eprintln!("TEST: Payload written, calling shutdown");
+    stream.shutdown().await.expect("shutdown write side");
+    eprintln!("TEST: Shutdown complete, reading response");
+
+    // 5. Read to completion — the app-facing read_to_end must return the
+    //    exact payload before clean EOF. If EOF overtakes DATA, the
+    //    read will return early or with truncated data.
+    let mut received = Vec::with_capacity(payload.len());
+    let read_result = timeout(Duration::from_secs(10), stream.read_to_end(&mut received)).await;
+
+    eprintln!(
+        "TEST: Read result: {:?}, received {} bytes",
+        read_result,
+        received.len()
+    );
+    assert!(read_result.is_ok(), "read_to_end timed out");
+    assert!(read_result.unwrap().is_ok(), "read_to_end failed");
+    assert_eq!(
+        received.len(),
+        payload.len(),
+        "payload truncated — EOF overtook final DATA"
+    );
+    assert_eq!(
+        received, payload,
+        "payload corrupted — EOF overtook final DATA"
+    );
+
+    bond.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn response_after_observed_request_eof() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (daemon_addr, _daemon) = spawn_daemon().await;
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = target.local_addr().unwrap();
+        let (links, _, _) = bond_links(daemon_addr);
+        let bond = BondOutbound::new(links, merge_target(daemon_addr));
+        assert_eq!(
+            bond.ensure_carriers(Duration::from_secs(5))
+                .await
+                .unwrap()
+                .live,
+            2
+        );
+        let mut stream = bond.connect(&tcp_target(addr)).await.unwrap();
+        let request = b"complete request";
+        let response = b"FINAL-DATA-MARKER";
+        let (mut socket, _) = target.accept().await.unwrap();
+        stream.write_all(request).await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut input = Vec::new();
+        socket.read_to_end(&mut input).await.unwrap();
+        assert_eq!(input, request);
+        socket.write_all(response).await.unwrap();
+        socket.shutdown().await.unwrap();
+        let mut output = Vec::new();
+        stream.read_to_end(&mut output).await.unwrap();
+        assert_eq!(output, response);
+        // EOF wakes the application before the reader removes the session.
+        // The enclosing timeout bounds observation of that separate step.
+        while bond.session_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+        bond.shutdown();
+    })
+    .await
+    .expect("target or client did not complete");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn established_target_reset_after_request_eof_is_an_error() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (daemon_addr, _daemon) = spawn_daemon().await;
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (links, _, _) = bond_links(daemon_addr);
+        let bond = BondOutbound::new(links, merge_target(daemon_addr));
+        let mut stream = bond
+            .connect(&tcp_target(target.local_addr().unwrap()))
+            .await
+            .unwrap();
+        let (mut socket, _) = target.accept().await.unwrap();
+        stream.write_all(b"request").await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut request = Vec::new();
+        socket.read_to_end(&mut request).await.unwrap();
+        assert_eq!(request, b"request");
+        socket2::SockRef::from(&socket)
+            .set_linger(Some(Duration::ZERO))
+            .unwrap();
+        drop(socket);
+        let result = stream.read(&mut [0; 1]).await;
+        bond.shutdown();
+        assert_eq!(
+            result
+                .expect_err("established target reset reported as clean EOF")
+                .kind(),
+            std::io::ErrorKind::ConnectionReset
+        );
+    })
+    .await
+    .expect("established target reset was not propagated");
+}

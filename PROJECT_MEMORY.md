@@ -425,6 +425,14 @@
   2026-11-20 while CI + 408 loaded local runs were green — if it recurs,
   capture the hung job's logs BEFORE rerunning).
 
+- **UI foundation (Execution 21, 2026-12-08)**: visual hierarchy is helper-only
+  (`theme.rs`: screen_title / section_heading / card_heading / primary_text /
+  secondary_text / metadata_text / small_metadata_text / warning_text /
+  error_text / success_text / hint_text; 55 inline sites converted, 68 helper
+  call sites in total). iced 0.13
+  has NO focus traversal, focus ring or accessibility tree - keyboard
+  accessibility is NOT claimed; an Escape safety net dismisses the topmost
+  overlay one layer per press. `advanced` stays OFF (D35).
 ## Verification Contracts
 
 Every change closes only after ALL of these (CI runs them too):
@@ -432,13 +440,23 @@ Every change closes only after ALL of these (CI runs them too):
 1. `cargo fmt --all -- --check` — clean.
 2. `cargo clippy --workspace --all-targets -- -D warnings` — clean, host AND
    windows-gnu (use cargo/zig-cc shims in `cargo/`).
-3. `cargo test --workspace` — 0 failed (current baseline: 396 tests; E2E rig
-   `tests/e2e_real_xray.rs` gated by `MT_E2E_XRAY=1`).
+3. `cargo test --workspace` - 0 failed (Execution 39 native Windows full rerun:
+   593 passed, 0 failed or ignored; historical Foundation baseline: 588).
+   The preceding run hit the unresolved `mt-bond` deadline tracked in the
+   roadmap. `tests/e2e_real_xray.rs` remains gated by `MT_E2E_XRAY=1`.
 4. Vendored iced tests: 6/0 green.
 5. `cargo zigbuild --release --target x86_64-pc-windows-gnu --workspace` —
    PE32+ ×4 (multitunnel, tray, mt-app, mt-merge-server) + linux ELF.
-6. GUI: `mt-app --smoke` exit 0; visual changes verified in the Xvfb rig
-   (`scripts/gui_drive.py`, pixel-verified, sf=1.0 AND sf=1.5).
+6. GUI: `mt-app --smoke` exit 0 AND a real launch smoke (start the binary,
+   process stays alive with empty stderr, then terminate) - `--smoke` never
+   enters the iced runtime, so layout panics are invisible to it (Execution 21
+   lesson: `empty_state` filled a scrollable axis and crashed only on real
+   launch). Visual changes verified in the Xvfb rig
+   (`scripts/gui_drive.py`, sf=1.0 AND sf=1.5). For S29, retain original
+   PNGs from one verified executable, runtime fixture/screen and Settings
+   scroll evidence, and full file and decoded RGB hashes. These are state
+   captures, not reference-image regression tests. AI-assisted review does
+   not replace the owner's visual acceptance.
 7. GUI-affecting bugs: reproduce FIRST in the rig, fix, re-verify (no symptom
    patches); user-reported crashes get a regression test.
 8. Release: tag `v*` → release.yml; verify assets by download+unzip; record in
@@ -447,7 +465,628 @@ Every change closes only after ALL of these (CI runs them too):
 ## Recent Progress & Git Activity
 
 ```diff
-### Commit: 11f084a - docs: release #30 verified (assets digest+identity checked, notes patched), v0.19.0 confirmed unchanged; STATE next-actions updated (Z User, 2026-12-05)
+### Commit: 8591183 - fix(mt-bond): preserve ordered delivery and terminate failed sessions safely (Execution 53, 2026-12-10)
+diff --git a/crates/mt-bond/src/daemon.rs b/crates/mt-bond/src/daemon.rs
+index dc04426..5741622 100755
+--- a/crates/mt-bond/src/daemon.rs
++++ b/crates/mt-bond/src/daemon.rs
+@@ -24,7 +24,7 @@ use tokio::sync::{mpsc, watch};
+ use mt_net::{Host, ProxyStream, TargetAddr};
+-use crate::endpoint::{Endpoint, Inbound};
++use crate::endpoint::{Endpoint, Inbound, Session}
+@@ -165,12 +165,12 @@ async fn handle_conn(bonds: BondTable, mut conn: TcpStream) -> anyhow::Result<()
+ async fn bond_pumps(endpoint: Arc<Endpoint>, mut new_sessions: mpsc::UnboundedReceiver<u32>) {
+     while let Some(id) = new_sessions.recv().await {
+-        let Some(rx) = endpoint.take_inbound(id) else {
++        let Some((session, rx)) = endpoint.take_inbound(id) else {
+             continue;
+         };
+         let ep = Arc::clone(&endpoint);
+         tokio::spawn(async move {
+-            if let Err(e) = session_pump(ep, id, rx).await {
++            if let Err(e) = session_pump(ep, session, rx).await {
+                 tracing::debug!(session = id, error = %e, "bond session pump ended");
+             }
+         });
+@@ -180,24 +180,57 @@ async fn bond_pumps(endpoint: Arc<Endpoint>, mut new_sessions: mpsc::UnboundedRe
+ /// One session: wait for OPEN → dial → pump bytes both directions.
+ async fn session_pump(
+     endpoint: Arc<Endpoint>,
+-    id: u32,
++    session: Arc<Session>,
+     mut rx: mpsc::UnboundedReceiver<Inbound>,
+ ) -> anyhow::Result<()> {
++    let id = session.id;
+     // 1. The OPEN (always the first in-order delivery).
+-    let target = match rx.recv().await {
++    let first = rx.recv().await;
++    #[cfg(test)]
++    let _ = crate::daemon::ordering_probe::FIRST.try_with(|observer| {
++        if let Some(observer) = observer.take() {
++            let _ = observer.send(match &first {
++                Some(Inbound::Opened(_)) => "OPEN",
++                Some(Inbound::Data(_)) => "DATA",
++                Some(Inbound::Eof(_)) => "EOF",
++                None => "CHANNEL_CLOSED",
++            });
++        }
++    });
++    let target = match first {
+         Some(Inbound::Opened(t)) => t,
+         Some(Inbound::Eof(reason)) => {
+             // Client gave up before the OPEN arrived.
+-            if let Some(s) = endpoint.get_session(id) {
+-                endpoint.close_session(&s, reason, false).await;
+-            }
++            endpoint.close_session(&session, reason, false).await;
++            return Ok(());
++        }
++        Some(Inbound::Data(_)) => {
++            // DATA arrived before OPEN - protocol violation. The session cannot
++            // proceed because we don't have a target to dial. Close the session
++            // and notify the peer so it doesn't wait indefinitely in read_to_end.
++            tracing::warn!(session = id, "DATA arrived before OPEN - closing session");
++            endpoint
++                .close_session(&session, CloseReason::Error, true)
++                .await;
++            return Ok(());
++        }
++        None => {
++            // Channel closed before OPEN arrived - no sender can publish OPEN.
++            // Close the session and notify the peer.
++            tracing::warn!(session = id, "Channel closed before OPEN arrived");
++            endpoint
++                .close_session(&session, CloseReason::Error, true)
++                .await;
+             return Ok(());
+         }
+-        _ => return Ok(()),
+     };
+-    let session = endpoint
+-        .get_session(id)
+-        .ok_or_else(|| anyhow::anyhow!("session {id} vanished before dial"))?;
++    if session.closed()
++        || !endpoint
++            .get_session(id)
++            .is_some_and(|s| Arc::ptr_eq(&s, &session))
++    {
++        return Ok(());
++    }
+     // 2. Dial the real target.
+     let dialed = tokio::time::timeout(crate::endpoint::DIAL_TIMEOUT, dial_target(&target)).await;
+     let stream = match dialed {
+@@ -221,10 +254,12 @@ async fn session_pump(
+     // 3. Upstream pump: inbound (client→server) → target writes. A clean
+     //    client write-close half-closes the target write side so the
+     //    target can finish its response; other reasons abort.
++    let up_session = Arc::clone(&session);
+     let mut up = tokio::spawn(async move {
+         while let Some(msg) = rx.recv().await {
+             match msg {
+                 Inbound::Data(bytes) => {
++                    up_session.account_read(bytes.len());
+                     if target_write.write_all(&bytes).await.is_err() {
+                         return CloseReason::Error;
+                     }
+@@ -321,6 +356,414 @@ async fn gc_loop(bonds: BondTable) {
+     }
+ }
+
++#[cfg(test)]
++pub(crate) mod ordering_probe {
++    use super::*;
++    use crate::frame::Frame;
++    use std::cell::Cell;
++    use std::time::Duration;
++    use tokio::sync::oneshot;
++
++    pub(crate) struct OpenGate {
++        pub claimed: oneshot::Sender<()>,
++        pub resume: oneshot::Receiver<()>,
++        pub enqueued: oneshot::Sender<bool>,
++    }
++
++    tokio::task_local! {
++        pub(crate) static OPEN_GATE: Cell<Option<OpenGate>>;
++        pub(crate) static DATA_ENQUEUE: Cell<Option<oneshot::Sender<bool>>>;
++        pub(crate) static HALF_CLOSE_ENQUEUE: Cell<Option<oneshot::Sender<bool>>>;
++        pub(crate) static FIRST: Cell<Option<oneshot::Sender<&'static str>>>;
++        /// Reports whether the reorder lock was HELD when the OPEN was published.
++        pub(crate) static PUBLISH_LOCK_HELD: Cell<Option<oneshot::Sender<bool>>>;
++    }
++
++    async fn reader(frame: Frame) -> tokio::io::DuplexStream {
++        let (mut wire, reader) = tokio::io::duplex(1024);
++        wire.write_all(&frame.encode_to_vec()).await.unwrap();
++        reader
++    }
++
++    fn target_addr(address: std::net::SocketAddr, defer_pump: bool) -> TargetAddr {
++        TargetAddr {
++            host: if defer_pump {
++                Host::Ip(address.ip())
++            } else {
++                Host::Domain("localhost".into())
++            },
++            port: address.port(),
++        }
++    }
++
++    async fn send_data(endpoint: &Arc<Endpoint>, bond: u32, session: u32, body: &[u8]) {
++        let data = reader(Frame::session(Kind::Data, bond, session, 1, body.to_vec())).await;
++        endpoint.read_ordering_probe(1, data).await.unwrap();
++    }
++
++    async fn close(endpoint: &Arc<Endpoint>, bond: u32, session: u32) {
++        let close = reader(Frame::session(
++            Kind::Close,
++            bond,
++            session,
++            0,
++            vec![CloseReason::Eof as u8],
++        ))
++        .await;
++        endpoint.read_ordering_probe(0, close).await.unwrap();
++    }
++
++    /// Control A / regressions B and C share ONE schedule-explicit body. The
++    /// only variable is WHERE the accepted OPEN is paused:
++    /// - `gated == false`: the OPEN is processed to completion (control A).
++    /// - `gated == true, defer_pump == true`: the OPEN is accepted but not yet
++    ///   published; the pump has not started; a later DATA frame arrives and
++    ///   must be buffered, not consumed first (regression B).
++    /// - `gated == true, defer_pump == false`: same, but the pump is already
++    ///   waiting on the inbound channel (regression C).
++    ///
++    /// The gate lives BEFORE the insert/publication critical section, so it
++    /// never holds the per-session reorder lock across an await. Publication
++    /// itself is synchronous with insertion, which is exactly the invariant
++    /// under test.
++    async fn ordering_probe(defer_pump: bool, gated: bool) {
++        const BOND: u32 = 4048;
++        const SESSION: u32 = 1;
++        const BODY: &[u8] = b"ordered";
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let address = listener.local_addr().unwrap();
++        let endpoint = Endpoint::server(BOND);
++        let (notify, mut notified) = mpsc::unbounded_channel();
++        endpoint.set_session_notifier(notify);
++
++        let open = reader(Frame::session(
++            Kind::Open,
++            BOND,
++            SESSION,
++            0,
++            frame::encode_target(&target_addr(address, defer_pump)),
++        ))
++        .await;
++
++        let (open_task, release, open_result, lock_held) = if gated {
++            let (claimed, gate) = oneshot::channel();
++            let (release, resume) = oneshot::channel();
++            let (enqueued, open_result) = oneshot::channel();
++            let (held_tx, held_rx) = oneshot::channel();
++            let ep = Arc::clone(&endpoint);
++            let handle = tokio::spawn(PUBLISH_LOCK_HELD.scope(
++                Cell::new(Some(held_tx)),
++                OPEN_GATE.scope(
++                    Cell::new(Some(OpenGate {
++                        claimed,
++                        resume,
++                        enqueued,
++                    })),
++                    async move { ep.read_ordering_probe(0, open).await },
++                ),
++            ));
++            gate.await.unwrap();
++            (
++                Some(handle),
++                Some(release),
++                Some(open_result),
++                Some(held_rx),
++            )
++        } else {
++            endpoint.read_ordering_probe(0, open).await.unwrap();
++            (None, None, None, None)
++        };
++
++        assert_eq!(notified.recv().await, Some(SESSION));
++        let (session, rx) = endpoint.take_inbound(SESSION).unwrap();
++
++        let (first_tx, first_rx) = oneshot::channel();
++        let (finished, pump_done) = oneshot::channel();
++        let (waiting, pump_waiting) = oneshot::channel();
++        let (start_pump, wait_to_start) = oneshot::channel();
++        let mut start_pump = Some(start_pump);
++        if !defer_pump {
++            start_pump.take().unwrap().send(()).unwrap();
++        }
++        let ep = Arc::clone(&endpoint);
++        tokio::spawn(FIRST.scope(Cell::new(Some(first_tx)), async move {
++            wait_to_start.await?;
++            let pump = session_pump(ep, session, rx);
++            tokio::pin!(pump);
++            if gated && !defer_pump {
++                // The OPEN reader is paused, no DATA has arrived, and the
++                // pump's first suspension is its actual inbound recv().
++                std::future::poll_fn(|cx| {
++                    use std::future::Future;
++                    assert!(pump.as_mut().poll(cx).is_pending());
++                    std::task::Poll::Ready(())
++                })
++                .await;
++                waiting.send(()).unwrap();
++            }
++            let result = pump.await;
++            let _ = finished.send(());
++            result
++        }));
++
++        if let (Some(handle), Some(release), Some(open_result), Some(lock_held)) =
++            (open_task, release, open_result, lock_held)
++        {
++            // DATA is accepted first: it must wait in the reorder buffer until
++            // the accepted OPEN is published.
++            if !defer_pump {
++                pump_waiting.await.unwrap();
++            }
++            send_data(&endpoint, BOND, SESSION, BODY).await;
++            release.send(()).unwrap();
++            assert!(
++                open_result.await.unwrap(),
++                "the accepted OPEN must be enqueued for the pump"
++            );
++            // Structural guard: the OPEN must be published inside the same
++            // reorder-lock scope as its insert. Publishing after the guard is
++            // released is precisely the defect that lets a concurrent reader
++            // slip a later DATA frame in first.
++            assert!(
++                lock_held.await.unwrap(),
++                "the accepted OPEN must be published while the reorder lock is held"
++            );
++            if let Some(start_pump) = start_pump.take() {
++                start_pump.send(()).unwrap();
++            }
++            handle.await.unwrap().unwrap();
++        } else {
++            send_data(&endpoint, BOND, SESSION, BODY).await;
++        }
++
++        let first = first_rx.await.unwrap();
++        assert_eq!(
++            first, "OPEN",
++            "an accepted OPEN must reach the pump before any DATA, regardless of carrier scheduling"
++        );
++        let (mut stream, _) = listener.accept().await.unwrap();
++        let mut data = [0; BODY.len()];
++        stream.read_exact(&mut data).await.unwrap();
++        assert_eq!(data, BODY);
++        close(&endpoint, BOND, SESSION).await;
++        assert_eq!(
++            stream.read(&mut [0]).await.unwrap(),
++            0,
++            "the target must see EOF after a clean CLOSE"
++        );
++        drop(stream);
++        pump_done.await.unwrap();
++        endpoint.shutdown_handle().send_replace(true);
++    }
++
++    async fn wait_removed(endpoint: &Arc<Endpoint>, session: u32) {
++        tokio::time::timeout(Duration::from_secs(5), async {
++            while endpoint.get_session(session).is_some() {
++                tokio::task::yield_now().await
++            }
++        })
++        .await
++        .expect("session must be reaped after a failed startup");
++    }
++
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn normal_open_data_order_control() {
++        tokio::time::timeout(Duration::from_secs(5), ordering_probe(false, false))
++            .await
++            .expect("ordering probe safety guard expired");
++    }
++
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn accepted_open_must_be_published_before_later_data() {
++        tokio::time::timeout(Duration::from_secs(5), ordering_probe(false, true))
++            .await
++            .expect("ordering probe safety guard expired");
++    }
++
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn queued_open_must_be_first_when_pump_has_not_started() {
++        tokio::time::timeout(Duration::from_secs(5), ordering_probe(true, true))
++            .await
++            .expect("ordering probe safety guard expired");
++    }
++
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn data_before_open_is_a_terminal_startup_failure() {
++        const BOND: u32 = 4051;
++        const SESSION: u32 = 9;
++        let endpoint = Endpoint::server(BOND);
++        endpoint.create_remote_session_for_test(SESSION);
++        let (session, _) = endpoint.take_inbound(SESSION).unwrap();
++        let (tx, rx) = mpsc::unbounded_channel();
++        tx.send(Inbound::Data(b"premature".to_vec())).unwrap();
++        drop(tx);
++        let result = session_pump(Arc::clone(&endpoint), session, rx).await;
++        assert!(
++            result.is_ok(),
++            "the failure is reported through cleanup, not an Err"
++        );
++        wait_removed(&endpoint, SESSION).await;
++    }
++
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn closed_channel_before_open_is_a_terminal_startup_failure() {
++        const BOND: u32 = 4052;
++        const SESSION: u32 = 10;
++        let endpoint = Endpoint::server(BOND);
++        endpoint.create_remote_session_for_test(SESSION);
++        let (session, _) = endpoint.take_inbound(SESSION).unwrap();
++        let (tx, rx) = mpsc::unbounded_channel();
++        drop(tx);
++        let result = session_pump(Arc::clone(&endpoint), session, rx).await;
++        assert!(
++            result.is_ok(),
++            "the failure is reported through cleanup, not an Err"
++        );
++        wait_removed(&endpoint, SESSION).await;
++    }
++
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn a_failed_startup_does_not_block_an_independent_session() {
++        const BOND: u32 = 4053;
++        const BAD: u32 = 1;
++        const GOOD: u32 = 2;
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let address = listener.local_addr().unwrap();
++        let endpoint = Endpoint::server(BOND);
++
++        // Session BAD starts with DATA and must be reaped.
++        endpoint.create_remote_session_for_test(BAD).
++        let (bad_session, _) = endpoint.take_inbound(BAD).unwrap();
++        let (bad_tx, bad_rx) = mpsc::unbounded_channel();
++        bad_tx.send(Inbound::Data(b"bad".to_vec())).unwrap();
++        drop(bad_tx);
++        let ep = Arc::clone(&endpoint).
++        let bad = tokio::spawn(async move { session_pump(ep, bad_session, bad_rx).await });
++
++        // Session GOOD runs the normal OPEN → dial → pump path concurrently.
++        let open = reader(Frame::session(
++            Kind::Open,
++            BOND,
++            GOOD,
++            0,
++            frame::encode_target(&TargetAddr {
++                host: Host::Ip(address.ip()),
++                port: address.port(),
++            }),
++        ))
++        .await.
++        endpoint.read_ordering_probe(0, open).await.unwrap().
++        let (good_session, good_rx) = endpoint.take_inbound(GOOD).unwrap().
++        let ep = Arc::clone(&endpoint).
++        let good = tokio::spawn(async move { session_pump(ep, good_session, good_rx).await });
++
++        let (mut stream, _) = listener.accept().await.unwrap().
++        send_data(&endpoint, BOND, GOOD, b"good").await.
++        let mut data = [0; 4].
++        stream.read_exact(&mut data).await.unwrap().
++        assert_eq!(&data, b"good").
++        close(&endpoint, BOND, GOOD).await.
++        assert_eq!(stream.read(&mut [0]).await.unwrap(), 0).
++        drop(stream).
++
++        bad.await.unwrap().unwrap().
++        wait_removed(&endpoint, BAD).await.
++        good.await.unwrap().unwrap().
++        endpoint.shutdown_handle().send_replace(true).
++    }
++
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn stale_instance_cleanup_preserves_live_replacement() {
++        const BOND: u32 = 4055.
++        const ID: u32 = 12.
++        tokio::time::timeout(Duration::from_secs(5), async {
++            let endpoint = Endpoint::server(BOND).
++            let old = endpoint.create_remote_session_for_test(ID).
++            let (old_owner, old_rx) = endpoint.take_inbound(ID).unwrap().
++
++            // Two terminal paths converge on A before its pump is scheduled.
++            let start = Arc::new(tokio::sync::Barrier::new(2)).
++            let cleanup = |reason| {
++                let ep = Arc::clone(&endpoint).
++                let session = Arc::clone(&old).
++                let start = Arc::clone(&start).
++                tokio::spawn(async move {
++                    start.wait().await.
++                    ep.close_session(&session, reason, false).await.
++                })
++            }.
++            let first = cleanup(CloseReason::Error).
++            let second = cleanup(CloseReason::Refused).
++            first.await.unwrap().
++            second.await.unwrap().
++            assert!(endpoint.get_session(ID).is_none()).
++            assert_eq!(old_rx.len(), 1, "A must receive exactly one terminal event").
++
++            // B has the same numeric ID and has already dialed its target.
++            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap().
++            let target = target_addr(listener.local_addr().unwrap(), true).
++            let open = reader(Frame::session(
++                Kind::Open,
++                BOND,
++                ID,
++                0,
++                frame::encode_target(&target),
++            ))
++            .await.
++            endpoint.read_ordering_probe(0, open).await.unwrap().
++            let replacement = endpoint.get_session(ID).unwrap().
++            assert!(!Arc::ptr_eq(&old, &replacement)).
++            let (owner, rx) = endpoint.take_inbound(ID).unwrap().
++            let pump = tokio::spawn(session_pump(Arc::clone(&endpoint), owner, rx)).
++            let (mut target_stream, _) = listener.accept().await.unwrap().
++
++            // Run the delayed pump with A's actual queued terminal event.
++            session_pump(Arc::clone(&endpoint), old_owner, old_rx)
++                .await
++                .unwrap().
++            assert!(
++                endpoint
++                    .get_session(ID)
++                    .is_some_and(|s| Arc::ptr_eq(&s, &replacement)),
++                "A's delayed pump removed B"
++            ).
++            assert!(!replacement.closed()).
++            send_data(&endpoint, BOND, ID, b"live").await.
++            let mut data = [0; 4].
++            target_stream.read_exact(&mut data).await.unwrap().
++            assert_eq!(&data, b"live").
++            close(&endpoint, BOND, ID).await.
++            assert_eq!(target_stream.read(&mut [0]).await.unwrap(), 0).
++            drop(target_stream).
++            pump.await.unwrap().unwrap().
++            endpoint.shutdown_handle().send_replace(true).
++        })
++        .await
++        .expect("stale-instance test did not finish").
++    }
++
++    /// A malformed OPEN payload cannot ever dial. The session must be reaped
++    /// (and the peer notified) instead of hanging in the pump forever with
++    /// `opened_delivered` already set — the zombie sweep skips those.
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn malformed_open_is_a_terminal_startup_failure() {
++        const BOND: u32 = 4054.
++        const SESSION: u32 = 11.
++        let endpoint = Endpoint::server(BOND).
++        let open = reader(Frame::session(
++            Kind::Open,
++            BOND,
++            SESSION,
++            0,
++            vec![0xFF], // unknown ATYP
++        ))
++        .await.
++        endpoint.read_ordering_probe(0, open).await.unwrap().
++        wait_removed(&endpoint, SESSION).await.
++        endpoint.shutdown_handle().send_replace(true).
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/mt-bond/src/endpoint.rs b/crates/mt-bond/src/endpoint.rs
+index 2fa3a65..49b4419 100755
+--- a/crates/mt-bond/src/endpoint.rs
++++ b/crates/mt-bond/src/endpoint.rs
+@@ -494,6 +494,8 @@ pub(crate) struct Session {
+     /// pump takes it when the new-session notifier fires.
+     inbound_tx: mpsc::UnboundedSender<Inbound>,
+     inbound_rx: Mutex<Option<mpsc::UnboundedReceiver<Inbound>>>,
++    #[cfg(test)]
++    close_rx_after_next_data: AtomicBool,
+     /// Bytes queued for the app that the app has not read yet.
+     backlog: AtomicUsize,
+     /// Server-side: session creation time (pending-open zombie sweep).
+@@ -521,6 +523,34 @@ struct AckCoalescer {
+     last_sent: u64,
+ }
+
++#[derive(Default)]
++struct SessionRegistry {
++    active: HashMap<u32, Arc<Session>>,
++    // Only final CLOSE tasks inside their bounded delivery window. Reusing
++    // an ID revokes the previous task's permission to enqueue, permanently.
++    pending_close: HashMap<u32, Arc<Session>>,
++}
++
++fn owns(map: &HashMap<u32, Arc<Session>>, session: &Arc<Session>) -> bool {
++    map.get(&session.id)
++        .is_some_and(|owner| Arc::ptr_eq(owner, session))
++}
++
++impl SessionRegistry {
++    fn insert(&mut self, session: &Arc<Session>) {
++        self.pending_close.remove(&session.id);
++        self.active.insert(session.id, Arc::clone(session));
++    }
++
++    fn remove_active(&mut self, session: &Arc<Session>) -> bool {
++        if !owns(&self.active, session) {
++            return false;
++        }
++        self.active.remove(&session.id);
++        true
++    }
++}
++
+ impl Session {
+     fn new(id: u32) -> Arc<Self> {
+         let (tx, rx) = mpsc::unbounded_channel();
+@@ -532,6 +562,8 @@ impl Session {
+             last_progress: Mutex::new(Instant::now()),
+             inbound_tx: tx,
+             inbound_rx: Mutex::new(Some(rx)),
++            #[cfg(test)]
++            close_rx_after_next_data: AtomicBool::new(false),
+             backlog: AtomicUsize::new(0),
+             created: Mutex::new(None),
+             ack_coalesce: Mutex::new(AckCoalescer::default()),
+@@ -629,7 +661,7 @@ pub(crate) struct Endpoint {
+     /// S14: assignment/inbound rate EWMA state (sweeper-written,
+     /// pick_carrier-read).
+     rates: Mutex<RateState>,
+-    sessions: Mutex<HashMap<u32, Arc<Session>>>,
++    sessions: Mutex<SessionRegistry>,
+     /// Monotonic LOCAL session id (client side; starts at 1).
+     next_session_id: AtomicU32,
+     /// Server mode: notifies the daemon pump of newly announced sessions.
+@@ -675,7 +707,7 @@ impl Endpoint {
+             rr: AtomicU64::new(0),
+             carrier_policy,
+             rates: Mutex::new(RateState::default()),
+-            sessions: Mutex::new(HashMap::new()),
++            sessions: Mutex::new(SessionRegistry::default()),
+             next_session_id: AtomicU32::new(1),
+             new_session_tx: Mutex::new(None),
+             shutdown,
+@@ -706,7 +738,7 @@ impl Endpoint {
+             rr: AtomicU64::new(0),
+             carrier_policy: mt_net::MergePolicy::Balanced,
+             rates: Mutex::new(RateState::default()),
+-            sessions: Mutex::new(HashMap::new()),
++            sessions: Mutex::new(SessionRegistry::default()),
+             next_session_id: AtomicU32::new(1),
+             new_session_tx: Mutex::new(None),
+             shutdown,
+@@ -987,6 +1019,18 @@ impl Endpoint {
+             .cloned()
+     }
+
+
+[lines truncated for brevity; see full diff in checkpoint 53]
+diff --git a/crates/mt-bond/src/outbound.rs b/crates/mt-bond/src/outbound.rs
+index a14e25b..85e7078 100755
+--- a/crates/mt-bond/src/outbound.rs
++++ b/crates/mt-bond/src/outbound.rs
+@@ -252,7 +252,7 @@ impl BondOutbound {
+         budget: Duration,
+     ) -> anyhow::Result<BondStream> {
+         self.ensure_carriers(budget).await?;
+-        let (session, rx) = self.endpoint.open_local_session();
++        let (session, rx) = self.endpoint.open_local_session()?;
+         self.endpoint.open_remote(&session, target).await?;
+         Ok(BondStream {
+             endpoint: Arc::clone(&self.endpoint),
+```
 diff --git a/harness/memory/LEDGER.md b/harness/memory/LEDGER.md
 index 6aba3a7..ea10e84 100755
 --- a/harness/memory/LEDGER.md
@@ -475,7 +1114,7 @@ index 637909e..ce2c842 100755
 +  API (4708 chars, the v0.18.0 notes format). v0.19.0 re-audited
 +  UNCHANGED: tag → 8f51e58, 3 assets, digests match the 2026-12-02
 +  LEDGER record (zip 903a6154…, x86_64 9e300757…, aarch64 36c21a3b…).
- 
+
  ## Next actions
 -1. Verify release run #30 (the v0.19.1 tag push): both legs green,
 -   release published with 3 assets; download-verify the zip (exes must
@@ -494,7 +1133,7 @@ index 637909e..ce2c842 100755
     empty-commit retrigger each time.
 -3. Backup ritual (harness/backup.sh s26-closeout) + push after the
 -   docs PR merges; update_memory.py at session close.
- 
+
  ## Watch items (updated)
 -- Disk: 9.9G rootfs — target/ debug tree ~6.6G; clean
 -  target/debug/incremental before big rebuilds (hit ENOSPC during the
@@ -700,7 +1339,7 @@ index 3aace5d..637909e 100755
 @@ -1,60 +1,59 @@
 -# STATE — rewritten at the end of every stage. Last update: S23 (open-log-folder os-error-50 fix + reset-to-defaults + changelog-research pass; PR flow)
 +# STATE — rewritten at the end of every stage. Last update: S26 closeout + v0.19.1 release correction (2026-12-05)
- 
+
  ## Current position
 -- Stage: S23 IMPLEMENTED, all local gates green, delivered as the PR
 -  `s23-open-folder-reset-perf` requesting @copilot review (the user's
@@ -749,7 +1388,7 @@ index 3aace5d..637909e 100755
 +  said 0.18.0 — the bump-before-tag convention was missed in the S26
 +  rush; every previous release bumped first: v0.17.0→cae3f87,
 +  v0.18.0→f12e013).
- 
+
 -## Prior stages (compressed)
  ## Next actions
 -1. Tag v0.13.0 → release.yml; watch the run; verify assets by
@@ -790,7 +1429,7 @@ index 3aace5d..637909e 100755
 +- The CI retrigger convention: empty commit on the branch (GitHub's
 +  rerun-failed-jobs stays unused — repo rule since S26).
 +- rig coordinate discipline unchanged; z-ai CLI quirks unchanged.
- 
+
 -## Watch items (unchanged unless noted)
 -- Disk: 9.9G rootfs — the release zigbuild + debug trees TOGETHER do not
 -  fit; clean /tmp/mt-target/debug before release builds (hit ENOSPC +
@@ -3496,7 +4135,7 @@ index ad02c58..134e0b1 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -1942,7 +1942,7 @@ dependencies = [
- 
+
  [[package]]
  name = "mt-app"
 -version = "0.18.0"
@@ -3505,7 +4144,7 @@ index ad02c58..134e0b1 100644
   "async-trait",
   "iced",
 @@ -2054,7 +2054,7 @@ dependencies = [
- 
+
  [[package]]
  name = "multitunnel"
 -version = "0.18.0"
@@ -3519,11 +4158,11 @@ index e229347..52958fa 100755
 +++ b/Cargo.toml
 @@ -18,7 +18,7 @@ members = ["crates/*"]
  resolver = "2"
- 
+
  [workspace.package]
 -version = "0.18.0"
 +version = "0.19.1"
- 
+
  [lib]
  name = "multitunnel"
 

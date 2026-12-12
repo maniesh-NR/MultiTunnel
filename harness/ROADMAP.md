@@ -570,3 +570,191 @@ D33) + the D.6/D.7 closeout (D34). The run #169 domain_targets wedge
 (S19-documented flake) was retriggered by the established empty-commit
 ritual (7a28b36 — GitHub's rerun-failed-jobs stays unused per repo
 convention); #170 4/4 green.
+
+## S26 follow-up - mt-bond integration deadlines `[ ]`
+
+- **Intermittent failure with unresolved cause.** In Execution 40 the normal
+  integration suite reproduced the 60-second `domain_targets_dial_through_the_daemon`
+  timeout. Four isolated executions passed. The serialized suite passed that
+  test but hit the separate 25-second deadline in
+  `healthy_close_completes_well_inside_the_grace_period`. Serialization did
+  not establish suite reliability.
+- Execution 38 and 39 initial workspace runs also hit the domain-target
+  timeout; the completed Execution 39 full rerun passed 593 tests. These
+  passes do not establish a fix, and no evidence links the failures to S29.
+- Evidence: `multitunnel-checkpoint-38-fixture-remediation`,
+  `multitunnel-checkpoint-39-status-empty-state-remediation`, and
+  `multitunnel-checkpoint-40-precommit-audit/04-timeout/`.
+- **S26 transport remediation (Execution 53, commit 8591183):** terminal
+  handoff + session ownership correction. Failed OPEN/DATA handoff claims
+  terminal state under reorder guard; async finish_close(Error, true) after
+  release; DATA backlog reserved before enqueue, rolled back on failure;
+  instance-specific ownership (pump retains Arc<Session>; cleanup uses
+  Arc::ptr_eq); SessionRegistry with active/pending_close maps, atomic
+  conditional removal; session ID allocator stops at zero (try_update), fresh
+  bond on exhaustion; upstream pump calls account_read on DATA dequeue.
+  12 focused regressions (7 ordering + 3 handoff wire + 1 stale cleanup + 1
+  stale writer). Mutation protection: lock-held assertion. Windows 600/600,
+  WSL 633/633, mt-bond integration 11/11 both platforms. Linux Clippy
+  unavailable; Ubuntu smoke blocked by WSL ERROR_NO_SYSTEM_RESOURCES.
+- **Execution 56 half-close truncation fix (commit 732b2c0):** the CLOSE frame
+  handler sent local EOF before the downstream pump completed, silently
+  truncating server response data. Fixed by deferring application-visible EOF
+  until downstream pump completes: CLOSE handler notifies session pump via
+  half_close_notify; upstream pump drains pending DATA, then shuts down
+  target_write (the 10 ms yield in the first cut was removed in Execution 57:
+  awaiting each write_all already orders the bytes before FIN);
+  final EOF sent by session pump after
+  downstream pump returns. New deterministic regression test
+  `final_data_eof_ordering_is_preserved` (4 KiB payload) validates complete
+  response delivery before clean EOF. All 11 existing integration tests +
+  new regression + 12 S26 focused regressions pass. Windows and WSL workspace
+  tests pass; fmt/clippy/release clean.
+- **Execution 58 transmission-completion invariant (commit 4009922):**
+  completion now requires a monotonic cumulative-ACK frontier to reach the
+  sealed sequence boundary (replay-map emptiness is no longer trusted),
+  grace expiry with unconfirmed DATA emits CLOSE(Error), admission/seal are
+  linearized, and confirmed sequences cannot be resurrected by replay.
+  Review follow-ups: a truncated half-close delivers a local terminal
+  Error, a truncated forward stream aborts the target socket instead of
+  sending a clean FIN, and unadmitted ACKs are ignored. Deterministic
+  red/green for the replay-owned tail, grace expiry, half-close expiry
+  and target abort. E56's "0/17" diagnostic claim is retracted (its
+  fixture never reached a responding target; the real-target
+  EOF-conditioned 17-byte control passes). Windows workspace 615/0;
+  Linux mt-bond 58/0 lib + 14/14 integration; fmt/diff/clippy/release
+  clean. Linux full-workspace local attempts hit only the documented S17
+  socks-probe timing flake (passes 5/5 isolated, 207/207 package-scope).
+- **Execution 60 AsyncWrite cancellation remediation (commit 7aed817):**
+  BondStream separates payload-free capacity reservation from synchronous
+  acceptance; cancelled pending writes commit nothing, returned counts
+  always describe the current buffer, and flush/shutdown never drain
+  unaccepted bytes. Gated-queue regressions cover cancel/shorter, flush,
+  shutdown, repeated polling, partial acceptance and termination; E58
+  transmission invariants preserved. Windows workspace 621/0;
+  local Linux not re-run (disk-full) - hosted Ubuntu CI on this head is
+  the Linux gate. S26 remains OPEN pending final acceptance.
+- S26 follow-up remains OPEN pending exact-candidate hosted verification.
+- Next: hosted CI on Foundation PR; if green, merge; if deadline recurs,
+  obtain phase timing and correlate events. Linux Clippy and Ubuntu smoke
+  gaps to be addressed in hosted CI.
+
+## S29 - UI foundation: visual hierarchy + keyboard safety net (Execution 21) `[x]`
+
+Foundation implementation and documented visual acceptance complete. This
+status does not establish merge or release readiness.
+
+Scope: UI-10 (systematic visual hierarchy), UI-25 (keyboard/accessibility) and
+UI-12 (help approach decision), on `feat/ui-foundation-phase` atop `ea82c94`.
+The same commit also completes UI-07: `ea82c94` references
+`empty_states::no_adapters_status()` / `no_adapters()` but does not define the
+`empty_states` module, so that commit does not build on its own. The
+`empty_states` module, the Servers/Routing/Logs/Status integrations and the
+`Length::Shrink` fix below land here; `ea82c94` is not a buildable "UI-07
+complete" point.
+
+### UI-10 - visual hierarchy
+- Shared helpers in `crates/mt-app/src/theme.rs`: `screen_title`,
+  `section_heading`, `card_heading`, `primary_text`, `secondary_text`,
+  `metadata_text`, `small_metadata_text`, `warning_text`, `error_text`,
+  `success_text`, `hint_text`. Each returns `iced::widget::Text` carrying one
+  M3 type-scale role and one M3 color role.
+- 55 inline `text(...).size(...).color(...)` sites in `screens.rs` were replaced
+  by helper calls; `screens.rs` now has 68 helper call sites in total (some
+  predate the conversion, e.g. in the UI-07 empty state). Both screen
+  scaffolds render `screen_title`.
+- Intended visual deltas from the conversion: screen titles moved from
+  `headline_s` to `title_l`; the Status card's profile and meta lines are now
+  neutral body text (the `state` headline above them keeps the state color, so
+  status is not colour-only); the Edit dialog's REALITY label moved from
+  `label_l` to `label_m`.
+- Helpers take `impl Into<String>` so content is owned; the first cut returned
+  `Text<'a>` tied to a borrowed `&str` and hit E0515 at the scaffold return.
+- Component-internal labels (buttons, chips, table cells, graph labels) keep
+  their widget styles; the converted roles no longer carry arbitrary pairs.
+
+### UI-25 - keyboard safety net
+- iced 0.13 has NO widget focus traversal, NO focus-ring API and NO
+  accessibility tree (no AccessKit in iced 0.13.1). Tab/Shift-Tab order, focus
+  visibility and accessible names are therefore NOT implementable through
+  public APIs in this version - documented, not claimed as done.
+- Implemented: `Message::Escape` dismisses the topmost overlay (window menu,
+  Edit dialog, settings-import preview, paste preview) or disarms the
+  two-click reset, exactly one layer per press; wired via
+  `iced::event::listen_with` on `KeyPressed` Escape. Tests:
+  `escape_dismisses_one_overlay_per_press`, `escape_cancels_edit_and_import_preview`.
+
+### UI-12 - help approach decision (D35)
+- A (existing public APIs: tooltips + help icons) and C (inline accessible
+  help) are the same shipped path; B (enable `advanced`) was rejected because it
+  exposes widget internals but adds no focus manager. The tooltip comments were
+  corrected: the help trigger is hover-only and NOT keyboard reachable.
+
+### Critical GUI crash fixed
+- `empty_state` used `height(Length::Fill)` inside page scrollables; iced
+  panics ("scrollable content must not fill its vertical scrolling axis") on a
+  real GUI launch (Status screen, no adapters). `--smoke` never enters the iced
+  runtime, so it could not catch this. Changed to `Length::Shrink` with a comment.
+
+### Verification (2026-12-08)
+- `cargo fmt --all -- --check` clean; `git diff --check` clean (CRLF warnings only).
+- `cargo test --workspace`: 588 passed, 0 failed (584 baseline + 4 Escape tests).
+- `cargo clippy --workspace --all-targets`: clean.
+- `cargo build --release --workspace`: succeeded.
+- `mt-app --smoke`: exit 0 (debug and release); real GUI launch: process alive
+  8-10 s with empty stderr (debug and release).
+- Keyboard traversal / accessible names: NOT verified by GUI testing - not
+  possible in iced 0.13; documented limitation.
+- The Xvfb check was deferred on this Windows host at the time. The
+  Execution 39 follow-up below supplies both scales.
+
+- Independent acceptance: PASS after two read-only audit rounds. Fixed from the
+  audits: Escape keeps an in-flight settings-import preview and a saving Edit
+  draft (tests `escape_keeps_import_preview_while_apply_in_flight`,
+  `escape_keeps_edit_dialog_while_saving`); `help_icon` is a non-interactive
+  container (a button without `on_press` renders Disabled in iced 0.13) and
+  every icon sits in a row beside its control; a duplicate always-on-top switch
+  introduced by the row wrap was removed. Open Low/Info: paste text survives a
+  paste-preview Escape, Escape auto-repeat dismisses one layer per tick, and
+  72 inline `.size(ts.*)` sites remain in `screens.rs` - mostly component-internal
+  labels (buttons, chips, table cells, graph labels) that the convention exempts,
+  plus some secondary-role body text not yet converted (follow-up, not a defect).
+
+### Executions 38–43 — verification follow-up and acceptance
+
+- `e40e65841cff2f094601e6ad37e14bfa1777a78f` adds the standalone
+  `mt-app --fixture no-adapters` startup state. The dedicated Status card
+  requires a loaded disconnected snapshot, an empty adapter list and bonded
+  selection, and no links. Default mock and real-service Status retain their
+  existing layouts and behavior.
+- The documented follow-up is the two-scale visual check for Foundation Status
+  and Settings, using deterministic mock states. S29 does not specify an
+  equivalent dedicated production hardware-loss layout. The original UI-07
+  Status integration remains in place; production hardware-loss or
+  reappearance behavior was not verified by these captures.
+- Execution 39 preserved eight original PNGs: default Status, no-adapters
+  Status, Settings initial and Settings scrolled, at 1920×1440 (1.0) and
+  2080×1750 (1.5). All use one ELF, SHA-256
+  `29e7babcf9ae66674855e64ee64f5119c5857c9df3ade14e4c832b6ec6fc0e93`.
+  Execution 40 reverified runtime identity, hashes and dimensions. All eight
+  decoded RGB hashes are distinct; six images match Execution 38 exactly
+  after decoding. The owner-supplied independent AI-assisted review passed
+  8/8. The originals and evidence matrix are in
+  `multitunnel-checkpoint-39-status-empty-state-remediation`.
+- The rig records executable/argv, runtime screen, current-run coordinates
+  and Settings offsets, verifies PNGs and checks for duplicates. Its :99 display
+  and Linux dependencies are host assumptions; window matching uses title and
+  viewability. It is not reference-image regression or interaction testing.
+  Source and tests establish the Open Adapters dispatch and enumeration, not
+  a replayed GUI click or adapter reappearance.
+- Native validation passed on the completed 593-test rerun; the initial
+  failures remain tracked under the S26 follow-up above. See
+  `multitunnel-checkpoint-40-precommit-audit` for the independent audit and
+  `multitunnel-checkpoint-41-commit-and-reconciliation` for the commit record.
+- **Closure:** in Execution 42 the owner confirmed personal inspection and
+  acceptance of all eight original Execution 39 PNGs at both scales, separate
+  from the independent AI-assisted 8/8 review. The verbatim confirmation is
+  preserved in `multitunnel-checkpoint-42-foundation-closeout-audit/01-initial/owner-acceptance.txt`.
+  Execution 43 records closure within the verified fixture scope. UI-25
+  remains Escape-only overlay dismissal; full keyboard accessibility and the
+  existing non-blocking UI follow-ups remain deferred.

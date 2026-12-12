@@ -24,7 +24,7 @@ use tokio::sync::{mpsc, watch};
 
 use mt_net::{Host, ProxyStream, TargetAddr};
 
-use crate::endpoint::{Endpoint, Inbound};
+use crate::endpoint::{Endpoint, Inbound, Session};
 use crate::frame::{self, CloseReason, Kind};
 
 /// A bond with no live carriers for this long is garbage-collected.
@@ -52,6 +52,16 @@ fn tune_wan_stream(stream: &TcpStream) {
     // its errors are advisory here (documented in TUNED_SOCKET_BUFS).
     let _ = sock.set_send_buffer_size(TUNED_SOCKET_BUFS);
     let _ = sock.set_recv_buffer_size(TUNED_SOCKET_BUFS);
+}
+
+/// E58: arm an abortive teardown for a target whose forward stream was
+/// truncated (client CLOSE(Error)/write failure). SO_LINGER=0 makes the
+/// eventual socket close send RST instead of FIN, so the target cannot
+/// mistake a partial request for a cleanly completed one. Best-effort:
+/// the read half is dropped (or aborted) by the caller right after this.
+fn abort_target(target_write: &tokio::net::tcp::OwnedWriteHalf) {
+    let sock = socket2::SockRef::from(target_write.as_ref());
+    let _ = sock.set_linger(Some(std::time::Duration::ZERO));
 }
 
 /// Poison-tolerant lock (repo rule).
@@ -165,12 +175,12 @@ async fn handle_conn(bonds: BondTable, mut conn: TcpStream) -> anyhow::Result<()
 /// and spawns one pump per session.
 async fn bond_pumps(endpoint: Arc<Endpoint>, mut new_sessions: mpsc::UnboundedReceiver<u32>) {
     while let Some(id) = new_sessions.recv().await {
-        let Some(rx) = endpoint.take_inbound(id) else {
+        let Some((session, rx)) = endpoint.take_inbound(id) else {
             continue;
         };
         let ep = Arc::clone(&endpoint);
         tokio::spawn(async move {
-            if let Err(e) = session_pump(ep, id, rx).await {
+            if let Err(e) = session_pump(ep, session, rx).await {
                 tracing::debug!(session = id, error = %e, "bond session pump ended");
             }
         });
@@ -180,24 +190,57 @@ async fn bond_pumps(endpoint: Arc<Endpoint>, mut new_sessions: mpsc::UnboundedRe
 /// One session: wait for OPEN → dial → pump bytes both directions.
 async fn session_pump(
     endpoint: Arc<Endpoint>,
-    id: u32,
+    session: Arc<Session>,
     mut rx: mpsc::UnboundedReceiver<Inbound>,
 ) -> anyhow::Result<()> {
+    let id = session.id;
     // 1. The OPEN (always the first in-order delivery).
-    let target = match rx.recv().await {
+    let first = rx.recv().await;
+    #[cfg(test)]
+    let _ = crate::daemon::ordering_probe::FIRST.try_with(|observer| {
+        if let Some(observer) = observer.take() {
+            let _ = observer.send(match &first {
+                Some(Inbound::Opened(_)) => "OPEN",
+                Some(Inbound::Data(_)) => "DATA",
+                Some(Inbound::Eof(_)) => "EOF",
+                None => "CHANNEL_CLOSED",
+            });
+        }
+    });
+    let target = match first {
         Some(Inbound::Opened(t)) => t,
         Some(Inbound::Eof(reason)) => {
             // Client gave up before the OPEN arrived.
-            if let Some(s) = endpoint.get_session(id) {
-                endpoint.close_session(&s, reason, false).await;
-            }
+            endpoint.close_session(&session, reason, false).await;
             return Ok(());
         }
-        _ => return Ok(()),
+        Some(Inbound::Data(_)) => {
+            // DATA arrived before OPEN - protocol violation. The session cannot
+            // proceed because we don't have a target to dial. Close the session
+            // and notify the peer so it doesn't wait indefinitely in read_to_end.
+            tracing::warn!(session = id, "DATA arrived before OPEN - closing session");
+            endpoint
+                .close_session(&session, CloseReason::Error, true)
+                .await;
+            return Ok(());
+        }
+        None => {
+            // Channel closed before OPEN arrived - no sender can publish OPEN.
+            // Close the session and notify the peer.
+            tracing::warn!(session = id, "Channel closed before OPEN arrived");
+            endpoint
+                .close_session(&session, CloseReason::Error, true)
+                .await;
+            return Ok(());
+        }
     };
-    let session = endpoint
-        .get_session(id)
-        .ok_or_else(|| anyhow::anyhow!("session {id} vanished before dial"))?;
+    if session.closed()
+        || !endpoint
+            .get_session(id)
+            .is_some_and(|s| Arc::ptr_eq(&s, &session))
+    {
+        return Ok(());
+    }
     // 2. Dial the real target.
     let dialed = tokio::time::timeout(crate::endpoint::DIAL_TIMEOUT, dial_target(&target)).await;
     let stream = match dialed {
@@ -217,28 +260,108 @@ async fn session_pump(
             return Ok(());
         }
     };
-    let (mut target_read, mut target_write) = stream.into_split();
+    let (mut target_read, target_write) = stream.into_split();
+    // `forget()` on the abort path suppresses tokio's Drop-time FIN, so an
+    // abortive close can actually send RST (see `abort_target`).
+    let mut target_write = Some(target_write);
     // 3. Upstream pump: inbound (client→server) → target writes. A clean
     //    client write-close half-closes the target write side so the
     //    target can finish its response; other reasons abort.
+    //    Also watches for half_close_notify from the peer's CLOSE(Eof).
+    let up_session = Arc::clone(&session);
+    let up_session_notify = Arc::clone(&session);
     let mut up = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            match msg {
-                Inbound::Data(bytes) => {
-                    if target_write.write_all(&bytes).await.is_err() {
-                        return CloseReason::Error;
+        let mut half_close_received = false;
+        loop {
+            tokio::select! {
+                msg = rx.recv() => {
+                    match msg {
+                        Some(Inbound::Data(bytes)) => {
+                            eprintln!("UP: received DATA {} bytes", bytes.len());
+                            up_session.account_read(bytes.len());
+                            let tw = target_write.as_mut().expect("target write side");
+                            if tw.write_all(&bytes).await.is_err() {
+                                eprintln!("UP: write_all failed");
+                                abort_target(tw);
+                                if let Some(tw) = target_write.take() {
+                                    tw.forget();
+                                }
+                                return CloseReason::Error;
+                            }
+                            eprintln!("UP: write_all ok");
+                        }
+                        Some(Inbound::Opened(_)) => continue,
+                        Some(Inbound::Eof(reason)) => {
+                            eprintln!("UP: received Inbound::Eof");
+                            // E58: only a clean end may produce a FIN. A
+                            // truncated/aborted forward stream must look
+                            // aborted to the target (RST), never like a
+                            // complete request that ended cleanly.
+                            if reason == CloseReason::Eof {
+                                let tw = target_write.as_mut().expect("target write side");
+                                let _ = tw.shutdown().await;
+                            } else if let Some(tw) = target_write.take() {
+                                abort_target(&tw);
+                                tw.forget();
+                            }
+                            return reason;
+                        }
+                        None => {
+                            eprintln!("UP: channel closed");
+                            let tw = target_write.as_mut().expect("target write side");
+                            let _ = tw.shutdown().await;
+                            return CloseReason::Eof;
+                        }
                     }
                 }
-                Inbound::Opened(_) => continue,
-                Inbound::Eof(reason) => {
-                    let _ = target_write.shutdown().await;
-                    return reason;
+                _ = up_session_notify.half_close_notify.notified() => {
+                    eprintln!("UP: half_close_notify received");
+                    // Peer half-closed: no more forward DATA will arrive.
+                    // Drain any remaining DATA from the channel before
+                    // shutting down target write side so target can send its response.
+                    half_close_received = true;
                 }
             }
+            // After half-close notification, drain remaining DATA from channel
+            // before shutting down target_write.
+            if half_close_received {
+                while let Ok(msg) = rx.try_recv() {
+                    match msg {
+                        Inbound::Data(bytes) => {
+                            eprintln!("UP: draining DATA {} bytes", bytes.len());
+                            up_session.account_read(bytes.len());
+                            let tw = target_write.as_mut().expect("target write side");
+                            if tw.write_all(&bytes).await.is_err() {
+                                eprintln!("UP: draining write_all failed");
+                                abort_target(tw);
+                                if let Some(tw) = target_write.take() {
+                                    tw.forget();
+                                }
+                                return CloseReason::Error;
+                            }
+                            eprintln!("UP: draining write_all ok");
+                        }
+                        Inbound::Opened(_) => continue,
+                        Inbound::Eof(reason) => {
+                            eprintln!("UP: draining received Inbound::Eof");
+                            if reason == CloseReason::Eof {
+                                let tw = target_write.as_mut().expect("target write side");
+                                let _ = tw.shutdown().await;
+                            } else if let Some(tw) = target_write.take() {
+                                abort_target(&tw);
+                                tw.forget();
+                            }
+                            return reason;
+                        }
+                    }
+                }
+                eprintln!("UP: shutting down target_write");
+                if let Some(tw) = target_write.as_mut() {
+                    let _ = tw.shutdown().await;
+                }
+                return CloseReason::Eof;
+            }
         }
-        // rx dropped (session removed) — half-close whatever remains.
-        let _ = target_write.shutdown().await;
-        CloseReason::Eof
     });
     // 4. Downstream pump: target reads → DATA frames across the carriers.
     let down_endpoint = Arc::clone(&endpoint);
@@ -247,14 +370,23 @@ async fn session_pump(
         let mut buf = vec![0u8; frame::MAX_PAYLOAD];
         loop {
             match target_read.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
+                Ok(0) => {
+                    eprintln!("DOWN: target_read returned EOF (0)");
+                    break CloseReason::Eof;
+                }
+                Err(e) => {
+                    eprintln!("DOWN: target_read error: {:?}", e);
+                    break CloseReason::Error;
+                }
                 Ok(n) => {
+                    eprintln!("DOWN: read {} bytes from target", n);
                     if down_endpoint
                         .send_data(&down_session, &buf[..n])
                         .await
                         .is_err()
                     {
-                        break;
+                        eprintln!("DOWN: send_data failed");
+                        break CloseReason::Error;
                     }
                 }
             }
@@ -268,8 +400,8 @@ async fn session_pump(
     //      up pump, which half-closes the target and exits).
     let up_reason = tokio::select! {
         reason = &mut up => reason.unwrap_or(CloseReason::Error),
-        _ = &mut down => {
-            endpoint.close_session(&session, CloseReason::Eof, true).await;
+        reason = &mut down => {
+            endpoint.close_session(&session, reason.unwrap_or(CloseReason::Error), true).await;
             let _ = up.await;
             return Ok(());
         }
@@ -279,11 +411,9 @@ async fn session_pump(
         endpoint.close_session(&session, up_reason, false).await;
         return Ok(());
     }
-    let _ = down.await;
+    let down_reason = down.await.unwrap_or(CloseReason::Error);
     // Both directions done — final close (flushes reverse data first).
-    endpoint
-        .close_session(&session, CloseReason::Eof, true)
-        .await;
+    endpoint.close_session(&session, down_reason, true).await;
     Ok(())
 }
 
@@ -318,6 +448,675 @@ async fn gc_loop(bonds: BondTable) {
                 let _ = entry.endpoint.shutdown_handle().send(true);
             }
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod ordering_probe {
+    use super::*;
+    use crate::frame::Frame;
+    use std::cell::Cell;
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+
+    pub(crate) struct OpenGate {
+        pub claimed: oneshot::Sender<()>,
+        pub resume: oneshot::Receiver<()>,
+        pub enqueued: oneshot::Sender<bool>,
+    }
+
+    tokio::task_local! {
+        pub(crate) static OPEN_GATE: Cell<Option<OpenGate>>;
+        pub(crate) static DATA_ENQUEUE: Cell<Option<oneshot::Sender<bool>>>;
+        pub(crate) static FIRST: Cell<Option<oneshot::Sender<&'static str>>>;
+        /// Reports whether the reorder lock was HELD when the OPEN was published.
+        pub(crate) static PUBLISH_LOCK_HELD: Cell<Option<oneshot::Sender<bool>>>;
+    }
+
+    async fn reader(frame: Frame) -> tokio::io::DuplexStream {
+        let (mut wire, reader) = tokio::io::duplex(1024);
+        wire.write_all(&frame.encode_to_vec()).await.unwrap();
+        reader
+    }
+
+    /// Attach a real loopback carrier. The production ACK path needs a
+    /// schedulable carrier even when the frames under test are fed through
+    /// `read_ordering_probe` directly: the coalescer may flush an immediate
+    /// cumulative ACK, and that must not fail for lack of a carrier.
+    async fn attach_probe_carrier(endpoint: &Arc<Endpoint>) -> TcpStream {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let conn = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (peer, _) = listener.accept().await.unwrap();
+        endpoint
+            .attach_carrier(Box::new(conn), "probe".into(), None)
+            .await
+            .unwrap();
+        peer
+    }
+
+    fn target_addr(address: std::net::SocketAddr, defer_pump: bool) -> TargetAddr {
+        TargetAddr {
+            host: if defer_pump {
+                Host::Ip(address.ip())
+            } else {
+                Host::Domain("localhost".into())
+            },
+            port: address.port(),
+        }
+    }
+
+    async fn send_data(endpoint: &Arc<Endpoint>, bond: u32, session: u32, body: &[u8]) {
+        let data = reader(Frame::session(Kind::Data, bond, session, 1, body.to_vec())).await;
+        endpoint.read_ordering_probe(1, data).await.unwrap();
+    }
+
+    async fn close(endpoint: &Arc<Endpoint>, bond: u32, session: u32) {
+        let close = reader(Frame::session(
+            Kind::Close,
+            bond,
+            session,
+            0,
+            vec![CloseReason::Eof as u8],
+        ))
+        .await;
+        endpoint.read_ordering_probe(0, close).await.unwrap();
+    }
+
+    /// Control A / regressions B and C share ONE schedule-explicit body. The
+    /// only variable is WHERE the accepted OPEN is paused:
+    /// - `gated == false`: the OPEN is processed to completion (control A).
+    /// - `gated == true, defer_pump == true`: the OPEN is accepted but not yet
+    ///   published; the pump has not started; a later DATA frame arrives and
+    ///   must be buffered, not consumed first (regression B).
+    /// - `gated == true, defer_pump == false`: same, but the pump is already
+    ///   waiting on the inbound channel (regression C).
+    ///
+    /// The gate lives BEFORE the insert/publication critical section, so it
+    /// never holds the per-session reorder lock across an await. Publication
+    /// itself is synchronous with insertion, which is exactly the invariant
+    /// under test.
+    async fn ordering_probe(defer_pump: bool, gated: bool) {
+        const BOND: u32 = 4048;
+        const SESSION: u32 = 1;
+        const BODY: &[u8] = b"ordered";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let endpoint = Endpoint::server(BOND);
+        // Keep the production ACK path schedulable while the probe feeds
+        // frames directly (otherwise a coalesced immediate ACK would fail
+        // for lack of a carrier and abort the reader under load).
+        let _carrier_peer = attach_probe_carrier(&endpoint).await;
+        let (notify, mut notified) = mpsc::unbounded_channel();
+        endpoint.set_session_notifier(notify);
+
+        let open = reader(Frame::session(
+            Kind::Open,
+            BOND,
+            SESSION,
+            0,
+            frame::encode_target(&target_addr(address, defer_pump)),
+        ))
+        .await;
+
+        let (open_task, release, open_result, lock_held) = if gated {
+            let (claimed, gate) = oneshot::channel();
+            let (release, resume) = oneshot::channel();
+            let (enqueued, open_result) = oneshot::channel();
+            let (held_tx, held_rx) = oneshot::channel();
+            let ep = Arc::clone(&endpoint);
+            let handle = tokio::spawn(PUBLISH_LOCK_HELD.scope(
+                Cell::new(Some(held_tx)),
+                OPEN_GATE.scope(
+                    Cell::new(Some(OpenGate {
+                        claimed,
+                        resume,
+                        enqueued,
+                    })),
+                    async move { ep.read_ordering_probe(0, open).await },
+                ),
+            ));
+            gate.await.unwrap();
+            (
+                Some(handle),
+                Some(release),
+                Some(open_result),
+                Some(held_rx),
+            )
+        } else {
+            endpoint.read_ordering_probe(0, open).await.unwrap();
+            (None, None, None, None)
+        };
+
+        assert_eq!(notified.recv().await, Some(SESSION));
+        let (session, rx) = endpoint.take_inbound(SESSION).unwrap();
+
+        let (first_tx, first_rx) = oneshot::channel();
+        let (finished, pump_done) = oneshot::channel();
+        let (waiting, pump_waiting) = oneshot::channel();
+        let (start_pump, wait_to_start) = oneshot::channel();
+        let mut start_pump = Some(start_pump);
+        if !defer_pump {
+            start_pump.take().unwrap().send(()).unwrap();
+        }
+        let ep = Arc::clone(&endpoint);
+        tokio::spawn(FIRST.scope(Cell::new(Some(first_tx)), async move {
+            wait_to_start.await?;
+            let pump = session_pump(ep, session, rx);
+            tokio::pin!(pump);
+            if gated && !defer_pump {
+                // The OPEN reader is paused, no DATA has arrived, and the
+                // pump's first suspension is its actual inbound recv().
+                std::future::poll_fn(|cx| {
+                    use std::future::Future;
+                    assert!(pump.as_mut().poll(cx).is_pending());
+                    std::task::Poll::Ready(())
+                })
+                .await;
+                waiting.send(()).unwrap();
+            }
+            let result = pump.await;
+            let _ = finished.send(());
+            result
+        }));
+
+        if let (Some(handle), Some(release), Some(open_result), Some(lock_held)) =
+            (open_task, release, open_result, lock_held)
+        {
+            // DATA is accepted first: it must wait in the reorder buffer until
+            // the accepted OPEN is published.
+            if !defer_pump {
+                pump_waiting.await.unwrap();
+            }
+            send_data(&endpoint, BOND, SESSION, BODY).await;
+            release.send(()).unwrap();
+            assert!(
+                open_result.await.unwrap(),
+                "the accepted OPEN must be enqueued for the pump"
+            );
+            // Structural guard: the OPEN must be published inside the same
+            // reorder-lock scope as its insert. Publishing after the guard is
+            // released is precisely the defect that lets a concurrent reader
+            // slip a later DATA frame in first.
+            assert!(
+                lock_held.await.unwrap(),
+                "the accepted OPEN must be published while the reorder lock is held"
+            );
+            if let Some(start_pump) = start_pump.take() {
+                start_pump.send(()).unwrap();
+            }
+            handle.await.unwrap().unwrap();
+        } else {
+            send_data(&endpoint, BOND, SESSION, BODY).await;
+        }
+
+        let first = first_rx.await.unwrap();
+        assert_eq!(
+            first, "OPEN",
+            "an accepted OPEN must reach the pump before any DATA, regardless of carrier scheduling"
+        );
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut data = [0; BODY.len()];
+        stream.read_exact(&mut data).await.unwrap();
+        assert_eq!(data, BODY);
+        close(&endpoint, BOND, SESSION).await;
+        assert_eq!(
+            stream.read(&mut [0]).await.unwrap(),
+            0,
+            "the target must see EOF after a clean CLOSE"
+        );
+        drop(stream);
+        pump_done.await.unwrap();
+        endpoint.shutdown_handle().send_replace(true);
+    }
+
+    async fn wait_removed(endpoint: &Arc<Endpoint>, session: u32) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while endpoint.get_session(session).is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("session must be reaped after a failed startup");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn normal_open_data_order_control() {
+        tokio::time::timeout(Duration::from_secs(5), ordering_probe(false, false))
+            .await
+            .expect("ordering probe safety guard expired");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn accepted_open_must_be_published_before_later_data() {
+        tokio::time::timeout(Duration::from_secs(5), ordering_probe(false, true))
+            .await
+            .expect("ordering probe safety guard expired");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn queued_open_must_be_first_when_pump_has_not_started() {
+        tokio::time::timeout(Duration::from_secs(5), ordering_probe(true, true))
+            .await
+            .expect("ordering probe safety guard expired");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn data_before_open_is_a_terminal_startup_failure() {
+        const BOND: u32 = 4051;
+        const SESSION: u32 = 9;
+        let endpoint = Endpoint::server(BOND);
+        endpoint.create_remote_session_for_test(SESSION);
+        let (session, _) = endpoint.take_inbound(SESSION).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send(Inbound::Data(b"premature".to_vec())).unwrap();
+        drop(tx);
+        let result = session_pump(Arc::clone(&endpoint), session, rx).await;
+        assert!(
+            result.is_ok(),
+            "the failure is reported through cleanup, not an Err"
+        );
+        wait_removed(&endpoint, SESSION).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closed_channel_before_open_is_a_terminal_startup_failure() {
+        const BOND: u32 = 4052;
+        const SESSION: u32 = 10;
+        let endpoint = Endpoint::server(BOND);
+        endpoint.create_remote_session_for_test(SESSION);
+        let (session, _) = endpoint.take_inbound(SESSION).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        drop(tx);
+        let result = session_pump(Arc::clone(&endpoint), session, rx).await;
+        assert!(
+            result.is_ok(),
+            "the failure is reported through cleanup, not an Err"
+        );
+        wait_removed(&endpoint, SESSION).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_startup_does_not_block_an_independent_session() {
+        const BOND: u32 = 4053;
+        const BAD: u32 = 1;
+        const GOOD: u32 = 2;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let endpoint = Endpoint::server(BOND);
+        let _carrier_peer = attach_probe_carrier(&endpoint).await;
+
+        // Session BAD starts with DATA and must be reaped.
+        endpoint.create_remote_session_for_test(BAD);
+        let (bad_session, _) = endpoint.take_inbound(BAD).unwrap();
+        let (bad_tx, bad_rx) = mpsc::unbounded_channel();
+        bad_tx.send(Inbound::Data(b"bad".to_vec())).unwrap();
+        drop(bad_tx);
+        let ep = Arc::clone(&endpoint);
+        let bad = tokio::spawn(async move { session_pump(ep, bad_session, bad_rx).await });
+
+        // Session GOOD runs the normal OPEN → dial → pump path concurrently.
+        let open = reader(Frame::session(
+            Kind::Open,
+            BOND,
+            GOOD,
+            0,
+            frame::encode_target(&TargetAddr {
+                host: Host::Ip(address.ip()),
+                port: address.port(),
+            }),
+        ))
+        .await;
+        endpoint.read_ordering_probe(0, open).await.unwrap();
+        let (good_session, good_rx) = endpoint.take_inbound(GOOD).unwrap();
+        let ep = Arc::clone(&endpoint);
+        let good = tokio::spawn(async move { session_pump(ep, good_session, good_rx).await });
+
+        let (mut stream, _) = listener.accept().await.unwrap();
+        send_data(&endpoint, BOND, GOOD, b"good").await;
+        let mut data = [0; 4];
+        stream.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"good");
+        close(&endpoint, BOND, GOOD).await;
+        assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+        drop(stream);
+
+        bad.await.unwrap().unwrap();
+        wait_removed(&endpoint, BAD).await;
+        good.await.unwrap().unwrap();
+        endpoint.shutdown_handle().send_replace(true);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_instance_cleanup_preserves_live_replacement() {
+        const BOND: u32 = 4055;
+        const ID: u32 = 12;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let endpoint = Endpoint::server(BOND);
+            let old = endpoint.create_remote_session_for_test(ID);
+            let (old_owner, old_rx) = endpoint.take_inbound(ID).unwrap();
+            // A real carrier keeps the production ACK path schedulable; the
+            // terminal-event assertions below do not depend on the network.
+            let _carrier_peer = attach_probe_carrier(&endpoint).await;
+
+            // Two terminal paths converge on A before its pump is scheduled.
+            let start = Arc::new(tokio::sync::Barrier::new(2));
+            let cleanup = |reason| {
+                let ep = Arc::clone(&endpoint);
+                let session = Arc::clone(&old);
+                let start = Arc::clone(&start);
+                tokio::spawn(async move {
+                    start.wait().await;
+                    ep.close_session(&session, reason, false).await;
+                })
+            };
+            let first = cleanup(CloseReason::Error);
+            let second = cleanup(CloseReason::Refused);
+            first.await.unwrap();
+            second.await.unwrap();
+            assert!(endpoint.get_session(ID).is_none());
+            assert_eq!(old_rx.len(), 1, "A must receive exactly one terminal event");
+
+            // B has the same numeric ID and has already dialed its target.
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let target = target_addr(listener.local_addr().unwrap(), true);
+            let open = reader(Frame::session(
+                Kind::Open,
+                BOND,
+                ID,
+                0,
+                frame::encode_target(&target),
+            ))
+            .await;
+            endpoint.read_ordering_probe(0, open).await.unwrap();
+            let replacement = endpoint.get_session(ID).unwrap();
+            assert!(!Arc::ptr_eq(&old, &replacement));
+            let (owner, rx) = endpoint.take_inbound(ID).unwrap();
+            let pump = tokio::spawn(session_pump(Arc::clone(&endpoint), owner, rx));
+            let (mut target_stream, _) = listener.accept().await.unwrap();
+
+            // Run the delayed pump with A's actual queued terminal event.
+            session_pump(Arc::clone(&endpoint), old_owner, old_rx)
+                .await
+                .unwrap();
+            assert!(
+                endpoint
+                    .get_session(ID)
+                    .is_some_and(|s| Arc::ptr_eq(&s, &replacement)),
+                "A's delayed pump removed B"
+            );
+            assert!(!replacement.closed());
+            send_data(&endpoint, BOND, ID, b"live").await;
+            let mut data = [0; 4];
+            target_stream.read_exact(&mut data).await.unwrap();
+            assert_eq!(&data, b"live");
+            close(&endpoint, BOND, ID).await;
+            assert_eq!(target_stream.read(&mut [0]).await.unwrap(), 0);
+            drop(target_stream);
+            pump.await.unwrap().unwrap();
+            endpoint.shutdown_handle().send_replace(true);
+        })
+        .await
+        .expect("stale-instance test did not finish");
+    }
+
+    /// A malformed OPEN payload cannot ever dial. The session must be reaped
+    /// (and the peer notified) instead of hanging in the pump forever with
+    /// `opened_delivered` already set — the zombie sweep skips those.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn malformed_open_is_a_terminal_startup_failure() {
+        const BOND: u32 = 4054;
+        const SESSION: u32 = 11;
+        let endpoint = Endpoint::server(BOND);
+        let open = reader(Frame::session(
+            Kind::Open,
+            BOND,
+            SESSION,
+            0,
+            vec![0xFF], // unknown ATYP
+        ))
+        .await;
+        endpoint.read_ordering_probe(0, open).await.unwrap();
+        wait_removed(&endpoint, SESSION).await;
+        endpoint.shutdown_handle().send_replace(true);
+    }
+
+    /// Large-frame feeder for the production `handle_frame` path: the
+    /// stock `reader` uses a 1 KiB duplex, which cannot hold a 16 KiB
+    /// DATA frame (its write would block before the reader runs).
+    async fn big_reader(frame: Frame) -> tokio::io::DuplexStream {
+        let bytes = frame.encode_to_vec();
+        let (mut wire, reader) = tokio::io::duplex(bytes.len() + 64);
+        wire.write_all(&bytes).await.unwrap();
+        drop(wire);
+        reader
+    }
+
+    /// S26/E58: the peer's CLOSE(Eof) can be processed BEFORE the session
+    /// pump ever registers `half_close_notify.notified()` (the notify
+    /// permit is stored). A lost notification would leave the target
+    /// write side open - the target would never see EOF and the pump
+    /// would hang until the outer deadline.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn half_close_before_the_pump_waits_is_not_lost() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            const BOND: u32 = 4061;
+            const SESSION: u32 = 21;
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let endpoint = Endpoint::server(BOND);
+            let open = reader(Frame::session(
+                Kind::Open,
+                BOND,
+                SESSION,
+                0,
+                frame::encode_target(&target_addr(address, true)),
+            ))
+            .await;
+            endpoint.read_ordering_probe(0, open).await.unwrap();
+            let (session, rx) = endpoint.take_inbound(SESSION).unwrap();
+
+            // Half-close arrives while nobody is waiting on the notify.
+            let close = reader(Frame::session(
+                Kind::Close,
+                BOND,
+                SESSION,
+                0,
+                vec![CloseReason::Eof as u8],
+            ))
+            .await;
+            endpoint.read_ordering_probe(0, close).await.unwrap();
+            assert!(session
+                .write_closed
+                .load(std::sync::atomic::Ordering::Relaxed));
+            assert!(!session.closed(), "half-close keeps the read side open");
+
+            // Start the pump only NOW: the stored permit must be honoured.
+            let pump = tokio::spawn(session_pump(Arc::clone(&endpoint), session, rx));
+            let (mut target, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1];
+            assert_eq!(
+                target.read(&mut buf).await.unwrap(),
+                0,
+                "the target write side was never shut down - the half-close notification was lost"
+            );
+            drop(target);
+            pump.await.unwrap().unwrap();
+            endpoint.shutdown_handle().send_replace(true);
+        })
+        .await
+        .expect("half-close notification was lost before the pump registered a waiter");
+    }
+
+    /// S26/E58: the half-close notification must also survive being
+    /// delivered while the up pump is BLOCKED in a target write (the
+    /// target is not reading, so the kernel send path is full). The
+    /// permit is consumed after that write completes; the target then
+    /// sees every byte followed by EOF. No sleep is used as the ordering
+    /// signal - the timeout is only a negative gate.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn half_close_during_a_pending_target_write_is_not_lost() {
+        const FRAMES: u64 = 128;
+        const PAYLOAD: usize = 16 * 1024;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            const BOND: u32 = 4062;
+            const SESSION: u32 = 22;
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            // Small receive window, inherited by the accepted target
+            // socket: the daemon's 1 MiB send buffer fills quickly, so the
+            // pump really does park inside write_all.
+            socket2::SockRef::from(&listener)
+                .set_recv_buffer_size(4096)
+                .unwrap();
+            let endpoint = Endpoint::server(BOND);
+            // A real carrier so the reorder ACKs of the forwarded DATA can
+            // be queued (the probe feeds inbound frames directly, but the
+            // production ACK path still needs a schedulable carrier).
+            let _carrier_peer = attach_probe_carrier(&endpoint).await;
+            let open = reader(Frame::session(
+                Kind::Open,
+                BOND,
+                SESSION,
+                0,
+                frame::encode_target(&target_addr(address, true)),
+            ))
+            .await;
+            endpoint.read_ordering_probe(0, open).await.unwrap();
+            let (session, rx) = endpoint.take_inbound(SESSION).unwrap();
+            let mut pump = tokio::spawn(session_pump(Arc::clone(&endpoint), session, rx));
+            let (mut target, _) = listener.accept().await.unwrap();
+
+            // Two MiB across the (small-window) target: write_all cannot
+            // complete while the target does not read.
+            for seq in 1..=FRAMES {
+                let data = big_reader(Frame::session(
+                    Kind::Data,
+                    BOND,
+                    SESSION,
+                    seq,
+                    vec![0xA5u8; PAYLOAD],
+                ))
+                .await;
+                endpoint.read_ordering_probe(0, data).await.unwrap();
+            }
+            // Half-close lands while that write is still pending.
+            let close = reader(Frame::session(
+                Kind::Close,
+                BOND,
+                SESSION,
+                0,
+                vec![CloseReason::Eof as u8],
+            ))
+            .await;
+            endpoint.read_ordering_probe(0, close).await.unwrap();
+
+            // Negative gate: the pump must still be blocked (the target
+            // has not read a byte).
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), &mut pump)
+                    .await
+                    .is_err(),
+                "the pump finished although the target write should be blocked"
+            );
+
+            // Drain the target: every byte arrives, then the write side is
+            // shut down - the notification survived the pending write.
+            let mut total = 0usize;
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = target.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                total += n;
+            }
+            assert_eq!(
+                total,
+                (FRAMES as usize) * PAYLOAD,
+                "the target received a truncated forward stream"
+            );
+            drop(target);
+            pump.await.unwrap().unwrap();
+            endpoint.shutdown_handle().send_replace(true);
+        })
+        .await
+        .expect("half-close notification was lost during a pending target write");
+    }
+
+    /// E58 (independent-review finding 2): a TRUNCATED forward stream must
+    /// not reach the target as a clean FIN. The client's CLOSE(Error) makes
+    /// the pump arm an abortive close (SO_LINGER=0); when the socket tears
+    /// down, the target observes an aborted connection after the partial
+    /// request - never a clean end-of-request.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn truncated_forward_stream_resets_the_target() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            const BOND: u32 = 4063;
+            const SESSION: u32 = 23;
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let endpoint = Endpoint::server(BOND);
+            let _carrier_peer = attach_probe_carrier(&endpoint).await;
+            let open = reader(Frame::session(
+                Kind::Open,
+                BOND,
+                SESSION,
+                0,
+                frame::encode_target(&target_addr(address, true)),
+            ))
+            .await;
+            endpoint.read_ordering_probe(0, open).await.unwrap();
+            let (session, rx) = endpoint.take_inbound(SESSION).unwrap();
+            let pump = tokio::spawn(session_pump(Arc::clone(&endpoint), session, rx));
+            let (mut target, _) = listener.accept().await.unwrap();
+
+            // A partial request reaches the target.
+            let data = reader(Frame::session(
+                Kind::Data,
+                BOND,
+                SESSION,
+                1,
+                b"partial".to_vec(),
+            ))
+            .await;
+            endpoint.read_ordering_probe(0, data).await.unwrap();
+            let mut got = [0u8; 7];
+            target.read_exact(&mut got).await.unwrap();
+            assert_eq!(&got, b"partial");
+
+            // Truncation: the client reports Error (not a clean half-close).
+            let close = reader(Frame::session(
+                Kind::Close,
+                BOND,
+                SESSION,
+                0,
+                vec![CloseReason::Error as u8],
+            ))
+            .await;
+            endpoint.read_ordering_probe(0, close).await.unwrap();
+            pump.await.unwrap().unwrap();
+
+            // The target must observe an ABORT, not EOF(0).
+            let mut buf = [0u8; 1];
+            match target.read(&mut buf).await {
+                Ok(0) => panic!("truncated request ended in a clean FIN at the target"),
+                Ok(n) => panic!("target received {n} unexpected extra byte(s)"),
+                Err(e) => assert!(
+                    matches!(
+                        e.kind(),
+                        std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::ConnectionAborted
+                            | std::io::ErrorKind::BrokenPipe
+                    ),
+                    "unexpected target error kind: {e:?}"
+                ),
+            }
+            endpoint.shutdown_handle().send_replace(true);
+        })
+        .await
+        .expect("truncated-forward test did not finish");
     }
 }
 
