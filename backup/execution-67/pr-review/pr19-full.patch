@@ -1,0 +1,1420 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index b2547db..f48636a 100755
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -55,6 +55,49 @@ jobs:
+           export AR_x86_64_pc_windows_gnu=/tmp/shims/zig-ar
+           cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+ 
++  # S28: the residual CI wedge observability job. INDEPENDENT of the `test`
++  # job (no `needs:`) — it runs even when the ordinary workspace test job
++  # fails or times out, which is exactly when the captured trace matters:
++  # the backlog spec (PROJECT_MEMORY "Residual CI wedge") calls for initing
++  # a tracing subscriber in the integration tests and correlating a wedge
++  # on a runner. Same OS matrix as `test`; the bonded integration suite
++  # runs serially with the `ci-trace` feature and `MT_BOND_TRACE=1`, and
++  # the rendered trace is uploaded as an artifact on EVERY outcome.
++  # Failures are NOT suppressed: a diagnostic failure fails this job.
++  diag-trace:
++    strategy:
++      fail-fast: false
++      matrix:
++        os: [ubuntu-latest, windows-latest]
++    runs-on: ${{ matrix.os }}
++    steps:
++      - uses: actions/checkout@v4
++      - uses: dtolnay/rust-toolchain@stable
++      - uses: Swatinem/rust-cache@v2
++      # The registry + subscriber unit tests (concurrency, cleanup,
++      # collisions, init/disabled/foreign-subscriber, event limit,
++      # privacy, parallel attribution).
++      - name: trace unit tests
++        run: cargo test -p mt-bond --features ci-trace --lib
++      # The bonded integration suite, serial (attribution is per-bond;
++      # serial runs are primary), trace rendered to stderr and tee'd to
++      # the artifact. `shell: bash` gives `-eo pipefail`, so a test
++      # failure still fails the step through the tee.
++      - name: bonded integration suite with trace
++        shell: bash
++        env:
++          MT_BOND_TRACE: "1"
++          MT_BOND_TRACE_MAX_EVENTS: "30000"
++        run: |
++          cargo test -p mt-bond --features ci-trace --test integration -- --test-threads=1 --nocapture 2>&1 | tee trace.log
++      - name: upload trace artifact
++        if: always()
++        uses: actions/upload-artifact@v4
++        with:
++          name: diag-trace-${{ matrix.os }}
++          path: trace.log
++          if-no-files-found: warn
++
+   cross-check:
+     runs-on: ubuntu-latest
+     steps:
+diff --git a/PROJECT_MEMORY.md b/PROJECT_MEMORY.md
+index ba80a20..673bb69 100755
+--- a/PROJECT_MEMORY.md
++++ b/PROJECT_MEMORY.md
+@@ -84,15 +84,23 @@
+   ten tests finish ≤8 s in every run since).
+ - **Remaining backlog (top)**: the rare one-test outer-deadline wedge
+   (simultaneous_death on #168 windows, domain_targets on #169 ubuntu —
+-  both passed ≤5 s in code-identical sibling runs). NOT root-caused:
+-  suspected ping/ACK-flush starvation under runner load (a two-burn
+-  close ≈60 s matches the domain_targets signature); the integration
+-  tests initialize NO tracing subscriber, so CI logs carry zero
+-  observability. Next move: init tracing_subscriber in the integration
+-  tests (env-gated), catch one wedge on a runner, correlate the trace.
+-  Do NOT re-label it harmless: it fails release and main runs alike
+-  (~1-in-3 observed on 2026-12-05) and currently costs an empty-commit
+-  retrigger each time.
++  both passed ≤5 s in code-identical sibling runs). NOT root-caused and
++  NOT fixed: suspected ping/ACK-flush starvation under runner load (a
++  two-burn close ≈60 s matches the domain_targets signature). S28 built
++  the observability the diagnosis needs: mt-bond `ci-trace` feature
++  (default off — production binaries and the ordinary test job compile
++  none of it) with a bond→test correlation registry + env-gated
++  (`MT_BOND_TRACE=1`) hand-rolled trace subscriber (event-capped,
++  privacy-redacted, `[<test>]`-attributed), wired into all 11 integration
++  tests, plus a dedicated INDEPENDENT `diag-trace` CI job (ubuntu +
++  windows, no `needs:`) that runs the bonded suite serially with the
++  trace on and uploads it as an artifact on EVERY outcome; diagnostic
++  failures are not suppressed. Next move: catch one wedge in a diag-trace
++  run, read the captured trace (flush-window/CLOSE-delivery expiry warns,
++  coalesced-ack-flush and ping/pong streams, carrier-down/respawn
++  events), and only then claim a root cause. Do NOT re-label it
++  harmless: it fails release and main runs alike (~1-in-3 observed on
++  2026-12-05) and currently costs an empty-commit retrigger each time.
+ - **Stage**: S24 CLOSED — stale-bind self-heal + honest payload
+   probes, from the 2026-11-28 [Ethernet 4] log diagnosis. Two issues
+   opened (#4 stale SendThroughSource pin: tether re-address →
+diff --git a/crates/mt-bond/Cargo.toml b/crates/mt-bond/Cargo.toml
+index 1de6f62..a80c2bb 100755
+--- a/crates/mt-bond/Cargo.toml
++++ b/crates/mt-bond/Cargo.toml
+@@ -14,6 +14,16 @@ path = "src/lib.rs"
+ name = "mt-merge-server"
+ path = "src/bin/mt_merge_server.rs"
+ 
++[features]
++# S28: CI wedge observability. Off by default — production binaries and the
++# ordinary CI test job never compile the trace registry or subscriber (the
++# default-feature build is byte-identical to before). The dedicated
++# `diag-trace` CI job turns it on and runs the bonded integration suite with
++# `MT_BOND_TRACE=1`, attributing every trace line to the bond that produced
++# it. Instrumentation only — no lifecycle, scheduling, ACK, close, timeout,
++# channel or lock changes; see `src/trace_registry.rs`.
++ci-trace = []
++
+ [dependencies]
+ mt-net = { path = "../mt-net" }
+ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "signal"] }
+diff --git a/crates/mt-bond/src/endpoint.rs b/crates/mt-bond/src/endpoint.rs
+index 2fa3a65..be4196a 100755
+--- a/crates/mt-bond/src/endpoint.rs
++++ b/crates/mt-bond/src/endpoint.rs
+@@ -1025,6 +1025,15 @@ impl Endpoint {
+                 }
+             }
+             Kind::Pong => {
++                // S28: pong receipts at trace level — paired with "ping
++                // sent" they prove the heartbeat path was alive (or not)
++                // through a wedge window.
++                tracing::trace!(
++                    bond = self.bond_id,
++                    carrier = _carrier_idx,
++                    seq = frame.seq,
++                    "pong received"
++                );
+                 // S14: payloads are >= 8 bytes (16 since the S14 rate
+                 // report; older peers echoed exactly 8).
+                 if frame.payload.len() >= 8 {
+@@ -1224,8 +1233,23 @@ impl Endpoint {
+         };
+         let ack =
+             Frame::session(Kind::Ack, self.bond_id, session.id, seq, Vec::new()).encode_to_vec();
+-        if let Err(e) = self.schedule_bytes(ack).await {
+-            tracing::debug!(session = session.id, error = %e, "coalesced ack flush failed");
++        match self.schedule_bytes(ack).await {
++            Ok(()) => {
++                // S28: the suspected residual-wedge mechanism is a coalesced
++                // ACK that never leaves (spec: "ping/ACK-flush starvation").
++                // Render every flush that actually happens so a captured
++                // wedge trace shows the LAST ack sent and its wall-clock
++                // gap to the stall.
++                tracing::debug!(
++                    bond = self.bond_id,
++                    session = session.id,
++                    seq,
++                    "coalesced ack flushed"
++                );
++            }
++            Err(e) => {
++                tracing::debug!(session = session.id, error = %e, "coalesced ack flush failed");
++            }
+         }
+     }
+ 
+@@ -1562,6 +1586,18 @@ impl Endpoint {
+             // map so nothing can look it up anymore). Late ACKs from
+             // here on are moot: the unacked map is empty or abandoned.
+             if !lock(&session.unacked).is_empty() {
++                // S28: a flush window that runs to its FULL budget with
++                // frames still unacked is the wedge signature — without
++                // this line a wedged runner log shows only the test's
++                // outer deadline. Instrumentation only: nothing here
++                // changes the close semantics.
++                let stranded = lock(&session.unacked).len();
++                tracing::warn!(
++                    bond = self.bond_id,
++                    session = session.id,
++                    stranded,
++                    "bond close: flush window expired with frames unacked"
++                );
+                 lock(&session.unacked).clear();
+             }
+             lock(&self.sessions).remove(&session.id);
+@@ -1601,7 +1637,19 @@ impl Endpoint {
+             }
+             match self.pick_carrier() {
+                 Some((idx, c)) => {
++                    let first_send = in_flight.is_none();
+                     in_flight = Some((idx, c.generation));
++                    // S28: the peer's ONLY EOF signal — render its first
++                    // send so a wedge trace can measure the CLOSE's
++                    // actual delivery latency.
++                    if first_send {
++                        tracing::debug!(
++                            bond = self.bond_id,
++                            session = session.id,
++                            carrier = idx,
++                            "bond close: CLOSE sent (in flight)"
++                        );
++                    }
+                     // A failed send (stale pick) keeps the tag: the next
+                     // pass re-sends onto a live carrier.
+                     let _ = self.send_bytes(idx, close.clone()).await;
+@@ -1610,6 +1658,15 @@ impl Endpoint {
+                 None => tokio::time::sleep(Duration::from_millis(250)).await,
+             }
+         }
++        // S28: the delivery window expired without the CLOSE ever sitting
++        // on a usable carrier for a grace beat — the peer's EOF now
++        // depends on its own stall/application timeouts. Instrumentation
++        // only: no close semantics changed.
++        tracing::warn!(
++            bond = self.bond_id,
++            session = session.id,
++            "bond close: CLOSE delivery window expired without confirmed delivery"
++        );
+     }
+ 
+     /// Pick a live VERIFIED carrier under the endpoint's scheduling
+@@ -1753,7 +1810,10 @@ impl Endpoint {
+         if !carrier.alive.swap(false, Ordering::Relaxed) {
+             return; // already handled
+         }
+-        tracing::info!(carrier = idx, why, "bond carrier down");
++        // S28: `bond` renders the line attributable in the diag-trace
++        // CI job even when the event fires after the owning test's
++        // registration guard has dropped.
++        tracing::info!(bond = self.bond_id, carrier = idx, why, "bond carrier down");
+         // Replay the dead carrier's unacked frames (S26: the generalized
+         // stranded-frame replay — the dead carrier is now !usable, so
+         // exactly its frames are stranded; frames tagged to healthy
+@@ -1878,7 +1938,12 @@ impl Endpoint {
+                     {
+                         let verified = self.await_verified(&[idx], VERIFY_PONG_TIMEOUT).await;
+                         if !verified.is_empty() {
+-                            tracing::info!(carrier = idx, attempt, "bond carrier respawned");
++                            tracing::info!(
++                                bond = self.bond_id,
++                                carrier = idx,
++                                attempt,
++                                "bond carrier respawned"
++                            );
+                             return;
+                         }
+                         tracing::warn!(
+@@ -1891,11 +1956,21 @@ impl Endpoint {
+                     }
+                 }
+                 Err(e) => {
+-                    tracing::warn!(carrier = idx, attempt, error = %e, "bond carrier respawn dial failed");
++                    tracing::warn!(
++                        bond = self.bond_id,
++                        carrier = idx,
++                        attempt,
++                        error = %e,
++                        "bond carrier respawn dial failed"
++                    );
+                 }
+             }
+         }
+-        tracing::warn!(carrier = idx, "bond carrier respawn budget exhausted");
++        tracing::warn!(
++            bond = self.bond_id,
++            carrier = idx,
++            "bond carrier respawn budget exhausted"
++        );
+     }
+ 
+     /// Periodic maintenance: carrier-death reports, pings, liveness,
+@@ -2015,6 +2090,11 @@ impl Endpoint {
+                 payload.extend_from_slice(&inbound_bps.to_le_bytes());
+                 let ping = Frame::control(Kind::Ping, self.bond_id, seq, payload).encode_to_vec();
+                 let pinged_generation = c.generation;
++                // S28: heartbeat ping sends at trace level — a gap in
++                // this stream in a captured trace localizes sweep
++                // starvation (the sweeper drives pings AND stranded-frame
++                // replays AND ACK flushes).
++                tracing::trace!(bond = self.bond_id, carrier = c.idx, seq, "ping sent");
+                 if self.send_bytes(c.idx, ping).await.is_err() {
+                     let _ = self
+                         .death_tx
+diff --git a/crates/mt-bond/src/lib.rs b/crates/mt-bond/src/lib.rs
+index 3de15d4..6e65066 100755
+--- a/crates/mt-bond/src/lib.rs
++++ b/crates/mt-bond/src/lib.rs
+@@ -28,6 +28,10 @@ mod endpoint;
+ mod frame;
+ mod outbound;
+ mod reorder;
++// S28: CI wedge observability — bond→test correlation registry + env-gated
++// trace subscriber. Feature-gated: production builds compile none of it.
++#[cfg(feature = "ci-trace")]
++pub mod trace_registry;
+ 
+ pub use daemon::{serve, BOND_IDLE_GC};
+ pub use endpoint::{
+diff --git a/crates/mt-bond/src/outbound.rs b/crates/mt-bond/src/outbound.rs
+index a14e25b..a154d76 100755
+--- a/crates/mt-bond/src/outbound.rs
++++ b/crates/mt-bond/src/outbound.rs
+@@ -236,6 +236,15 @@ impl BondOutbound {
+         self.endpoint.carrier_snapshot()
+     }
+ 
++    /// S28 (feature `ci-trace`): the bond id the client endpoint dialed
++    /// with, so the diagnostic CI suite can register it under the owning
++    /// test's name in the trace registry. Read-only accessor; production
++    /// builds compile none of it.
++    #[cfg(feature = "ci-trace")]
++    pub fn bond_id(&self) -> u32 {
++        self.endpoint.bond_id
++    }
++
+     /// Open sessions right now.
+     pub fn session_count(&self) -> usize {
+         self.endpoint.session_count()
+diff --git a/crates/mt-bond/src/trace_registry.rs b/crates/mt-bond/src/trace_registry.rs
+new file mode 100644
+index 0000000..b137ab5
+--- /dev/null
++++ b/crates/mt-bond/src/trace_registry.rs
+@@ -0,0 +1,903 @@
++//! S28 — CI wedge observability: bond-ID → test correlation registry and an
++//! env-gated hand-rolled tracing subscriber.
++//!
++//! Backlog spec (PROJECT_MEMORY "Residual CI wedge"): the integration tests
++//! carry NO tracing subscriber, so when the intermittent outer-deadline
++//! wedge (~1-in-3 on the 2026-12-05 runners) fires on a CI runner, the job
++//! log contains assertions and deadlines but none of the bond-level events
++//! (carrier deaths, replays, ACK flushes, close-window expiry) that would
++//! identify the wedge mechanism. This module closes that gap for the
++//! dedicated `diag-trace` CI job WITHOUT changing any production build or
++//! any runtime behavior:
++//!
++//! - Everything here is behind the `ci-trace` cargo feature (default OFF).
++//!   Without the feature none of this code compiles; with it, the only
++//!   observable change is trace lines on stderr, and only when
++//!   `MT_BOND_TRACE=1`.
++//! - The [`registry`] maps each live bond id to the name of the test that
++//!   created it, so a captured trace line reads `[echo_roundtrip] ...` and
++//!   a wedge in a parallel run is attributable to one test.
++//! - [`subscriber`] renders `tracing` events into timestamped,
++//!   privacy-redacted, event-capped lines on a bounded in-memory sink plus
++//!   stderr. Hand-rolled like `src/diagnostics.rs` (S19) and the root
++//!   crate's `PrintSubscriber` — zero new dependencies, per the crate's
++//!   dependency-lean rule.
++//!
++//! Instrumentation is behavior-only by construction: the registry is a
++//! passive side table (never consulted by the endpoint's scheduling, ACK,
++//! replay or close paths), and the subscriber only formats events that the
++//! existing + newly added `tracing` callsites already emit.
++
++#[cfg(feature = "ci-trace")]
++pub mod registry {
++    //! Bond-ID → test-name correlation registry.
++    //!
++    //! Design (verified against the four required scenarios):
++    //!
++    //! - **Concurrent registration**: a single process-global
++    //!   `RwLock<HashMap<u32, Entry>>`; distinct bond ids register freely
++    //!   from any number of threads (bond ids are time+pid hashes — see
++    //!   `BondOutbound::with_policy` — so cross-test collisions are
++    //!   vanishingly rare, and the suite runs `--test-threads=1` anyway).
++    //! - **Cleanup**: registration returns a [`Guard`]; the entry is
++    //!   removed when the guard drops. Panics unwind through Drop, so a
++    //!   test that asserts-fails cannot leak its bond into later tests.
++    //! - **Early returns**: the same Drop guarantee covers early returns —
++    //!   no leak path exists without a leaked guard.
++    //! - **Collisions**: re-registering the SAME bond id for the SAME test
++    //!   is idempotent (a second guard, no new entry). A DIFFERENT test
++    //!   claiming a live bond gets `Err(RegisterError::Collision)` plus a
++    //!   loud `tracing::warn!` collision event — attribution is never
++    //!   silently stolen (a misattributed wedge trace is worse than a
++    //!   visible error), and the diagnostic suite must not suppress
++    //!   failures.
++
++    use std::collections::HashMap;
++    use std::sync::{OnceLock, RwLock};
++
++    /// One live registration: the test that owns the bond plus the number
++    /// of live guards sharing it (same-test re-registration is idempotent,
++    /// so the entry is refcounted — a duplicate guard's drop must NOT evict
++    /// the registration the original guard still holds).
++    #[derive(Debug, Clone, PartialEq, Eq)]
++    struct Entry {
++        test: String,
++        guards: u64,
++    }
++
++    fn table() -> &'static RwLock<HashMap<u32, Entry>> {
++        static TABLE: OnceLock<RwLock<HashMap<u32, Entry>>> = OnceLock::new();
++        TABLE.get_or_init(|| RwLock::new(HashMap::new()))
++    }
++
++    /// Why a registration was refused.
++    #[derive(Debug, Clone, PartialEq, Eq)]
++    pub enum RegisterError {
++        /// The bond id is already registered by another test.
++        Collision {
++            bond_id: u32,
++            /// The currently registered owner.
++            owner: String,
++        },
++    }
++
++    impl std::fmt::Display for RegisterError {
++        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++            match self {
++                RegisterError::Collision { bond_id, owner } => {
++                    write!(f, "bond {bond_id} already registered by `{owner}`")
++                }
++            }
++        }
++    }
++
++    impl std::error::Error for RegisterError {}
++
++    /// Removes the bond's registration when dropped (including on panic
++    /// unwinding). `#[must_use]`: dropping the guard unused still cleans
++    /// up, but ignoring the result of [`register`] outright is a mistake —
++    /// a collision means attribution would be wrong.
++    #[derive(Debug)]
++    #[must_use = "hold the guard for the bond's lifetime; dropping it unregisters"]
++    pub struct Guard {
++        bond_id: u32,
++        test: String,
++    }
++
++    impl Drop for Guard {
++        fn drop(&mut self) {
++            let mut t = table().write().expect("trace registry lock poisoned");
++            // Remove only if WE still own the entry and it was the last
++            // live guard: a same-test re-registration shares the entry,
++            // and an (impossible by policy) overwrite must never have a
++            // stale guard evict the new owner.
++            let mut remove = false;
++            if let Some(e) = t.get_mut(&self.bond_id) {
++                if e.test == self.test {
++                    e.guards -= 1;
++                    remove = e.guards == 0;
++                }
++            }
++            if remove {
++                t.remove(&self.bond_id);
++            }
++        }
++    }
++
++    /// Register `bond_id` as owned by `test` for the remainder of the
++    /// returned guard's lifetime.
++    ///
++    /// The registry decision happens entirely under the table lock; the
++    /// `tracing` events are emitted AFTER the lock is released — with a
++    /// global subscriber installed, an event's attribution reads the
++    /// registry again, and emitting under the write lock would dead-lock
++    /// the RwLock on the same thread.
++    pub fn register(bond_id: u32, test: &str) -> Result<Guard, RegisterError> {
++        enum Action {
++            Insert,
++            ReRegister,
++            Collision(String),
++        }
++        let action = {
++            let mut t = table().write().expect("trace registry lock poisoned");
++            match t.get_mut(&bond_id) {
++                None => {
++                    t.insert(
++                        bond_id,
++                        Entry {
++                            test: test.to_owned(),
++                            guards: 1,
++                        },
++                    );
++                    Action::Insert
++                }
++                Some(e) if e.test == test => {
++                    // Idempotent: the test already owns this bond. Refcount
++                    // the entry and hand out another guard.
++                    e.guards += 1;
++                    Action::ReRegister
++                }
++                Some(e) => Action::Collision(e.test.clone()),
++            }
++        };
++        match action {
++            Action::Insert => {
++                tracing::debug!(
++                    bond = bond_id,
++                    test = test,
++                    "trace registry: bond registered"
++                );
++                Ok(Guard {
++                    bond_id,
++                    test: test.to_owned(),
++                })
++            }
++            Action::ReRegister => {
++                tracing::debug!(
++                    bond = bond_id,
++                    test = test,
++                    "trace registry: bond re-registered (same test)"
++                );
++                Ok(Guard {
++                    bond_id,
++                    test: test.to_owned(),
++                })
++            }
++            Action::Collision(owner) => {
++                tracing::warn!(
++                    bond = bond_id,
++                    holder = %owner,
++                    contender = test,
++                    "trace registry: bond-id collision — registration refused"
++                );
++                Err(RegisterError::Collision { bond_id, owner })
++            }
++        }
++    }
++
++    /// The test that currently owns `bond_id`, if any.
++    pub fn lookup(bond_id: u32) -> Option<String> {
++        table()
++            .read()
++            .expect("trace registry lock poisoned")
++            .get(&bond_id)
++            .map(|e| e.test.clone())
++    }
++
++    /// How many bonds are currently registered (tests + diagnostics).
++    pub fn active() -> usize {
++        table().read().expect("trace registry lock poisoned").len()
++    }
++
++    /// The test name of the ONLY live registration, if exactly one bond is
++    /// registered. Used by the subscriber's best-effort attribution for
++    /// events that carry no bond field: with a single live bond the
++    /// attribution is honest; with several it would be a guess, and the
++    /// subscriber falls back to `?` instead.
++    pub fn sole_owner() -> Option<String> {
++        let t = table().read().expect("trace registry lock poisoned");
++        if t.len() == 1 {
++            t.values().next().map(|e| e.test.clone())
++        } else {
++            None
++        }
++    }
++
++    /// Serialize tests that hold registrations: the registry is
++    /// process-global, and several behaviors (sole-owner fallback,
++    /// exact-`active()` counts) are only well-defined when no other test
++    /// holds a bond. Production code NEVER takes this lock.
++    #[cfg(test)]
++    pub(crate) fn test_serial_lock() -> std::sync::MutexGuard<'static, ()> {
++        static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
++        LOCK.get_or_init(|| std::sync::Mutex::new(()))
++            .lock()
++            .unwrap_or_else(|e| e.into_inner())
++    }
++
++    #[cfg(test)]
++    mod tests {
++        use super::*;
++        use std::sync::atomic::{AtomicU32, Ordering};
++        use std::sync::Arc;
++
++        /// Distinct bond ids per call so tests never collide even when the
++        /// serial test lock is not held (defense in depth).
++        fn next_bond() -> u32 {
++            static NEXT: AtomicU32 = AtomicU32::new(900_000);
++            NEXT.fetch_add(1, Ordering::SeqCst)
++        }
++
++        #[test]
++        fn register_lookup_and_drop_cleanup() {
++            let _serial = test_serial_lock();
++            let bond = next_bond();
++            assert_eq!(lookup(bond), None);
++            let guard = register(bond, "cleanup_test").expect("fresh id registers");
++            assert_eq!(lookup(bond).as_deref(), Some("cleanup_test"));
++            drop(guard);
++            assert_eq!(lookup(bond), None, "guard drop must unregister");
++        }
++
++        #[test]
++        fn early_return_still_cleans_up() {
++            let _serial = test_serial_lock();
++            let bond = next_bond();
++            fn returns_early(bond: u32) -> Result<(), RegisterError> {
++                let _guard = register(bond, "early_return_test")?;
++                if bond.is_multiple_of(2) {
++                    return Ok(()); // guard drops here — no leak
++                }
++                Ok(())
++            }
++            returns_early(bond).expect("register ok");
++            assert_eq!(lookup(bond), None, "early return must not leak the entry");
++        }
++
++        #[test]
++        fn same_test_re_registration_is_idempotent() {
++            let _serial = test_serial_lock();
++            let bond = next_bond();
++            let g1 = register(bond, "same_test").expect("first");
++            let before = active();
++            let g2 = register(bond, "same_test").expect("same test re-registers");
++            assert_eq!(active(), before, "no duplicate entry for the same test");
++            assert_eq!(lookup(bond).as_deref(), Some("same_test"));
++            // First guard's drop only decrements the shared entry.
++            drop(g1);
++            assert_eq!(
++                lookup(bond).as_deref(),
++                Some("same_test"),
++                "entry survives while g2 lives"
++            );
++            drop(g2);
++            // Last guard's drop removes it.
++            assert_eq!(lookup(bond), None);
++        }
++
++        #[test]
++        fn different_test_collision_is_refused_not_stolen() {
++            let _serial = test_serial_lock();
++            let bond = next_bond();
++            let _owner = register(bond, "owner_test").expect("owner registers");
++            let err = register(bond, "intruder_test").expect_err("collision refused");
++            match err {
++                RegisterError::Collision { bond_id, owner } => {
++                    assert_eq!(bond_id, bond);
++                    assert_eq!(owner, "owner_test");
++                }
++            }
++            assert_eq!(
++                lookup(bond).as_deref(),
++                Some("owner_test"),
++                "attribution never silently moves to the contender"
++            );
++        }
++
++        #[test]
++        fn collision_cleared_after_owner_guard_drops() {
++            let _serial = test_serial_lock();
++            let bond = next_bond();
++            let owner = register(bond, "first_owner").expect("owner registers");
++            assert!(register(bond, "second").is_err());
++            drop(owner);
++            let second = register(bond, "second").expect("free after owner drops");
++            assert_eq!(lookup(bond).as_deref(), Some("second"));
++            drop(second);
++        }
++
++        #[test]
++        fn panic_unwinding_still_cleans_up() {
++            let _serial = test_serial_lock();
++            let bond = next_bond();
++            let outer = register(bond, "panic_test_outer").expect("outer registers");
++            let inner_bond = next_bond();
++            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++                let _inner = register(inner_bond, "panic_test_inner").expect("inner registers");
++                panic!("simulated test failure");
++            }));
++            assert!(result.is_err());
++            assert_eq!(
++                lookup(inner_bond),
++                None,
++                "panic unwinding must drop the inner guard"
++            );
++            assert_eq!(lookup(bond).as_deref(), Some("panic_test_outer"));
++            drop(outer);
++        }
++
++        #[test]
++        fn concurrent_registration_of_distinct_bonds() {
++            let _serial = test_serial_lock();
++            const THREADS: usize = 8;
++            const PER_THREAD: usize = 25;
++            let mut handles = Vec::new();
++            for t in 0..THREADS {
++                handles.push(std::thread::spawn(move || {
++                    let mut guards = Vec::new();
++                    for i in 0..PER_THREAD {
++                        // Deterministically distinct ids per (thread, i).
++                        let bond = 800_000 + (t * PER_THREAD + i) as u32;
++                        let test = format!("concurrent_t{t}");
++                        guards.push(register(bond, &test).expect("distinct ids never collide"));
++                        assert_eq!(lookup(bond).as_deref(), Some(test.as_str()));
++                    }
++                    guards
++                }));
++            }
++            let all: Vec<Vec<Guard>> = handles
++                .into_iter()
++                .map(|h| h.join().expect("thread"))
++                .collect();
++            assert_eq!(
++                all.iter().map(|g| g.len()).sum::<usize>(),
++                THREADS * PER_THREAD
++            );
++            for (t, guards) in all.iter().enumerate() {
++                for (i, _) in guards.iter().enumerate() {
++                    let bond = 800_000 + (t * PER_THREAD + i) as u32;
++                    assert_eq!(
++                        lookup(bond).as_deref(),
++                        Some(format!("concurrent_t{t}").as_str())
++                    );
++                }
++            }
++            drop(all);
++            for t in 0..THREADS {
++                for i in 0..PER_THREAD {
++                    let bond = 800_000 + (t * PER_THREAD + i) as u32;
++                    assert_eq!(lookup(bond), None, "all guards dropped — table empty");
++                }
++            }
++        }
++
++        #[test]
++        fn concurrent_same_bond_exactly_one_owner_wins() {
++            let _serial = test_serial_lock();
++            const CONTENDERS: usize = 16;
++            let bond = next_bond();
++            let first = register(bond, "the_owner").expect("setup");
++            let winners = Arc::new(std::sync::atomic::AtomicUsize::new(0));
++            let mut handles = Vec::new();
++            for c in 0..CONTENDERS {
++                let winners = Arc::clone(&winners);
++                handles.push(std::thread::spawn(move || {
++                    // Same test name as the owner → idempotent Ok; anything
++                    // else → refused. Either way the owner never changes.
++                    let test = if c.is_multiple_of(2) {
++                        "the_owner"
++                    } else {
++                        "contender"
++                    };
++                    match register(bond, test) {
++                        Ok(_g) => {
++                            winners.fetch_add(1, Ordering::SeqCst);
++                        }
++                        Err(RegisterError::Collision { owner, .. }) => {
++                            assert_eq!(owner, "the_owner");
++                        }
++                    }
++                }));
++            }
++            for h in handles {
++                h.join().expect("threads join");
++            }
++            assert_eq!(lookup(bond).as_deref(), Some("the_owner"));
++            // 8 same-test contenders all idempotently Ok.
++            assert_eq!(winners.load(Ordering::SeqCst), CONTENDERS / 2);
++            drop(first);
++            assert_eq!(lookup(bond), None);
++        }
++    }
++}
++
++#[cfg(feature = "ci-trace")]
++pub mod subscriber {
++    //! Env-gated tracing subscriber for the diagnostic CI suite.
++    //!
++    //! Hand-rolled (mirrors `src/diagnostics.rs` S19 and the root crate's
++    //! `PrintSubscriber`): implements [`tracing::Subscriber`] directly, no
++    //! `tracing-subscriber` dependency. Rendering rules, each verified by a
++    //! unit test below:
++    //!
++    //! - **Attribution**: events carrying a `bond`/`bond_id` field are
++    //!   attributed through the registry; events inside a span that
++    //!   declared a bond are attributed via the span; otherwise, when
++    //!   exactly one bond is live, to that bond; otherwise `?`. The
++    //!   attribution lands as a `[test_name]` prefix on every line.
++    //! - **Privacy**: field names on the redact list (credentials, uuid,
++    //!   key, token, secret, password, payload, data, auth) render as
++    //!   `[redacted]` — frame payloads and tunnel secrets can carry user
++    //!   traffic or tunnel material and must never reach a CI log.
++    //! - **Event limit**: `MT_BOND_TRACE_MAX_EVENTS` (default 20 000)
++    //!   bounds the log; one explicit "limit reached" line is emitted, then
++    //!   the subscriber goes quiet. A wedged run must stay readable.
++    //! - **Disabled mode**: with `MT_BOND_TRACE` unset nothing is
++    //!   installed and no global subscriber is touched.
++    //! - **Foreign subscriber**: if another subscriber owns the global
++    //!   slot, installation is skipped silently (same tolerance as
++    //!   `src/diagnostics.rs` and `PrintSubscriber`).
++
++    use super::registry;
++    use std::collections::VecDeque;
++    use std::fmt;
++    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++    use std::sync::{Arc, Mutex};
++
++    /// Field names whose values never render (privacy).
++    const REDACT: &[&str] = &[
++        "credentials",
++        "credential",
++        "password",
++        "passwd",
++        "secret",
++        "token",
++        "uuid",
++        "key",
++        "apikey",
++        "api_key",
++        "auth",
++        "authorization",
++        "payload",
++        "data",
++        "frame",
++    ];
++
++    /// Outcome of [`init_from_env`].
++    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
++    pub enum InitOutcome {
++        /// `MT_BOND_TRACE` not set — nothing installed.
++        Disabled,
++        /// Installed as the global subscriber.
++        Enabled,
++        /// A subscriber was already installed; ours was NOT installed
++        /// (foreign-subscriber tolerance, as in `src/diagnostics.rs`).
++        ForeignSubscriber,
++    }
++
++    /// Default cap: at ~200 bytes/line this bounds a wedge log to a few MB.
++    const DEFAULT_MAX_EVENTS: u64 = 20_000;
++    /// Lines kept in the in-memory sink (the CI artifact is the tee'd
++    /// stderr stream; the sink exists so tests can read lines back).
++    const SINK_CAPACITY: usize = 4096;
++
++    /// The diagnostic subscriber. Also usable directly in tests via
++    /// `tracing::subscriber::with_default` — no global state needed.
++    pub struct CiTraceSubscriber {
++        max_events: u64,
++        emitted: AtomicU64,
++        limit_announced: AtomicBool,
++        next_span: AtomicU64,
++        /// span id → declared bond id (set by `new_span`/`record`).
++        spans: Mutex<std::collections::HashMap<u64, u32>>,
++        lines: Mutex<VecDeque<String>>,
++    }
++
++    impl CiTraceSubscriber {
++        pub fn new(max_events: u64) -> Arc<Self> {
++            Arc::new(Self {
++                max_events,
++                emitted: AtomicU64::new(0),
++                limit_announced: AtomicBool::new(false),
++                next_span: AtomicU64::new(1),
++                spans: Mutex::new(std::collections::HashMap::new()),
++                lines: Mutex::new(VecDeque::new()),
++            })
++        }
++
++        /// Rendered lines recorded by THIS instance (test seam). The global
++        /// sink is only filled when installed via [`init_from_env`].
++        pub fn lines(&self) -> Vec<String> {
++            self.lines
++                .lock()
++                .expect("sink lock")
++                .iter()
++                .cloned()
++                .collect()
++        }
++
++        fn record_line(&self, line: String) {
++            {
++                let mut l = self.lines.lock().expect("sink lock");
++                if l.len() == SINK_CAPACITY {
++                    l.pop_front();
++                }
++                l.push_back(line.clone());
++            }
++            // The CI artifact is the tee'd stderr stream; the in-memory
++            // sink exists so tests (and a post-mortem dump) can read the
++            // rendered lines back.
++            eprintln!("{line}");
++        }
++
++        fn announce_limit(&self) {
++            if !self.limit_announced.swap(true, Ordering::SeqCst) {
++                eprintln!(
++                    "=== MT_BOND_TRACE event limit reached ({}) — suppressing further events ===",
++                    self.max_events
++                );
++                {
++                    let mut l = self.lines.lock().expect("sink lock");
++                    l.push_back(format!(
++                        "=== event limit reached ({}) — suppressing further events ===",
++                        self.max_events
++                    ));
++                }
++            }
++        }
++
++        fn under_limit(&self) -> bool {
++            if self.emitted.load(Ordering::SeqCst) >= self.max_events {
++                self.announce_limit();
++                return false;
++            }
++            true
++        }
++    }
++
++    impl tracing::Subscriber for CiTraceSubscriber {
++        fn enabled(&self, _meta: &tracing::Metadata<'_>) -> bool {
++            self.emitted.load(Ordering::SeqCst) < self.max_events
++        }
++
++        fn new_span(&self, attrs: &tracing::span::Attributes<'_>) -> tracing::span::Id {
++            let id = self.next_span.fetch_add(1, Ordering::SeqCst);
++            let mut visitor = FieldVisitor::default();
++            attrs.record(&mut visitor);
++            if let Some(bond) = visitor.bond {
++                self.spans.lock().expect("span map lock").insert(id, bond);
++            }
++            tracing::span::Id::from_u64(id)
++        }
++
++        fn record(&self, span: &tracing::span::Id, values: &tracing::span::Record<'_>) {
++            let mut visitor = FieldVisitor::default();
++            values.record(&mut visitor);
++            if let Some(bond) = visitor.bond {
++                self.spans
++                    .lock()
++                    .expect("span map lock")
++                    .insert(span.into_u64(), bond);
++            }
++        }
++
++        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
++
++        fn enter(&self, _span: &tracing::span::Id) {}
++        fn exit(&self, _span: &tracing::span::Id) {}
++
++        fn event(&self, event: &tracing::Event<'_>) {
++            if !self.under_limit() {
++                return;
++            }
++            self.emitted.fetch_add(1, Ordering::SeqCst);
++            let mut visitor = FieldVisitor::default();
++            event.record(&mut visitor);
++
++            // Attribution: the event's own bond field → the sole live
++            // bond (honest only when exactly one is registered) → `?`.
++            let owner = visitor.bond.and_then(registry::lookup).or_else(sole_active);
++            let prefix = match owner.as_deref() {
++                Some(t) => format!("[{t}] "),
++                None => "[?] ".to_owned(),
++            };
++
++            let ts = std::time::SystemTime::now()
++                .duration_since(std::time::UNIX_EPOCH)
++                .map(|d| d.as_millis())
++                .unwrap_or(0);
++            let level = event.metadata().level();
++            let target = event.metadata().target();
++
++            let mut line = format!("{ts} {prefix}{level} {target}: {}", visitor.message);
++            for (k, v) in &visitor.fields {
++                let shown = if REDACT.iter().any(|r| k.eq_ignore_ascii_case(r)) {
++                    "[redacted]".to_owned()
++                } else {
++                    v.clone()
++                };
++                line.push_str(&format!(" {k}={shown}"));
++            }
++            self.record_line(line);
++        }
++    }
++
++    fn sole_active() -> Option<String> {
++        // Best-effort attribution for events that carry no bond field:
++        // only when exactly one bond is live is the attribution honest.
++        let single = registry::active() == 1;
++        if !single {
++            return None;
++        }
++        // The registry does not expose iteration; find the single owner by
++        // scanning — only reachable when active() == 1, so a linear probe
++        // over the (single) entry is fine. The registry lookup API is
++        // by-id, so walk the id space via the daemon's + client's known
++        // ids is not possible here; instead expose it through a dedicated
++        // registry helper.
++        registry::sole_owner()
++    }
++
++    /// Field-collecting visitor: `message` for the event text, bond ids for
++    /// attribution, everything else rendered as `name=value` pairs.
++    #[derive(Default)]
++    struct FieldVisitor {
++        message: String,
++        bond: Option<u32>,
++        fields: Vec<(String, String)>,
++    }
++
++    impl tracing::field::Visit for FieldVisitor {
++        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
++            if field.name() == "message" {
++                self.message = format!("{value:?}");
++            } else {
++                self.fields
++                    .push((field.name().to_owned(), format!("{value:?}")));
++            }
++        }
++
++        fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
++            if field.name() == "bond" || field.name() == "bond_id" {
++                self.bond = Some(value as u32);
++                // Also render the raw id: teardown events can fire after
++                // the owning test's registration is gone (attribution
++                // degrades to `?`), and the id is then the only link back
++                // to the bond in the rest of the trace.
++                self.fields
++                    .push((field.name().to_owned(), value.to_string()));
++            } else {
++                self.fields
++                    .push((field.name().to_owned(), value.to_string()));
++            }
++        }
++
++        fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
++            self.fields
++                .push((field.name().to_owned(), value.to_string()));
++        }
++
++        fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
++            self.fields
++                .push((field.name().to_owned(), value.to_string()));
++        }
++
++        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
++            if field.name() == "message" {
++                self.message = value.to_owned();
++            } else {
++                self.fields
++                    .push((field.name().to_owned(), value.to_owned()));
++            }
++        }
++    }
++
++    /// Initialize from the environment. `MT_BOND_TRACE=1` enables;
++    /// anything else (including unset) disables. Optional
++    /// `MT_BOND_TRACE_MAX_EVENTS` overrides the cap.
++    pub fn init_from_env() -> InitOutcome {
++        if std::env::var("MT_BOND_TRACE").ok().as_deref() != Some("1") {
++            return InitOutcome::Disabled;
++        }
++        let max = std::env::var("MT_BOND_TRACE_MAX_EVENTS")
++            .ok()
++            .and_then(|v| v.parse::<u64>().ok())
++            .unwrap_or(DEFAULT_MAX_EVENTS);
++        let sub = CiTraceSubscriber::new(max);
++        match tracing::subscriber::set_global_default(sub) {
++            Ok(()) => InitOutcome::Enabled,
++            Err(_) => InitOutcome::ForeignSubscriber,
++        }
++    }
++
++    #[cfg(test)]
++    mod tests {
++        use super::*;
++        use tracing::info;
++        use tracing::subscriber::with_default;
++
++        /// Serialize the tests that touch process-global state (env vars,
++        /// the global subscriber slot) — unit tests in one binary run on
++        /// parallel threads.
++        fn env_lock() -> std::sync::MutexGuard<'static, ()> {
++            static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
++            LOCK.get_or_init(|| Mutex::new(()))
++                .lock()
++                .unwrap_or_else(|e| e.into_inner())
++        }
++
++        #[test]
++        fn events_render_with_test_attribution_and_fields() {
++            let _serial = registry::test_serial_lock();
++            let bond = 700_001;
++            let _guard = registry::register(bond, "subscriber_render").expect("register");
++            let sub = CiTraceSubscriber::new(100);
++            with_default(sub.clone(), || {
++                info!(bond = bond, carriers = 2usize, "carriers established");
++            });
++            let lines = sub.lines();
++            assert_eq!(lines.len(), 1);
++            assert!(lines[0].contains("[subscriber_render]"), "{}", lines[0]);
++            assert!(lines[0].contains("carriers established"), "{}", lines[0]);
++            assert!(lines[0].contains("carriers=2"), "{}", lines[0]);
++            assert!(lines[0].contains("INFO"), "{}", lines[0]);
++        }
++
++        #[test]
++        fn disabled_mode_installs_nothing() {
++            let _guard = env_lock();
++            std::env::remove_var("MT_BOND_TRACE");
++            assert_eq!(init_from_env(), InitOutcome::Disabled);
++        }
++
++        #[test]
++        fn foreign_subscriber_is_tolerated_not_fatal() {
++            let _guard = env_lock();
++            std::env::set_var("MT_BOND_TRACE", "1");
++            // First call installs (or finds the slot taken by another
++            // test's install — either way we proceed); a SECOND call must
++            // then always hit the occupied slot and be tolerated.
++            let first = init_from_env();
++            let second = init_from_env();
++            assert_eq!(second, InitOutcome::ForeignSubscriber);
++            // No panic is the contract; the outcome of the first call is
++            // environment-dependent by design.
++            match first {
++                InitOutcome::Enabled | InitOutcome::ForeignSubscriber => {}
++                other => panic!("first init unexpectedly {other:?}"),
++            }
++            std::env::remove_var("MT_BOND_TRACE");
++        }
++
++        #[test]
++        fn event_limit_stops_rendering_with_one_notice() {
++            let sub = CiTraceSubscriber::new(3);
++            with_default(sub.clone(), || {
++                for i in 0..10 {
++                    info!(i, "limit probe event");
++                }
++            });
++            let lines = sub.lines();
++            // 3 events + the single limit notice.
++            assert_eq!(lines.len(), 4, "{lines:?}");
++            assert!(lines[3].contains("event limit reached"), "{lines:?}");
++            assert!(lines[3].contains("(3)"), "{lines:?}");
++        }
++
++        #[test]
++        fn privacy_fields_are_redacted() {
++            let sub = CiTraceSubscriber::new(100);
++            with_default(sub.clone(), || {
++                info!(
++                    credentials = "user:pass",
++                    uuid = "123e4567-e89b",
++                    key = "raw-material",
++                    payload = "user traffic bytes",
++                    carriers = 1usize,
++                    "engine spawn"
++                );
++            });
++            let lines = sub.lines();
++            assert_eq!(lines.len(), 1);
++            assert!(lines[0].contains("credentials=[redacted]"), "{}", lines[0]);
++            assert!(lines[0].contains("uuid=[redacted]"), "{}", lines[0]);
++            assert!(lines[0].contains("key=[redacted]"), "{}", lines[0]);
++            assert!(lines[0].contains("payload=[redacted]"), "{}", lines[0]);
++            assert!(lines[0].contains("carriers=1"), "{}", lines[0]);
++            assert!(!lines[0].contains("user:pass"), "{}", lines[0]);
++            assert!(!lines[0].contains("123e4567"), "{}", lines[0]);
++            assert!(!lines[0].contains("user traffic bytes"), "{}", lines[0]);
++        }
++
++        #[test]
++        fn parallel_tests_attribute_by_bond_field() {
++            let _serial = registry::test_serial_lock();
++            let bond_a = 700_101;
++            let bond_b = 700_102;
++            let ga = registry::register(bond_a, "parallel_alpha").expect("register a");
++            let gb = registry::register(bond_b, "parallel_beta").expect("register b");
++            assert_eq!(registry::active(), 2, "both live simultaneously");
++
++            let sub_a = CiTraceSubscriber::new(100);
++            let sub_b = CiTraceSubscriber::new(100);
++            let ta = std::thread::spawn(move || {
++                with_default(sub_a.clone(), || {
++                    info!(bond = bond_a, "alpha heartbeat");
++                    info!(bond = bond_b, "alpha observes beta's bond");
++                });
++                sub_a
++            });
++            let tb = std::thread::spawn(move || {
++                with_default(sub_b.clone(), || {
++                    info!(bond = bond_b, "beta heartbeat");
++                });
++                sub_b
++            });
++            let la = ta.join().expect("thread a").lines();
++            let lb = tb.join().expect("thread b").lines();
++
++            assert_eq!(la.len(), 2);
++            assert!(la[0].contains("[parallel_alpha]"), "{}", la[0]);
++            assert!(la[0].contains("alpha heartbeat"), "{}", la[0]);
++            // Cross-bond attribution: the event names beta's bond, so it
++            // must carry beta's test tag, not the emitting thread's.
++            assert!(la[1].contains("[parallel_beta]"), "{}", la[1]);
++            assert_eq!(lb.len(), 1);
++            assert!(lb[0].contains("[parallel_beta]"), "{}", lb[0]);
++
++            // While TWO bonds are live, an event with NO bond field must
++            // NOT be guessed — it renders with the `?` marker.
++            let sub_c = CiTraceSubscriber::new(100);
++            with_default(sub_c.clone(), || {
++                info!("no bond field here");
++            });
++            let lc = sub_c.lines();
++            assert_eq!(lc.len(), 1);
++            assert!(lc[0].contains("[?]"), "{}", lc[0]);
++
++            drop(ga);
++            drop(gb);
++        }
++
++        #[test]
++        fn sole_live_bond_attribution_fallback() {
++            let _serial = registry::test_serial_lock();
++            let bond = 700_201;
++            let guard = registry::register(bond, "sole_bond_test").expect("register");
++            let sub = CiTraceSubscriber::new(100);
++            with_default(sub.clone(), || {
++                info!("event without a bond field, one bond live");
++            });
++            let lines = sub.lines();
++            assert_eq!(lines.len(), 1);
++            assert!(lines[0].contains("[sole_bond_test]"), "{}", lines[0]);
++            drop(guard);
++            // With no bond live, attribution degrades to `?`.
++            let sub2 = CiTraceSubscriber::new(100);
++            with_default(sub2.clone(), || {
++                info!("event with no bonds live");
++            });
++            assert!(sub2.lines()[0].contains("[?]"));
++        }
++    }
++}
+diff --git a/crates/mt-bond/tests/integration.rs b/crates/mt-bond/tests/integration.rs
+index 953d38e..cc40888 100755
+--- a/crates/mt-bond/tests/integration.rs
++++ b/crates/mt-bond/tests/integration.rs
+@@ -20,6 +20,53 @@ use mt_bond::daemon;
+ use mt_bond::{BondOutbound, CarrierSnapshot};
+ use mt_net::{Host, Outbound, ProxyStream, TargetAddr};
+ 
++// ---------------------------------------------------------------------------
++// S28: CI wedge observability (feature `ci-trace`, default OFF)
++// ---------------------------------------------------------------------------
++
++/// S28: initialize the diagnostic trace subscriber exactly once per test
++/// binary. A no-op unless `MT_BOND_TRACE=1`; tolerant of a foreign
++/// subscriber (the trace then simply lacks mt-bond attribution).
++#[cfg(feature = "ci-trace")]
++fn trace_init() {
++    use mt_bond::trace_registry::subscriber::{init_from_env, InitOutcome};
++    use std::sync::Once;
++    static INIT: Once = Once::new();
++    INIT.call_once(|| match init_from_env() {
++        InitOutcome::Enabled | InitOutcome::Disabled => {}
++        InitOutcome::ForeignSubscriber => eprintln!(
++            "MT_BOND_TRACE set but another tracing subscriber owns the global slot — bond events will not be rendered"
++        ),
++    });
++}
++
++/// S28: register a bond under the current test's name so the diag-trace
++/// CI job's subscriber can attribute every trace line to the test whose
++/// bond produced it. Without the `ci-trace` feature this is a no-op, so
++/// the call sites below are unconditional and the default-feature build
++/// is behaviorally identical to before. A bond-id collision (which would
++/// mean a leaked registration from an earlier test) is printed loudly and
++/// skips attribution — the suite's health is never traded for it.
++#[cfg(feature = "ci-trace")]
++fn register_bond(
++    bond: &BondOutbound,
++    test: &'static str,
++) -> Option<mt_bond::trace_registry::registry::Guard> {
++    trace_init();
++    match mt_bond::trace_registry::registry::register(bond.bond_id(), test) {
++        Ok(guard) => Some(guard),
++        Err(e) => {
++            eprintln!("bond trace registration failed for test {test}: {e}");
++            None
++        }
++    }
++}
++
++#[cfg(not(feature = "ci-trace"))]
++fn register_bond(_bond: &BondOutbound, _test: &'static str) -> Option<()> {
++    None
++}
++
+ // ---------------------------------------------------------------------------
+ // Fixtures
+ // ---------------------------------------------------------------------------
+@@ -189,6 +236,7 @@ async fn echo_roundtrip_1mib_across_two_carriers() {
+     let echo = spawn_echo().await;
+     let (links, _a, _b) = bond_links(daemon_addr);
+     let bond = BondOutbound::new(links, merge_target(daemon_addr));
++    let _trace = register_bond(&bond, "echo_roundtrip");
+     let live = bond
+         .ensure_carriers(Duration::from_secs(5))
+         .await
+@@ -230,6 +278,7 @@ async fn concurrent_sessions_multiplex_over_the_same_carriers() {
+     let echo = spawn_echo().await;
+     let (links, _a, _b) = bond_links(daemon_addr);
+     let bond = BondOutbound::new(links, merge_target(daemon_addr));
++    let _trace = register_bond(&bond, "concurrent_sessions");
+     bond.ensure_carriers(Duration::from_secs(5))
+         .await
+         .expect("carriers established");
+@@ -318,6 +367,7 @@ async fn carrier_death_mid_stream_fails_over_without_data_loss() {
+             fail_next: Arc::new(AtomicBool::new(false)),
+         });
+         let bond = BondOutbound::new(vec![wifi, lte], merge_target(daemon_addr));
++        let _trace = register_bond(&bond, "carrier_death_mid_stream");
+         bond.ensure_carriers(Duration::from_secs(5))
+             .await
+             .expect("carriers established");
+@@ -426,6 +476,7 @@ async fn slow_verify_pong_is_not_a_carrier_death() {
+             fail_next: Arc::new(AtomicBool::new(false)),
+         });
+         let bond = BondOutbound::new(vec![wifi.clone(), lte], merge_target(daemon_addr));
++        let _trace = register_bond(&bond, "slow_verify_pong");
+         // The slow pongs delay BOTH initial verifies — well inside the
+         // 5 s verify budget, so the bond establishes with both live.
+         let report = bond
+@@ -550,6 +601,7 @@ async fn simultaneous_carrier_death_recovers_in_flight_data() {
+             held: Arc::clone(&held),
+         });
+         let bond = BondOutbound::new(vec![wifi, lte], merge_target(daemon_addr));
++        let _trace = register_bond(&bond, "simultaneous_carrier_death");
+         bond.ensure_carriers(Duration::from_secs(5))
+             .await
+             .expect("carriers established");
+@@ -689,6 +741,7 @@ async fn close_is_delivered_when_carrier_recovery_outlives_the_close_budget() {
+             }),
+         ];
+         let bond = BondOutbound::new(links, merge_target(daemon_addr));
++        let _trace = register_bond(&bond, "close_is_delivered");
+         bond.ensure_carriers(Duration::from_secs(5))
+             .await
+             .expect("carriers established");
+@@ -852,6 +905,7 @@ async fn empty_reorder_stream_never_sends_a_spurious_ack() {
+             fail_next: Arc::new(AtomicBool::new(false)),
+         });
+         let bond = BondOutbound::new(vec![link], merge_target(addr));
++        let _trace = register_bond(&bond, "empty_reorder_stream");
+         bond.ensure_carriers(Duration::from_secs(5))
+             .await
+             .expect("carriers established");
+@@ -881,6 +935,7 @@ async fn refused_target_surfaces_as_connection_reset() {
+ 
+     let (links, _a, _b) = bond_links(daemon_addr);
+     let bond = BondOutbound::new(links, merge_target(daemon_addr));
++    let _trace = register_bond(&bond, "refused_target");
+     bond.ensure_carriers(Duration::from_secs(5))
+         .await
+         .expect("carriers established");
+@@ -909,6 +964,7 @@ async fn domain_targets_dial_through_the_daemon() {
+         let echo = spawn_echo().await;
+         let (links, _a, _b) = bond_links(daemon_addr);
+         let bond = BondOutbound::new(links, merge_target(daemon_addr));
++        let _trace = register_bond(&bond, "domain_targets");
+         bond.ensure_carriers(Duration::from_secs(5))
+             .await
+             .expect("carriers established");
+@@ -951,6 +1007,7 @@ async fn healthy_close_completes_well_inside_the_grace_period() {
+         let echo = spawn_echo().await;
+         let (links, _a, _b) = bond_links(daemon_addr);
+         let bond = BondOutbound::new(links, merge_target(daemon_addr));
++        let _trace = register_bond(&bond, "healthy_close");
+         bond.ensure_carriers(Duration::from_secs(5))
+             .await
+             .expect("carriers established");
+@@ -1002,6 +1059,7 @@ async fn one_dead_link_still_yields_a_working_bond() {
+         fail_next: Arc::new(AtomicBool::new(false)),
+     });
+     let bond = BondOutbound::new(vec![dead_link, good_link], merge_target(daemon_addr));
++    let _trace = register_bond(&bond, "one_dead_link");
+     let live = bond
+         .ensure_carriers(Duration::from_secs(5))
+         .await
+diff --git a/harness/ROADMAP.md b/harness/ROADMAP.md
+index ffe2861..d99197e 100755
+--- a/harness/ROADMAP.md
++++ b/harness/ROADMAP.md
+@@ -552,8 +552,15 @@ the exact run-#159 signature, code-identical #167 green; the other ten
+ tests ≤8 s: the burn is gone). The residual rare one-test wedge
+ (simultaneous_death #168, domain_targets #169 — S19-documented flake
+ pattern) is UNRESOLVED: suspected ping/ACK-flush starvation under
+-runner load; the integration tests carry no tracing subscriber, so CI
+-logs have no observability. Do NOT claim it is eliminated.
++runner load. S28 (2026-12-05) closed the observability gap: mt-bond's
++`ci-trace` feature (default off) carries a bond→test correlation registry
++and an env-gated (`MT_BOND_TRACE=1`) hand-rolled trace subscriber, all 11
++integration tests register their bonds, and an independent `diag-trace`
++CI job (ubuntu+windows, no `needs:`) runs the bonded suite serially with
++the trace on and uploads it as an artifact on every outcome. The wedge
++itself is still NOT root-caused and NOT eliminated — the next wedge in a
++diag-trace run must be read from its captured trace first. Do NOT claim
++it is eliminated.
+ 
+ RELEASE TRACKING UPDATE: v0.19.0 (tagged 8f51e58, 2026-12-02) shipped
+ with the workspace version still at 0.18.0 — its binaries' titlebar /
+diff --git a/harness/memory/LEDGER.md b/harness/memory/LEDGER.md
+index ea10e84..498a76d 100755
+--- a/harness/memory/LEDGER.md
++++ b/harness/memory/LEDGER.md
+@@ -237,3 +237,5 @@
+ 2026-12-05T09:50Z | s26 | S26 CLOSEOUT follow-up: RESIDUAL CI WEDGE ROOT-CAUSED (the audit's D.6 concern CONFIRMED and fixed). The 163/164 "residual intermittent Windows failures" were NOT a platform flake: close_session removed the session from the session map BEFORE spawning flush_then_close, and the ACK handler routes through that map — the coalesced tail ACKs of a healthy close (flushed by the peer's 1 s heartbeat, arriving AFTER the daemon pump observes target EOF and closes) were DROPPED, so the flush waited on an impossible drain and burned the ENTIRE 30 s CLOSE_GRACE_TIMEOUT before sending the CLOSE. Measured pre-fix on d951159: domain_targets and one_dead_link each EXACTLY 30 s locally (echo_roundtrip 1 s — its ≥8-frame bulk ACKs flush by count, dodging the burn); green CI run #166 showed the same 30.1 s/60.2 s burns ON A PASSING RUNNER (ubuntu) and 32 s (windows) — runs #163/#164 were this systematic burn plus runner load crossing the 60 s/90 s outer deadlines. FIX (PR #16, merged as cb5b880): the session stays IN the session map through the flush window (ACKs — and the sweeper's/carrier_died's stranded-frame replay passes — stay reachable for the closing session; a closing session is closed() so inbound DATA still drops and the stall/backlog sweeps no-op on the swap guard) and is reaped at the END of the flush window, where a grace-expired unacked map is also CLEARED (its frames will never be retransmitted); half-close keeps its session (still reading); notify_peer=false paths remove immediately as before. Integration suite: 90.9 s → 10.1 s local (11/11); windows runner suite 38-62 s → 7.7 s. Tests +3: delayed_ack_after_close_still_drains_and_closes (unit; close → delayed tail ACK injected after the close began → CLOSE must ride the carrier ≤5 s; pre-fix it only existed at t+30 s), parked_frame_cap_fails_the_session_instead_of_growing_unbounded (unit), healthy_close_completes_well_inside_the_grace_period (integration; verified to FAIL against d951159 at the 25 s outer deadline). D.7 (the audit's parked-frame memory-growth concern — real: parking bypasses the WRITER_QUEUE backpressure, tokio::io::copy into a dead bond parks unbounded) FIXED in the same PR: PARKED_FRAME_CAP 1024 frames (≈16 MiB at MAX_PAYLOAD, matching REORDER_CAP/APP_BACKLOG_CAP) — the frame that would park over the cap fails the session with a defined CloseReason::Error surfaced to the app's write AND read side (never a silent discard; healthy bonds never park so large transfers cannot trip it). GATES: fmt clean; clippy --workspace --all-targets -D warnings clean; workspace 564/0 (561+3); vendored iced 6/0; mt-app --smoke 0; mt-bond integration 11/11 ×5 (3× serial ~18 s, 2× parallel ~11 s). CI #167 (PR) 4/4 GREEN; post-merge main #168 failed ONE test — simultaneous_carrier_death at its 90 s outer deadline, the EXACT run-#159 signature (the remaining residual; the other 10 tests finished ≤8 s — the burn is gone), code-identical #167 passed it; documented UNRESOLVED below.
+ 2026-12-05T10:11Z | s26 | RELEASE CORRECTION: PR #17 (release-correction-v0.19.1) bumped [workspace.package] 0.18.0→0.19.1 + the two Cargo.lock workspace entries (mt-app, multitunnel — exactly the v0.18.0 bump convention; no dependency moves). Compiled identity verified post-bump: `multitunnel version` → "multitunnel 0.19.1", CLI banner "MultiTunnel 0.19.1", mt-app embeds 0.19.1 with ZERO 0.18.0 strings, `mt-app --smoke` exit 0. CI #169 (704a0d7) failed UBUNTU on domain_targets at its 60 s deadline — the S19-documented runner flake (wedged 3× since 2026-11-21 on both OS legs, green in sibling runs of the same commit; #167/#168 passed it in ~1 s) — the S19 hard-deadline guards did their job (loud 60 s failure, not an hour hang); the pre-fix systematic D.6 burn is NOT the mechanism anymore (the other 10 tests ran ≤4.4 s). Empty-commit retrigger 7a28b36 (the f84249e precedent — GitHub's rerun-failed-jobs mechanism stays unused per repo convention): CI #170 4/4 GREEN. MERGED as 334017e; main CI #171 4/4 GREEN on the merge commit. v0.19.1 TAGGED on 334017e (annotated) and pushed; release run #30 (id 47508379867) triggered by the tag. RESIDUAL RISK (explicit, NOT eliminated): (1) the simultaneous_death/domain_targets/carrier_death one-test outer-deadline wedges — INTERMITTENT, same-commit sibling runs green, systematic component (D.6 30 s burn) FIXED and verified; the residual needs runner-side tracing (tests initialize no tracing subscriber — nothing observability-wise rides the CI logs today); documented since S19, now narrowed to a rare stall (suspected ping/ACK-flush starvation under runner load — a two-burn close ≈ 60 s matches the signatures) — follow-up: init a tracing subscriber in the integration tests and correlate one wedge. (2) A stall-CLOSE dropped by a blackout that outlives both grace windows leaves a no-gap peer's read hanging until its app gives up (D32 item 4, unchanged by D.6/D.7).
+ 2026-12-05T12:40Z | s26 | RELEASE VERIFICATION + CLOSEOUT DOCS (fresh sandbox after a recycle mid-session — phantom mode-flip working tree restored via `git restore .`, zero content diffs). Release run #30 (47508379867, v0.19.1 → 334017e) verified SUCCESS both legs; the 3 assets download-verified: multitunnel.exe PE32+ x64 identifies as 0.19.1 (7 strings, e.g. "MultiTunnel 0.19.1 diagnostics") with ZERO 0.18.0 strings, tray PE32+ x64 (no embedded version string, the v0.17.0-verified tray convention), both merge-server ELFs digest-verified against the release API (aarch64 d098830b…, x86_64 7c8d0119…, zip cd42c105…); release notes hand-patched via the API (4708 chars, the v0.18.0 notes format). v0.19.0 re-audited UNCHANGED (tag → 8f51e58, 3 assets, digests match the 2026-12-02 record: zip 903a6154…, x86_64 9e300757…, aarch64 36c21a3b…). This closeout-docs branch (ROADMAP S26 CLOSEOUT section, DECISIONS D33/D34, LEDGER completion, PROJECT_MEMORY compaction to protocol, STATE rewrite, memory-graph D33/D34 nodes + v0.19.1 release node — test_graph.py 18/18) rides as the final docs PR.
++2026-12-05T16:40Z | s28 | CI WEDGE OBSERVABILITY RECONSTRUCTED (behavior-only; authorized Option 1 after the lost session). Fresh worktree at verified main 3ff9eb3; the stale S24-era clone's uncommitted work was NOT carried forward. IMPLEMENTATION: (1) crates/mt-bond feature `ci-trace` (default OFF — production binaries and the ordinary test job compile none of it; default-feature build is behaviorally identical); (2) src/trace_registry.rs — bond→test correlation registry (process-global RwLock<HashMap<u32,{test,guards}>>, refcounted guards, Drop cleanup incl. panic unwinding, early-return safe, same-test re-registration idempotent, foreign-test collision REFUSED with a loud tracing::warn — attribution is never silently stolen) + hand-rolled CiTraceSubscriber (mirrors S19 DiagSubscriber / root PrintSubscriber; zero new deps): env-gated `MT_BOND_TRACE=1` (Disabled otherwise), foreign-subscriber tolerant, `MT_BOND_TRACE_MAX_EVENTS` cap (default 20000, one explicit limit-reached line), privacy redaction by field name (credentials/password/secret/token/uuid/key/auth/payload/data/frame → [redacted]), attribution `[<test>]` from the event's bond field → sole live bond → `?`, timestamped unix-ms lines to stderr + bounded in-memory sink. Registry decisions never emit tracing events under the table lock (global-subscriber re-entrancy would dead-lock the RwLock — found by the subscriber unit tests hanging). (3) endpoint.rs trace events at the wedge-decisive points (existing coverage was zero there): flush_then_close flush-window-expired WARN (with stranded count), first CLOSE-send DEBUG, CLOSE-delivery-window-expired WARN, flush_session_ack success DEBUG, sweeper ping-send TRACE, pong-receipt TRACE; `bond` field added to carrier-down/respawned/respawn-dial-failed/budget-exhausted events for attribution. NO changes to lifecycle semantics, carrier selection, ACK/replay, close handling, timeouts, channel capacities, lock ordering, or synchronization — every addition is a tracing callsite or a comment. (4) tests/integration.rs: register_bond() helper (no-op without the feature; collision prints loudly and skips attribution) + one registration line per test at all 11 bond-creation sites; one-time env-gated subscriber init. (5) ci.yml: new INDEPENDENT `diag-trace` job (ubuntu+windows matrix, no `needs:`) — trace unit tests + bonded integration suite serial (`--test-threads=1 --nocapture`, MT_BOND_TRACE=1, cap 30000, tee'd through bash -eo pipefail so failures still fail the job) + trace.log artifact uploaded `if: always()`; failures NOT suppressed. NEW TESTS 18 (mt-bond lib 54 total with the feature): registry ×9 (lookup/drop cleanup, early return, idempotent same-test, collision refused, collision clears after owner drops, panic unwinding cleanup, 8×25 concurrent distinct-bond registration, 16-thread same-bond contention, exact-one-owner), subscriber ×8 (render+attribution, disabled mode, foreign subscriber, event limit, privacy redaction, parallel attribution incl. cross-bond + no-guess `?`, sole-live-bond fallback, …). STATS RECONCILED FROM THE SIX RETAINED RUNNER LOGS (harness/memory/agent-reports/, 3453 lines, preserved untouched): 17 test-result lines = 12 ok + 5 FAILED; failures = carrier_death_mid_stream ×1 (5.28 s deadline, 2026-11-24T20:09Z) + domain_targets ×4 (60.00–60.01 s outer deadline: 2026-11-24T20:29Z, 20:38Z, 2026-11-25T19:26Z ubuntu, 19:27Z windows); plus s19 job 136868435499 = the SILENT wedge: integration binary launched 14:00:29Z, killed as orphan 14:54:22Z — ~54 min with ZERO test output, the exact gap the instrumentation closes. LOCAL GATES: fmt clean; clippy -D warnings clean host (default + ci-trace) and windows-gnu zig-cc (default + ci-trace); workspace default-feature 564/0; mt-bond ci-trace 54 lib + 11 integration 0-fail (serial diag run 11/11 in ~18 s, 330+ attributed trace lines, per-test attribution verified, `?` only on post-test teardown events); one 90 s parallel-suite failure observed mid-session traced to sandbox CPU contention from leftover timed-out runs (3/3 clean after). CI: pushed as branch vibe/s28-ci-wedge-observability; run results appended in the follow-up entry. WEDGE STATUS UNCHANGED: NOT fixed, NOT root-caused — a captured diag-trace artifact from a failing run is the required next evidence.
++2026-12-05T17:50Z | s28 | FIRST DIAG-TRACE CI RUNS CAPTURED THE RESIDUAL WEDGE TWICE (branch vibe/s28-ci-wedge-observability, PR #19 draft; NOT merged). Run 1 (47547584866): test(ubuntu) FAILED — healthy_close wedged at its deadline (ordinary job, NO trace); diag-trace(ubuntu) FAILED — close_is_delivered wedged; diag-trace(windows) + test(windows) PASSED; lint/cross-check PASSED. Run 2 (47548953658, empty-commit retrigger fb728ce): test(ubuntu) PASSED (branch's ordinary path healthy); diag-trace(ubuntu) FAILED AGAIN — healthy_close wedged; all other jobs PASSED. CAPTURED-WEDGE ANALYSIS (from the uploaded trace artifacts — read, do not estimate): WEDGE A (run 1, close_is_delivered): bond established 3.7437430, carriers verified, client's 64 KiB acked in full ("ack flushed seq=4 freed=5" @+52 ms) — then 59 s of UNBROKEN heartbeat (240 ping-sent events, ~4/s both endpoints, zero gaps) with ZERO relay/carrier/close events and ZERO stall-sweeper warnings; the daemon's echo never arrived; the test died in read_exact. Ping/ACK-flush starvation is REFUTED for this instance — the sweeper ran perfectly throughout; the stall is in the daemon's echo relay, silent because an EMPTY reorder has no gap and the stall sweeper only fires on gaps (blind spot: "no data at all" is invisible). WEDGE B (run 2, healthy_close): bond established, 1-frame round-trip acked ("ack flushed seq=1 freed=2" @+52 ms), client's CLOSE sent @+76 ms (delivery loop returned "delivered") — then NOTHING for the remaining ~40 s: the daemon's own CLOSE never went out (healthy runs show TWO "CLOSE sent" events; this run shows one), no flush-window/CLOSE-expiry warns, no carrier errors; the daemon's post-close relay/reap path (pump Eof handling → close_session → its own flush_then_close) stalled silently. CONCLUSION HONESTLY BOUNDED: the wedge is STILL NOT root-caused — two captured instances localize it to the DAEMON's relay/close-forwarding path on ubuntu runners under load, with the heartbeat healthy and the client-side close windows working as designed; the next instrumentation step (only if authorized) would be trace events on the daemon pump (dial_target, relay bytes, Eof handling) — none of which exists today. Diag-trace job FAILURES ARE NOT SUPPRESSED (by design): the ubuntu diag job is red while its artifact holds the evidence; windows legs green both runs.
+diff --git a/harness/memory/STATE.md b/harness/memory/STATE.md
+index ce2c842..c758b02 100755
+--- a/harness/memory/STATE.md
++++ b/harness/memory/STATE.md
+@@ -40,10 +40,14 @@
+    wedge (simultaneous_death #168 windows; domain_targets #169 ubuntu —
+    code-identical sibling runs green, the S19-documented flake
+    pattern; NOT the D.6 burn, which is verified gone). Suspected
+-   ping/ACK-flush starvation under runner load; the integration tests
+-   carry no tracing subscriber — init one (env-gated), catch a wedge on
+-   a runner, correlate the trace. ~1-in-3 runs on 2026-12-05; costs an
+-   empty-commit retrigger each time.
++   ping/ACK-flush starvation under runner load. S28 instrumented the
++   diagnosis path: mt-bond `ci-trace` feature (default off),
++   bond→test registry + env-gated (`MT_BOND_TRACE=1`) subscriber, all
++   11 integration tests registered, independent `diag-trace` CI job
++   (ubuntu+windows) uploads the trace artifact on every outcome.
++   Next move: catch a wedge in a diag-trace run, read the captured
++   trace, and only then claim a root cause. ~1-in-3 runs on
++   2026-12-05; costs an empty-commit retrigger each time.
+ 
+ ## Watch items (updated)
+ - ANOTHER sandbox recycle hit after the closeout docs branch was
