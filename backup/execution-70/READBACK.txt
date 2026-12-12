@@ -1,0 +1,25 @@
+Execution 70 backup readback receipt
+=====================================
+Date: 2026-12-13
+Branch: backup/execution-70 (from main 45f4280f1a977dbed3942dbe880cfa12c7598bbb)
+Evidence commit: f312d7fdea71cc9bba030aed4792d48efa34c96b
+  "backup: preserve Execution 70 compression feasibility evidence"
+Method: git fetch origin backup/execution-70; listed remote tree under
+backup/execution-70/; compared each remote blob id with git hash-object
+of the local file (CRLF-normalized by git attributes).
+Result: 10/10 files present and hash-equal:
+  backup/execution-70/FEASIBILITY-REPORT.md                 2d2b5102de5d
+  backup/execution-70/FINAL-REPORT.md                       ed1451cd7ad3
+  backup/execution-70/INTERFACE-AND-CONFIG.md               9f86b1a74ce5
+  backup/execution-70/JOURNAL.md                            2a81cbea8b03
+  backup/execution-70/SECURITY-DISPOSITION.md               765525fc85d5
+  backup/execution-70/experimental/BENCHMARKS.md            0a9f096369e9
+  backup/execution-70/experimental/bench.py                 1cc705cd030d
+  backup/execution-70/experimental/results.csv              240060fadd04
+  backup/execution-70/roadmap/EXECUTION-70-PROMPT-AMENDED.md 0236432cd676
+  backup/execution-70/validation/evidence.txt               f14aa9c048f8
+This receipt is carried by the finalize commit (tip of
+backup/execution-70 after this commit; see branch log).
+Text evidence only - no bundles, secrets, binaries, pylibs, or stash contents.
+JOURNAL.md discloses one transient TLS push failure (retried successfully)
+and the earlier concurrent-harness incident.
