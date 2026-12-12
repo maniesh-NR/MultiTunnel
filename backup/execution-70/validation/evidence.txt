@@ -1,0 +1,32 @@
+Execution 70 validation evidence (lead-recorded from session tool outputs, 2026-12-13)
+========================================================================================
+
+Benchmarks (experimental harness, checkpoint-local Python libs):
+- bench.py final run: 169 rows (31 settings x 5 workloads + 7 mid x small1k/small4k),
+  0 error rows, every row round-trip asserted; wall clock 49.8s.
+- Outputs: results.csv (15 cols), BENCHMARKS.md (environment/methodology/winners/
+  payoff/overhead/small/non-monotonic/caveats). Harness measurements only - NOT
+  in-tunnel performance (stated in BENCHMARKS.md banner).
+- Note: an earlier concurrent draft (lead interim harness) was discarded when the
+  benchmark subagent replaced it and re-ran solo; disclosed in JOURNAL.md.
+
+Documentation integration:
+- git diff --check -> exit 0 (pre-commit).
+- Commit a6fc92246af684f5eea44c709e9ef07990ca6261 (3 files, +187): 
+  docs/research/2026-12-13-compression-feasibility.md, harness/memory/DECISIONS.md (D42),
+  harness/memory/LEDGER.md (exec70). No code files touched.
+
+Hosted CI (metadata-verified via check-runs API; job logs return HTTP 403, not inspected):
+- PR #25 head a6fc922: run 49017425046 - lint success, test (windows-latest) success,
+  test (ubuntu-latest) success, cross-check success (Kilo Code Review 150770742391 success).
+- Post-merge main 45f4280f1a977dbed3942dbe880cfa12c7598bbb: run 49017795084 - 4/4 success.
+
+Identity checks:
+- PR head tree == merge tree == 4383bb5844a035a504a582af4237b9e771a62046
+- ddd2894 (old main) and a6fc922 (PR head) both ancestors of 45f4280
+- Protection before merge (live): approvals 0, enforce_admins true, force_push false,
+  deletion false, strict true, contexts = the 4 required CI contexts (unchanged)
+- Live pre-PR verification: only PR #19 open; main ddd2894 protected.
+
+Not run locally: cargo test/build - docs-only change set (no code touched); hosted
+CI is the authoritative gate and was green on both OS legs pre- and post-merge.
