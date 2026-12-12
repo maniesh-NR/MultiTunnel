@@ -62,7 +62,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, watch, Notify};
+use tokio::sync::{broadcast, watch, Notify, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
@@ -195,6 +195,10 @@ pub struct ProxyServer {
     /// (all stock builders/tests); production attaches one when the
     /// Settings toggle is on, and can live-flip the flag mid-session.
     qos: Option<Arc<QosScheduler>>,
+    /// E69: max concurrent connections PER listener (0 = unlimited,
+    /// the historical behavior). Enforced with an owned-permit semaphore
+    /// per accept loop; excess accepted sockets are closed immediately.
+    max_conns: u32,
 }
 
 impl ProxyServer {
@@ -221,6 +225,7 @@ impl ProxyServer {
             events,
             shared: Arc::new(Shared::default()),
             qos: None,
+            max_conns: 0,
         }
     }
 
@@ -235,6 +240,22 @@ impl ProxyServer {
     /// its enabled flag on the Settings toggle).
     pub fn qos(&self) -> Option<Arc<QosScheduler>> {
         self.qos.clone()
+    }
+
+    /// E69: cap concurrent connections per listener (SOCKS and HTTP
+    /// each). 0 = unlimited (default, back-compatible). Values above
+    /// 100_000 are clamped. Excess connections are accepted at TCP level
+    /// then closed immediately by the application (never queued in an
+    /// unbounded app-level wait); the OS backlog still applies before
+    /// accept.
+    pub fn with_max_conns(mut self, max_conns: u32) -> Self {
+        self.max_conns = max_conns.min(100_000);
+        self
+    }
+
+    /// E69: the configured per-listener connection cap (0 = unlimited).
+    pub fn max_conns(&self) -> u32 {
+        self.max_conns
     }
 
     /// Override the background probe interval.
@@ -775,13 +796,39 @@ async fn join_pumps(
 }
 
 async fn accept_loop(server: Arc<ProxyServer>, listener: TcpListener, kind: InboundKind) {
+    // E69: per-listener connection limit (0 = unlimited). Acquired
+    // before spawning the connection task so excess connections are
+    // closed immediately at TCP level, not queued in an unbounded
+    // application buffer.
+    let sem = if server.max_conns > 0 {
+        Some(Arc::new(Semaphore::new(server.max_conns as usize)))
+    } else {
+        None
+    };
     loop {
         match listener.accept().await {
             Ok((stream, peer)) => {
+                // E69: acquire the per-listener connection permit before
+                // spawning the task (None = unlimited). Excess connections
+                // are closed immediately (stream dropped at scope end via
+                // `continue`) rather than queued in an unbounded wait.
+                let permit = match &sem {
+                    Some(sem) => match sem.clone().try_acquire_owned() {
+                        Ok(p) => Some(p),
+                        Err(_) => {
+                            tracing::debug!("max_conns reached; closing excess connection");
+                            continue;
+                        }
+                    },
+                    None => None,
+                };
                 let _ = stream.set_nodelay(true); // interactive proxy traffic
                 server.shared.active.fetch_add(1, Ordering::SeqCst);
                 let s2 = Arc::clone(&server);
                 let handle = tokio::spawn(async move {
+                    // E69: hold the permit for the connection's lifetime;
+                    // it returns to the semaphore on drop.
+                    let _permit = permit;
                     match kind {
                         InboundKind::Socks => s2.handle_socks(stream, peer).await,
                         InboundKind::Http => s2.handle_http(stream, peer).await,
@@ -880,6 +927,35 @@ mod tests {
                 MergePolicy::Failover,
             )
             .with_probe_interval(probe_interval),
+        );
+        let events = server.subscribe();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let run = tokio::spawn(Arc::clone(&server).run(shutdown_rx));
+        wait_for_addr(|| server.socks_local_addr()).await;
+        wait_for_addr(|| server.http_local_addr()).await;
+        TestServer {
+            server,
+            shutdown_tx,
+            events,
+            run,
+        }
+    }
+
+    /// E69: [`start`] with a per-listener connection cap.
+    async fn start_with_max_conns(
+        links: Vec<Arc<dyn Outbound>>,
+        router: Router,
+        max_conns: u32,
+    ) -> TestServer {
+        let server = Arc::new(
+            ProxyServer::new(
+                "127.0.0.1:0".parse().unwrap(),
+                "127.0.0.1:0".parse().unwrap(),
+                links,
+                router,
+                MergePolicy::Failover,
+            )
+            .with_max_conns(max_conns),
         );
         let events = server.subscribe();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -1546,5 +1622,172 @@ mod tests {
             TcpStream::connect(http_addr).await.is_err(),
             "http listener must be closed after shutdown"
         );
+    }
+
+    // ---------- E69: listener max_conns ----------
+
+    /// Poll until exactly one connection handler is admitted (the
+    /// `active` counter increments only AFTER the permit is acquired),
+    /// instead of sleeping a fixed interval that lags `accept()` by an
+    /// unbounded, load-dependent amount (E69 review P2-6).
+    async fn wait_one_active(server: &Arc<ProxyServer>) {
+        for _ in 0..200 {
+            if server.shared.active.load(Ordering::SeqCst) == 1 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("expected exactly one active connection handler");
+    }
+
+    #[test]
+    fn max_conns_defaults_to_unlimited_and_clamps() {
+        let server = ProxyServer::new(
+            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+            Vec::new(),
+            Router::new(Vec::new()),
+            MergePolicy::Failover,
+        );
+        assert_eq!(server.max_conns(), 0, "0 = unlimited (back-compatible)");
+        assert_eq!(server.with_max_conns(200_000).max_conns(), 100_000);
+        let server = ProxyServer::new(
+            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+            Vec::new(),
+            Router::new(Vec::new()),
+            MergePolicy::Failover,
+        );
+        assert_eq!(server.with_max_conns(7).max_conns(), 7);
+    }
+
+    #[tokio::test]
+    async fn max_conns_excess_socks_closed_then_recovers() {
+        let echo = crate::test_support::spawn_echo().await;
+        let links: Vec<Arc<dyn Outbound>> = vec![Arc::new(FakeOutbound::echo("link-a", echo))];
+        let ts = start_with_max_conns(links, Router::new(Vec::new()), 1).await;
+        let socks_addr = ts.server.socks_local_addr().unwrap();
+        let target = TargetAddr {
+            host: Host::Ip(echo.ip()),
+            port: echo.port(),
+        };
+        // Connection 1 occupies the only permit and stays open.
+        let outbound = socks5::Socks5Outbound::new(socks_addr);
+        let mut first = tokio::time::timeout(Duration::from_secs(3), outbound.connect(&target))
+            .await
+            .expect("connect in time")
+            .expect("first connection admitted");
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        first.write_all(b"ping").await.unwrap();
+        let mut buf = [0u8; 4];
+        first.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ping");
+
+        // Connection 2 exceeds the cap: accepted at TCP level, then
+        // closed immediately by the application (clean EOF, no greeting).
+        let mut second = TcpStream::connect(socks_addr).await.unwrap();
+        let mut sink = [0u8; 16];
+        let n = tokio::time::timeout(Duration::from_secs(2), second.read(&mut sink))
+            .await
+            .expect("excess connection closed promptly")
+            .expect("read excess connection");
+        assert_eq!(n, 0, "excess connection must be closed (EOF)");
+
+        // Dropping connection 1 returns the permit: a fresh tunnel
+        // succeeds without restarting the listener.
+        drop(first);
+        let mut admitted = false;
+        for _ in 0..50 {
+            let attempt =
+                tokio::time::timeout(Duration::from_millis(300), outbound.connect(&target)).await;
+            if let Ok(Ok(_stream)) = attempt {
+                admitted = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(admitted, "permit must be reusable after the holder exits");
+    }
+
+    #[tokio::test]
+    async fn max_conns_excess_http_closed() {
+        let ts = start_with_max_conns(Vec::new(), Router::new(Vec::new()), 1).await;
+        let http_addr = ts.server.http_local_addr().unwrap();
+        // Occupy the HTTP permit with a partial request head (the handler
+        // blocks reading the rest).
+        let mut held = TcpStream::connect(http_addr).await.unwrap();
+        held.write_all(b"GET http://example.org/ HTTP/1.1\r\nHost: example.org")
+            .await
+            .unwrap();
+        wait_one_active(&ts.server).await;
+        let mut second = TcpStream::connect(http_addr).await.unwrap();
+        let mut sink = [0u8; 16];
+        let n = tokio::time::timeout(Duration::from_secs(2), second.read(&mut sink))
+            .await
+            .expect("excess HTTP connection closed promptly")
+            .expect("read excess HTTP connection");
+        assert_eq!(n, 0, "excess HTTP connection must be closed (EOF)");
+    }
+
+    #[tokio::test]
+    async fn max_conns_limit_is_per_listener() {
+        // Origin for a real HTTP request (canned 200).
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = origin.accept().await {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 512];
+                loop {
+                    match s.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _ = s
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await;
+            }
+        });
+        let links: Vec<Arc<dyn Outbound>> =
+            vec![Arc::new(FakeOutbound::dial("origin-link", origin_addr))];
+        let ts = start_with_max_conns(links, Router::new(Vec::new()), 1).await;
+        let socks_addr = ts.server.socks_local_addr().unwrap();
+        let http_addr = ts.server.http_local_addr().unwrap();
+        // Exhaust the SOCKS listener's single permit (raw connect held
+        // open; the handler blocks on the greeting).
+        let _held_socks = TcpStream::connect(socks_addr).await.unwrap();
+        wait_one_active(&ts.server).await;
+        // The HTTP listener has its OWN permit budget: a full request
+        // still succeeds end to end.
+        let mut s = TcpStream::connect(http_addr).await.unwrap();
+        s.write_all(b"GET http://example.org/ HTTP/1.1\r\nHost: example.org\r\n\r\n")
+            .await
+            .unwrap();
+        let (resp, _body) = read_response_head(&mut s).await;
+        assert!(
+            resp.starts_with("HTTP/1.1 200 OK"),
+            "HTTP listener must be unaffected by a full SOCKS listener: {resp}"
+        );
+    }
+
+    #[tokio::test]
+    async fn max_conns_shutdown_with_held_permit_returns() {
+        let ts = start_with_max_conns(Vec::new(), Router::new(Vec::new()), 1).await;
+        let socks_addr = ts.server.socks_local_addr().unwrap();
+        // Hold the only permit with a raw connection at shutdown time.
+        let _held = TcpStream::connect(socks_addr).await.unwrap();
+        wait_one_active(&ts.server).await;
+        ts.shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), ts.run)
+            .await
+            .expect("run() must return after shutdown despite the held permit")
+            .expect("join")
+            .expect("run ok");
     }
 }
