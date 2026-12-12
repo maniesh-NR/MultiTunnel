@@ -1,0 +1,786 @@
+   Compiling mt-bond v0.1.0 (C:\Users\Maniesh\multitunnel-68-hardening\crates\mt-bond)
+   Compiling multitunnel v0.20.0 (C:\Users\Maniesh\multitunnel-68-hardening)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 42.69s
+     Running unittests src\lib.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-app/1e1ba5f92858ab9f\out\mt_app-1e1ba5f92858ab9f.exe)
+
+running 115 tests
+test app::tests::app_version_is_release_triplet ... ok
+test app::tests::close_action_decision ... ok
+test app::tests::close_to_tray_settings_roundtrip ... ok
+test app::tests::apply_with_failed_rescan_does_not_save ... ok
+test app::tests::adapter_rate_sampling_deltas_and_resets ... ok
+test app::tests::apply_revalidates_against_a_fresh_scan_and_rejects_newly_excluded_ports ... ok
+test app::tests::concurrent_apply_and_check_are_ignored_while_an_apply_is_in_flight ... ok
+test app::tests::begin_exit_is_idempotent_without_tray ... ok
+test app::tests::adapter_groups_by_type_and_wired_wireless ... ok
+test app::tests::adapter_groups_all_and_search ... ok
+test app::tests::adapter_groups_sort_by_name_ip_status ... ok
+test app::tests::adapter_groups_search_ipv6_and_switch_preserves_state ... ok
+test app::tests::fmt_helpers ... ok
+test app::tests::always_on_top_menu_item_roundtrips ... ok
+test app::tests::kill_switch_banner_gate ... ok
+test app::tests::link_matches_adapter_shapes ... ok
+test app::tests::log_filter_matches ... ok
+test app::tests::escape_dismisses_one_overlay_per_press ... ok
+test app::tests::adapters_screen_toggle_move_apply_revert ... ok
+test app::tests::escape_cancels_edit_and_import_preview ... ok
+test app::tests::logs_scroll_id_stable ... ok
+test app::tests::edit_save_failure_is_logged ... ok
+test app::tests::failed_exclusion_scan_is_distinct_from_no_exclusions ... ok
+test app::tests::port_replacement_rejects_exclusions_and_listener_collisions ... ok
+test app::tests::port_replacement_suggestions_skip_excluded_and_in_use_ports ... ok
+test app::tests::edit_dialog_open_type_save_close ... ok
+test app::tests::replacement_validation_ignores_the_merge_daemon_port ... ok
+test app::tests::replacement_persistence_probes_occupied_ports ... ok
+test app::tests::rule_editor_add_edit_remove ... ok
+test app::tests::logs_autoscroll_default_and_toggle ... ok
+test app::tests::logs_autoscroll_gated_on_screen ... ok
+test app::tests::seed_parse ... ok
+test app::tests::escape_keeps_edit_dialog_while_saving ... ok
+test app::tests::grouped_adapter_actions_target_stable_ids ... ok
+test app::tests::escape_keeps_import_preview_while_apply_in_flight ... ok
+test app::tests::settings_import_rolls_back_through_the_service ... ok
+test app::tests::manual_scan_with_ranges_adopts_state_and_renders ... ok
+test app::tests::smoke_flag_parse ... ok
+test app::tests::replacement_persistence_failure_keeps_the_previous_port ... ok
+test app::tests::sort_adapter_rows_selected_first_in_saved_order ... ok
+test app::tests::logs_copy_and_export_feedback ... ok
+test app::tests::session_totals_accumulate_and_reset ... ok
+test app::tests::s19_settings_toggles_and_modal_gating ... ok
+test app::tests::s21_qos_toggle_updates_draft ... ok
+test app::tests::titlebar_double_click_window ... ok
+test app::tests::s23_window_size_persistence ... ok
+test app::tests::failed_apply_terminal_paths_release_the_in_flight_guard ... ok
+test graph::tests::local_bounds_strips_widget_offset_regression ... ok
+test graph::tests::nice_ceiling_covers_and_rounds ... ok
+test graph::tests::points_stay_inside_bounds_and_right_align ... ok
+test app::tests::title_menu_anchor_clamps ... ok
+test graph::tests::rates_format_human ... ok
+test logs_io::tests::default_filename_is_filesystem_safe ... ok
+test logs_io::tests::empty_export_is_an_error_not_an_empty_file ... ok
+test logs_io::tests::export_preserves_severity_and_adds_diagnostic_context ... ok
+test logs_io::tests::export_redacts_secrets_and_url_userinfo ... ok
+test app::tests::s23_reset_settings_two_click_flow ... ok
+test mock::tests::fmt_utc_known_values ... ok
+test logs_io::tests::write_error_names_the_path ... ok
+test mock::tests::mock_profiles_import_remove ... ok
+test mock::tests::mock_settings_and_rules ... ok
+test app::tests::settings_import_is_previewed_confirmed_and_rolls_back_on_error ... ok
+test screens::tests::status_empty_fixture_shows_adapter_setup_instead_of_traffic_instructions ... ok
+test logs_io::tests::large_log_buffers_render_without_losing_lines ... ok
+test settings_io::tests::export_envelope_lists_included_and_excluded_fields ... ok
+test settings_io::tests::import_ignores_profiles_and_rules_without_duplicating_them ... ok
+test settings_io::tests::import_preview_rejects_future_schema_and_wrong_format ... ok
+test settings_io::tests::atomic_write_replaces_existing_and_leaves_no_temp_file ... ok
+test app::tests::wheel_drag_updates_seed_live_and_persists_on_release ... ok
+test settings_io::tests::legacy_raw_settings_files_still_preview_with_a_warning ... ok
+test settings_io::tests::import_rejects_type_errors_and_non_objects ... ok
+test settings_io::tests::import_reports_unknown_and_missing_fields_and_ignores_unknown ... ok
+test settings_io::tests::timestamp_formatter_handles_known_epoch_and_leap_day ... ok
+test settings_io::tests::validation_rejects_bad_allowed_values_ports_and_urls ... ok
+test settings_io::tests::reimporting_the_same_export_is_idempotent ... ok
+test settings_io::tests::roundtrip_imports_portable_fields_and_keeps_local_adapters ... ok
+test shell_open::tests::describe_spawn_failure_is_actionable ... ok
+test shell_open::tests::file_manager_command_targets_the_os_file_manager ... ok
+test shell_open::tests::shell_execute_error_table_is_documented ... ok
+test settings_io::tests::write_error_names_the_destination ... ok
+test theme::tests::hsv_conversions_roundtrip_primaries ... ok
+test app::tests::smoke_run_drives_app_with_mock ... ok
+test theme::tests::system_prefers_dark_env_override_wins ... ok
+test mock::tests::mock_latency_test ... ok
+test theme::tests::switch_styles_differ_by_state ... ok
+test theme::tests::button_states_use_state_layers ... ok
+test theme::tests::wheel_asset_dimensions ... ok
+test theme::tests::wheel_marker_roundtrips_picked_points ... ok
+test theme::tests::wheel_seed_clamps_outside_points_to_the_rim ... ok
+test theme::tests::wheel_seed_matches_cardinal_hues ... ok
+test tray::tests::ico_embedded_asset_parses_with_32_entry ... ok
+test tray::tests::ico_embedded_mono_asset_parses_with_32_entry ... ok
+test tray::tests::ico_rejects_bad_directories ... ok
+test tray::tests::ids_roundtrip_and_skip_zero ... ok
+test tray::tests::menu_connected_shows_disconnect_and_servers ... ok
+test theme::tests::text_color_from_m3 ... ok
+test tray::tests::menu_disconnected_shows_connect ... ok
+test tray::tests::menu_failed_is_disconnected_shape_with_honest_header ... ok
+test tray::tests::menu_transition_disables_the_toggle ... ok
+test tray::tests::model_from_snapshot_states ... ok
+test tray::tests::tip_array_never_overruns_or_splits_surrogates ... ok
+test tray::tests::to_wide_is_nul_terminated ... ok
+test tray::tests::tooltip_live_formats_speeds_and_totals ... ok
+test tray::tests::tooltip_states ... ok
+test tray::tests::tray_icon_follows_connection_state ... ok
+test app::tests::theme_reroutes_on_settings_messages ... ok
+test screens::tests::status_empty_fixture_does_not_replace_default_or_nonempty_status ... ok
+test theme::tests::theme_from_settings_and_rederive ... ok
+test theme::tests::theme_derivation_seed_changes_scheme ... ok
+test shell_open::tests::open_folder_never_panics ... ok
+test app::tests::shell_open_module_is_wired ... ok
+test app::tests::speed_test_message_flow ... ok
+test app::tests::speed_upload_test_message_flow ... ok
+test mock::tests::mock_connect_disconnect_lifecycle ... ok
+test app::tests::update_loop_screens_and_rules ... ok
+
+test result: ok. 115 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.05s
+
+     Running unittests src\main.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-app/08e477f3090e9715\out\mt_app-08e477f3090e9715.exe)
+
+running 3 tests
+test tests::fixture_cli_handles_invalid_and_conflicting_values ... ok
+test tests::fixture_flags_do_not_replace_supplied_backend ... ok
+test tests::fixture_cli_selects_service_and_app_starts_on_status ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running unittests src\lib.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-bond/13eb562bd9be176f\out\mt_bond-13eb562bd9be176f.exe)
+
+running 70 tests
+test daemon::ordering_probe::data_before_open_is_a_terminal_startup_failure ... ok
+test daemon::ordering_probe::malformed_open_is_a_terminal_startup_failure ... ok
+test daemon::ordering_probe::closed_channel_before_open_is_a_terminal_startup_failure ... ok
+test daemon::tests::abort_target_arms_zero_linger_on_a_live_socket ... ok
+test daemon::ordering_probe::truncated_forward_stream_resets_the_target ... ok
+test daemon::ordering_probe::half_close_before_the_pump_waits_is_not_lost ... ok
+test daemon::ordering_probe::a_failed_startup_does_not_block_an_independent_session ... ok
+test daemon::tests::tune_wan_stream_applies_to_a_live_stream ... ok
+test daemon::ordering_probe::queued_open_must_be_first_when_pump_has_not_started ... ok
+test daemon::ordering_probe::stale_instance_cleanup_preserves_live_replacement ... ok
+test daemon::ordering_probe::normal_open_data_order_control ... ok
+test daemon::ordering_probe::accepted_open_must_be_published_before_later_data ... ok
+test endpoint::close_flush_tests::pending_reservation_recovers_by_repiking_a_replaced_carrier ... ok
+test endpoint::close_flush_tests::pending_reservation_recovers_when_its_carrier_channel_closes ... ok
+test endpoint::close_flush_tests::slot_acceptance_charges_the_carrier_it_queues_on ... ok
+test endpoint::inbound_publish_tests::failed_open_closes_with_error_without_ack ... ok
+test endpoint::inbound_publish_tests::failed_data_is_neither_charged_nor_acknowledged ... ok
+test endpoint::scheduling_tests::balanced_blest_guard_never_bypasses_the_score_leader ... ok
+test endpoint::scheduling_tests::balanced_blest_guard_skips_slow_draining_tied_carrier ... ok
+test endpoint::scheduling_tests::balanced_capacity_aware_bypasses_the_saturated_adapter ... ok
+test endpoint::scheduling_tests::balanced_picks_the_least_backlogged_carrier ... ok
+test endpoint::scheduling_tests::balanced_spreads_proportionally_to_reported_capacity ... ok
+test endpoint::scheduling_tests::balanced_ties_rotate ... ok
+test endpoint::scheduling_tests::carrier_score_is_relative_load_with_probe_floor ... ok
+test endpoint::scheduling_tests::ecf_completion_is_rtt_plus_drain_time ... ok
+test endpoint::scheduling_tests::failover_takes_the_first_live_carrier ... ok
+test endpoint::inbound_publish_tests::partial_batch_charges_only_the_successful_prefix ... ok
+test endpoint::scheduling_tests::lowest_latency_ecf_prefers_earliest_completion ... ok
+test endpoint::scheduling_tests::lowest_latency_prefers_sampled_rtt_then_known_over_unknown ... ok
+test endpoint::scheduling_tests::mixed_reports_probe_the_unreported_carrier ... ok
+test endpoint::scheduling_tests::priority_fills_in_order_until_the_queue_backs_up ... ok
+test endpoint::scheduling_tests::priority_spills_when_relative_load_exceeds_ratio ... ok
+test endpoint::scheduling_tests::round_robin_cycles_the_cursor ... ok
+test endpoint::writer_accounting_tests::stale_writer_accounts_to_its_own_carrier_not_the_replacement ... ok
+test endpoint::close_flush_tests::blackout_then_restore_delivers_tail_and_clean_close ... ok
+test frame::tests::empty_and_max_payloads_roundtrip ... ok
+test frame::tests::encode_session_borrowed_is_wire_identical ... ok
+test frame::tests::header_rejects_bad_magic_version_kind_and_size ... ok
+test frame::tests::read_write_frame_over_duplex ... ok
+test frame::tests::roundtrip_all_kinds ... ok
+test frame::tests::target_rejects_truncated_and_garbage ... ok
+test frame::tests::target_rejects_truncated_domain_length_and_port ... ok
+test frame::tests::target_roundtrip_domain_ipv4_ipv6 ... ok
+test endpoint::close_flush_tests::parked_frame_cap_fails_the_session_instead_of_growing_unbounded ... ok
+test outbound::tests::cancelled_write_then_shutdown_seals_only_accepted_data ... ok
+test outbound::tests::cancelled_write_then_flush_does_not_commit_it ... ok
+test outbound::tests::ensure_carriers_fails_cleanly_with_no_links ... ok
+test outbound::tests::cancelled_write_then_shorter_buffer_writes_only_the_new_buffer ... ok
+test outbound::tests::ensure_carriers_reports_all_dead_links ... ok
+test outbound::tests::real_waker_completion_without_repolling ... ok
+test outbound::tests::partial_acceptance_reports_prefix_then_continues ... ok
+test reorder::tests::cap_zero_still_delivers_in_order ... ok
+test reorder::tests::duplicates_and_replays_are_idempotent ... ok
+test reorder::tests::gap_buffers_then_flushes ... ok
+test reorder::tests::in_order_delivery ... ok
+test reorder::tests::long_out_of_order_run_reorders_completely ... ok
+test reorder::tests::overflow_is_an_error ... ok
+test reorder::tests::would_overflow_mirrors_the_insert_boundary ... ok
+test tests::constants_are_coherent ... ok
+test endpoint::close_flush_tests::grace_expiry_with_unconfirmed_data_closes_with_error ... ok
+test endpoint::close_flush_tests::delayed_ack_after_close_still_drains_and_closes ... ok
+test outbound::tests::repeated_polling_accepts_a_write_exactly_once ... ok
+test outbound::tests::session_termination_while_pending_releases_the_reservation ... ok
+test endpoint::close_flush_tests::half_close_expiry_terminates_the_local_read_side ... ok
+test daemon::tests::serve_binds_and_shuts_down ... ok
+test daemon::ordering_probe::termination_while_down_pump_blocked_in_target_read_ends_the_pump ... ok
+test daemon::ordering_probe::termination_while_up_pump_blocked_in_target_write_ends_the_pump ... ok
+test endpoint::scheduling_tests::pick_carrier_never_returns_none_while_a_usable_carrier_exists ... ok
+test endpoint::close_flush_tests::close_does_not_treat_a_replay_owned_tail_as_delivered ... ok
+test daemon::ordering_probe::half_close_during_a_pending_target_write_is_not_lost ... ok
+
+test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.63s
+
+     Running unittests src\bin\mt_merge_server.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-bond/321cdaa697920618\out\mt_merge_server-321cdaa697920618.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\integration.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-bond/3ea625a34eb9a644\out\integration-3ea625a34eb9a644.exe)
+
+running 14 tests
+test carrier_death_mid_stream_fails_over_without_data_loss ... ok
+test domain_targets_dial_through_the_daemon ... ok
+test healthy_close_completes_well_inside_the_grace_period ... ok
+test final_data_eof_ordering_is_preserved ... ok
+test one_dead_link_still_yields_a_working_bond ... ok
+test concurrent_sessions_multiplex_over_the_same_carriers ... ok
+test echo_roundtrip_1mib_across_two_carriers ... ok
+test established_target_reset_after_request_eof_is_an_error ... ok
+test simultaneous_carrier_death_recovers_in_flight_data ... ok
+test response_after_observed_request_eof ... ok
+test refused_target_surfaces_as_connection_reset ... ok
+test empty_reorder_stream_never_sends_a_spurious_ack ... ok
+test slow_verify_pong_is_not_a_carrier_death ... ok
+test close_is_delivered_when_carrier_recovery_outlives_the_close_budget ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.35s
+
+     Running unittests src\lib.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-engine/d017a00fe43de290\out\mt_engine-d017a00fe43de290.exe)
+
+running 11 tests
+test engine::tests::backoff_sequence_is_doubling_with_cap ... ok
+test engine::tests::default_policy_matches_contract ... ok
+test engine::tests::engine_stem_is_deterministic_for_the_same_spec ... ok
+test engine::tests::s24_spawn_reset_clears_the_flag ... ok
+test engine::tests::engine_stem_shape_is_tag_plus_eight_hex ... ok
+test engine::tests::s24_ordinary_chatter_resets_the_streak ... ok
+test engine::tests::s24_signature_streak_trips_at_threshold ... ok
+test engine::tests::engine_stem_send_through_is_part_of_the_identity ... ok
+test engine::tests::sanitize_tag_maps_hostile_characters ... ok
+test engine::tests::engine_stem_separates_same_tag_different_endpoints ... ok
+test engine::tests::pick_free_port_is_loopback_and_reusable ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\config_golden.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-engine/3f244eedb92210e4\out\config_golden-3f244eedb92210e4.exe)
+
+running 4 tests
+test spider_x_override_and_listen_are_honored ... ok
+test send_through_binds_the_outbound_to_a_local_address ... ok
+test golden_config_matches_contract ... ok
+test log_level_passes_through_or_falls_back ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\lifecycle.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-engine/657701bc3e13ca75\out\lifecycle-657701bc3e13ca75.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-links/d9d60b45aca56af1\out\mt_links-d9d60b45aca56af1.exe)
+
+running 65 tests
+test b64::tests::rejects_empty_and_invalid ... ok
+test b64::tests::decodes_all_four_shapes ... ok
+test b64::tests::urlsafe_encode_is_nopad_and_round_trips ... ok
+test link::tests::rejects_bad_uuid_with_length_only ... ok
+test link::tests::parses_ss_contract_vector ... ok
+test link::tests::parses_trojan_contract_vector ... ok
+test link::tests::rejects_bad_ports_and_empty_host ... ok
+test link::tests::rejects_bad_sid_with_length_only ... ok
+test link::tests::parses_vless_contract_vector ... ok
+test link::tests::parses_vmess_contract_vector ... ok
+test link::tests::rejects_bad_pbk_with_length_only ... ok
+test link::tests::empty_remark_derives_tag_and_renders_without_fragment ... ok
+test link::tests::rejects_missing_userinfo ... ok
+test link::tests::rejects_unsupported_scheme_without_echo ... ok
+test link::tests::rejects_unsupported_transport_and_security_values ... ok
+test link::tests::render_rejects_bad_uuid_and_port_zero ... ok
+test link::tests::render_rejects_reality_with_bad_public_key ... ok
+test link::tests::render_rejects_ss_identity_without_pair ... ok
+test link::tests::render_rejects_ss_with_transport_layer ... ok
+test link::tests::ss_legacy_full_base64_parses ... ok
+test link::tests::ss_raw_userinfo_parses ... ok
+test link::tests::ss_rejects_userinfo_without_method_password_pair ... ok
+test link::tests::ss_requires_a_port ... ok
+test link::tests::ss_round_trips_through_render ... ok
+test link::tests::trojan_round_trips_through_render ... ok
+test link::tests::trojan_password_with_url_specials_round_trips ... ok
+test link::tests::trojan_security_none_and_reality_round_trip ... ok
+test link::tests::unicode_remark_round_trips ... ok
+test link::tests::unknown_params_are_ignored_and_parse_succeeds ... ok
+test link::tests::uppercase_scheme_and_bracketed_ipv6_parse ... ok
+test link::tests::vless_grpc_and_httpupgrade_round_trip ... ok
+test link::tests::vless_reality_round_trips_through_render ... ok
+test link::tests::vless_ws_tls_round_trip_with_percent_encoded_path ... ok
+test link::tests::vmess_accepts_port_as_json_number ... ok
+test link::tests::vmess_accepts_padded_and_unpadded_base64 ... ok
+test link::tests::vmess_double_encoded_payload_still_parses ... ok
+test link::tests::vmess_rejects_bad_base64_without_echo ... ok
+test link::tests::vmess_parses_ws_transport ... ok
+test link::tests::vmess_render_is_unsupported ... ok
+test migrate::tests::migration_accepts_the_whole_config_object ... ok
+test link::tests::vmess_rejects_missing_or_bad_json_fields ... ok
+test migrate::tests::migration_golden ... ok
+test migrate::tests::migration_rejects_bad_fields_without_echo ... ok
+test percent::tests::decode_encode_is_a_fixed_point ... ok
+test percent::tests::delimiters_are_escaped_in_the_right_sets ... ok
+test percent::tests::invalid_escapes_survive_lossy ... ok
+test store::tests::remove_clears_active_and_reports ... ok
+test store::tests::set_active_unknown_id_is_rejected_without_change ... ok
+test store::tests::update_colliding_with_another_profile_is_kept ... ok
+test store::tests::update_replaces_in_place_keeping_id_position_and_active ... ok
+test store::tests::upsert_dedupes_by_protocol_address_port_identity ... ok
+test subscription::tests::empty_body_reports_one_failure ... ok
+test subscription::tests::failure_lines_never_echo_credentials ... ok
+test subscription::tests::garbage_body_fails_visibly_without_echo ... ok
+test subscription::tests::parses_plain_lines_with_failures_numbered ... ok
+test subscription::tests::parses_hard_wrapped_base64_with_whitespace ... ok
+test subscription::tests::parses_whole_body_base64 ... ok
+test store::tests::missing_file_yields_empty_store_version_1 ... ok
+test subscription::tests::fetch_invalid_url_fails_offline_without_echo ... ok
+test store::tests::rename_failure_cleans_the_temp_up ... ok
+test store::tests::failed_save_leaves_the_existing_file_untouched ... ok
+test store::tests::save_load_roundtrip_preserves_profiles_and_active ... ok
+test store::tests::atomic_save_overwrites_and_leaves_no_temp ... ok
+test store::tests::saved_json_has_the_exact_frozen_shape ... ok
+test store::tests::stale_temp_from_a_crashed_run_is_removed_and_retried ... ok
+
+test result: ok. 65 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running unittests src\lib.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-m3/8f2e0c9b16a868aa\out\mt_m3-8f2e0c9b16a868aa.exe)
+
+running 13 tests
+test tests::color_from_argb_ignores_alpha ... ok
+test tests::shape_scale_has_frozen_values ... ok
+test tests::state_layers_change_the_color ... ok
+test tests::type_scale_is_monotonic ... ok
+test tests::type_scale_matches_official_spec ... ok
+test tests::iced_theme_maps_the_scheme ... ok
+test tests::seed_alpha_is_ignored ... ok
+test tests::different_seeds_produce_different_schemes ... ok
+test tests::on_off_pairs_meet_contrast_3 ... ok
+test tests::light_and_dark_differ_meaningfully ... ok
+test tests::all_36_tokens_present_with_unique_names ... ok
+test tests::scheme_ground_roles_are_sane ... ok
+test tests::palette_is_deterministic ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running unittests src\lib.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-net/a366592fe306c3d8\out\mt_net-a366592fe306c3d8.exe)
+
+running 62 tests
+test http::tests::parse_rejects_https_absolute_and_garbage ... ok
+test http::tests::parse_connect_request_authority_form ... ok
+test http::tests::parse_authority_matrix ... ok
+test merge::tests::balanced_counts_the_connection_reserve_for_bursts ... ok
+test merge::tests::failover_prefers_healthy_then_falls_back_to_live ... ok
+test merge::tests::balanced_ties_rotate_like_round_robin ... ok
+test merge::tests::balanced_picks_the_least_loaded_link ... ok
+test merge::tests::balanced_skips_quarantined_and_down_links ... ok
+test http::tests::parse_origin_form_uses_host_header ... ok
+test http::tests::parse_absolute_form_rewrites_and_strips_proxy_headers ... ok
+test merge::tests::failover_retry_excludes_the_failed_link ... ok
+test merge::tests::failover_skips_quarantined_links ... ok
+test merge::tests::lowest_latency_prefers_known_fast_and_ranks_unknown_last ... ok
+test merge::tests::pick_expires_expired_quarantines_in_place ... ok
+test merge::tests::priority_all_saturated_spills_to_least_relative_load ... ok
+test merge::tests::priority_fills_the_first_unsaturated_link_in_order ... ok
+test merge::tests::aggregator_tick_loads_and_conn_accounting ... ok
+test merge::tests::priority_honors_quarantine_and_exclusion ... ok
+test merge::tests::quarantined_sole_link_is_a_last_resort_never_a_blackout ... ok
+test merge::tests::update_load_ignores_tiny_flows_and_zero_dt ... ok
+test merge::tests::round_robin_cycles_over_healthy_links ... ok
+test merge::tests::record_success_resets_failures_and_blends_ewma ... ok
+test merge::tests::round_robin_cursor_persists_across_picks ... ok
+test merge::tests::update_load_ramps_then_saturates_then_recovers ... ok
+test qos::tests::disabled_scheduler_never_blocks ... ok
+test qos::tests::idle_flow_groups_expire ... ok
+test router::tests::cidr_matches_v4_v6_and_never_domains ... ok
+test router::tests::default_action_is_configurable ... ok
+test qos::tests::single_group_is_never_shaped ... ok
+test router::tests::first_match_wins_in_order ... ok
+test router::tests::keyword_matches_substring_case_insensitively ... ok
+test router::tests::suffix_is_case_insensitive_and_normalizes_leading_dot ... ok
+test router::tests::suffix_matches_at_label_boundaries_only ... ok
+test router::tests::serde_camelcase_roundtrip ... ok
+test router::tests::unparseable_cidr_matches_nothing_and_never_panics ... ok
+test merge::tests::prober_task_updates_health_and_emits_events ... ok
+test server::tests::http_malformed_request_gets_400 ... ok
+test server::tests::http_absolute_form_reaches_origin_and_rewrites_head ... ok
+test server::tests::http_connect_tunnel_e2e_echo ... ok
+test server::tests::all_links_down_connections_error_but_listeners_keep_serving ... ok
+test server::tests::direct_action_works_even_with_only_dead_links ... ok
+test server::tests::http_oversized_head_gets_431 ... ok
+test server::tests::http_upstream_failure_returns_502 ... ok
+test server::tests::reject_rule_answers_socks_02_and_http_403 ... ok
+test server::tests::retry_on_fresh_connect_lands_on_a_different_link ... ok
+test socks5::tests::client_surfaces_greeting_refusal ... ok
+test socks5::tests::connect_request_rejects_out_of_wire_domains ... ok
+test socks5::tests::connect_request_uses_atyp_matching_host_kind ... ok
+test socks5::tests::client_surfaces_proxy_status_code ... ok
+test socks5::tests::client_server_loopback_e2e_ip_target ... ok
+test socks5::tests::client_server_loopback_e2e_domain_target ... ok
+test qos::tests::contended_groups_get_a_fair_quantum ... ok
+test socks5::tests::server_replies_ff_when_noauth_not_offered ... ok
+test socks5::tests::server_replies_08_to_unknown_atyp ... ok
+test socks5::tests::server_replies_07_to_bind_command ... ok
+test qos::tests::set_enabled_false_unblocks_waiters ... ok
+test merge::tests::aggregator_quarantines_after_three_failures_then_recovers ... ok
+test server::tests::socks_link_e2e_emits_lifecycle_events ... ok
+test server::tests::tick_reports_live_throughput ... ok
+test server::tests::balanced_and_priority_route_by_live_load_e2e ... ok
+test server::tests::shutdown_force_closes_lingering_connections_and_frees_the_port ... ok
+test server::tests::graceful_shutdown_closes_listeners_promptly ... ok
+
+test result: ok. 62 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.12s
+
+     Running unittests src\lib.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-platform/4e66a3468c13f028\out\mt_platform-4e66a3468c13f028.exe)
+
+running 26 tests
+test adapters::tests::ipv6_ordering_puts_link_local_last ... ok
+test adapters::tests::ipv4_ordering_puts_link_local_last ... ok
+test adapters::tests::win::unicast_ipv4_reads_sin_addr_network_order ... ok
+test autostart::tests::run_key_value_quotes_the_path ... ok
+test adapters::tests::win::string_helpers_roundtrip_and_handle_null ... ok
+test autostart::tests::desktop_entry_content_is_valid ... ok
+test engine::tests::installable_name_rejects_traversal ... ok
+test engine::tests::parse_sums_line_accepts_coreutils_shapes ... ok
+test dirs::tests::log_and_state_default_under_config ... ok
+test dirs::tests::override_survives_repeated_calls ... ok
+test dirs::tests::overrides_win_and_dirs_are_created ... ok
+test update::tests::latest_release_reports_newer_tag_via_fixture ... ok
+test update::tests::latest_xray_release_picks_os_asset ... ok
+test update::tests::missing_asset_is_a_structured_error ... ok
+test update::tests::tag_compare_pure_logic ... ok
+test engine::tests::zip_without_binary_is_rejected_and_leaves_nothing ... ok
+test engine::tests::locator_env_override_wins ... ok
+test engine::tests::zip_extract_installs_engine_and_sums ... ok
+test engine::tests::locator_finds_verified_cache_and_locate_never_downloads ... ok
+test engine::tests::locator_none_when_nothing_installed ... ok
+test engine::tests::sums_verify_happy_and_mismatch ... ok
+test engine::tests::ensure_honors_engine_url_override ... ok
+test engine::tests::embedded_extraction_from_fixture_zip ... ok
+test engine::tests::ensure_downloads_release_zip_via_fixture ... ok
+test engine::tests::ensure_returns_located_engine_without_http ... ok
+test engine::tests::strict_mode_refuses_tampered_cache ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+     Running unittests src\lib.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-service/7e72116e63dde00f\out\mt_service-7e72116e63dde00f.exe)
+
+running 43 tests
+test adapter_classification_tests::adapter_type_and_group_labels ... ok
+test adapter_classification_tests::adapter_view_bind_is_apipa ... ok
+test adapter_classification_tests::adapter_view_bind_ipv4 ... ok
+test adapter_classification_tests::adapter_view_has_apipa ... ok
+test adapter_classification_tests::adapter_type_classifies_wifi ... ok
+test adapter_classification_tests::adapter_type_classifies_ethernet ... ok
+test adapter_classification_tests::adapter_type_is_case_insensitive ... ok
+test adapter_classification_tests::adapter_type_classifies_bluetooth_usb_and_other ... ok
+test adapter_classification_tests::adapter_search_matches_name_description_and_both_ip_families ... ok
+test adapter_classification_tests::adapter_type_prefers_os_metadata_and_keeps_one_group ... ok
+test adapter_classification_tests::adapter_id_for_link_matches_by_name ... ok
+test adapter_classification_tests::group_adapters_all_together_and_empty ... ok
+test adapter_classification_tests::group_adapters_by_type_uses_canonical_order_and_hides_empty ... ok
+test adapter_classification_tests::group_adapters_by_wired_wireless_is_stable ... ok
+test adapter_classification_tests::group_adapters_usb_ethernet_lands_in_exactly_one_wired_group ... ok
+test adapter_classification_tests::parse_ip_addr_parses_v4_and_v6 ... ok
+test adapter_classification_tests::sort_adapters_by_ip_missing_is_last_in_both_directions ... ok
+test adapter_classification_tests::sort_adapters_by_ip_numeric_and_ipv6 ... ok
+test adapter_classification_tests::sort_adapters_by_name_is_case_insensitive_and_deterministic ... ok
+test adapter_classification_tests::sort_adapters_by_status_up_then_unknown_then_down ... ok
+test adapter_classification_tests::sort_criteria_and_direction_labels ... ok
+test adapter_classification_tests::wired_wireless_maps_every_category ... ok
+test always_on_top_migration_tests::old_settings_without_always_on_top_default_off ... ok
+test always_on_top_migration_tests::always_on_top_roundtrips ... ok
+test close_to_tray_migration_tests::close_to_tray_roundtrips ... ok
+test close_to_tray_migration_tests::old_settings_without_close_to_tray_default_off ... ok
+test exclusion_tests::plain_list_domains_ips_and_comments ... ok
+test exclusion_tests::plain_list_ipv6_and_garbage ... ok
+test exclusion_tests::plain_list_rejects_bad_cidr_prefix ... ok
+test exclusion_tests::summary_counts ... ok
+test exclusion_tests::v2rayn_bare_rules_array_and_invalid_json ... ok
+test log_redaction_tests::export_redaction_covers_userinfo_fields_payloads_and_uuids ... ok
+test exclusion_tests::v2rayn_routing_json_full_shape ... ok
+test log_redaction_tests::export_redaction_leaves_plain_lines_untouched ... ok
+test s19_migration_tests::old_settings_without_s19_keys_load_with_defaults ... ok
+test s19_migration_tests::s19_fields_roundtrip ... ok
+test s19_migration_tests::s21_qos_fair_defaults_and_roundtrip ... ok
+test stock_defaults_tests::settings_defaults_match_serde_defaults ... ok
+test stock_defaults_tests::stock_settings_roundtrip ... ok
+test theme_mode_migration_tests::adapter_of_link_name_parses_the_engine_grammar ... ok
+test theme_mode_migration_tests::invalid_theme_mode_falls_back_to_legacy_bool ... ok
+test theme_mode_migration_tests::old_settings_derive_mode_from_legacy_dark_mode ... ok
+test theme_mode_migration_tests::theme_mode_strings_roundtrip_and_resolve ... ok
+
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\multitunnel/e6673e22d3cbbcc6\out\multitunnel-e6673e22d3cbbcc6.exe)
+
+running 191 tests
+test config::tests::proxy_override_default_is_the_full_documented_string ... ok
+test config::tests::defaults_are_documented ... ok
+test config::tests::validate_names_missing_camelcase_fields_and_setup_script ... ok
+test config::tests::validate_accepts_loopback_listen_values ... ok
+test config::tests::serialized_schema_is_camel_case ... ok
+test config::tests::validate_rejects_equal_socks_and_http_ports ... ok
+test config::tests::validate_rejects_listen_that_is_not_an_ip ... ok
+test config::tests::validate_rejects_non_loopback_listen ... ok
+test core_proc::tests::connect_request_bytes_per_atyp ... ok
+test config::tests::proxy_override_absent_field_applies_default_bypass_list ... ok
+test config::tests::config_example_json_matches_defaults ... ok
+test config::tests::load_resolves_relative_paths_against_exe_dir ... ok
+test core_proc::tests::socks_probe_refusal_names_status ... ok
+test core_proc::tests::socks_probe_success ... ok
+test diagnostics::sweep_tests::missing_dir_and_subdirs_are_not_errors ... ok
+test config::tests::proxy_override_empty_string_means_no_local_exceptions ... ok
+test diagnostics::sweep_tests::old_files_pruned_new_and_protected_kept ... ok
+test diagnostics::tests::filename_is_sortable_utc ... ok
+test elevate::tests::join_args_escapes_embedded_quotes_and_backslashes ... ok
+test elevate::tests::join_args_plain_and_quoted ... ok
+test config::tests::load_applies_fallback_defaults_and_keeps_explicit_values ... ok
+test elevate::tests::to_wide_handles_utf16_surrogate_pair ... ok
+test core_proc::tests::socks_probe_sends_atyp_matching_host_kind ... ok
+test elevate::tests::to_wide_null_terminates ... ok
+test config::tests::save_template_then_load_roundtrip ... ok
+test diagnostics::sweep_tests::the_newest_n_always_survive_regardless_of_age ... ok
+test core_proc::tests::shared_log_handle_keeps_lines_unsplit ... ok
+test fsutil::tests::missing_parent_is_an_error_and_touches_nothing ... ok
+test config::tests::proxy_override_set_value_is_used_verbatim ... ok
+test fsutil::tests::overwrites_existing_file_atomically ... ok
+test fsutil::tests::rename_failure_cleans_up_temp_and_keeps_original ... ok
+test core_proc::tests::start_failure_creates_log_dir_and_logs_command ... ok
+test fsutil::tests::writes_exact_contents_and_leaves_no_temp ... ok
+test diagnostics::tests::enable_writes_header_and_lines_disable_keeps_file ... ok
+test port_exclusions::tests::a_single_number_is_never_a_range ... ok
+test port_exclusions::tests::arbitrary_text_above_a_separator_is_not_a_table ... ok
+test port_exclusions::tests::duplicates_are_removed_and_overlaps_are_both_kept ... ok
+test port_exclusions::tests::empty_output_is_unrecognized ... ok
+test port_exclusions::tests::invalid_rows_without_valid_ones_are_unrecognized ... ok
+test port_exclusions::tests::localized_style_headers_still_anchor_their_tables ... ok
+test port_exclusions::tests::malformed_lines_are_skipped_but_valid_rows_survive ... ok
+test port_exclusions::tests::netsh_pipeline_accepts_formatting_variations ... ok
+test port_exclusions::tests::netsh_pipeline_distinguishes_no_exclusions_from_failures ... ok
+test netmerge::tests::run_missing_binary_is_err ... ok
+test port_exclusions::tests::netsh_pipeline_empty_output_is_unknown_not_empty ... ok
+test netmerge::tests::on_missing_binary_is_err ... ok
+test netmerge::tests::run_strict_missing_binary_is_err ... ok
+test port_exclusions::tests::netsh_pipeline_maps_pinned_and_multiple_ranges ... ok
+test port_exclusions::tests::netsh_pipeline_nonzero_exit_is_an_error ... ok
+test port_exclusions::tests::netsh_pipeline_rejects_ranges_without_a_table ... ok
+test port_exclusions::tests::netsh_pipeline_timeout_and_spawn_failure_are_errors ... ok
+test port_exclusions::tests::netsh_pipeline_unrecognized_and_malformed_output_are_errors ... ok
+test port_exclusions::tests::no_excluded_ranges_is_a_successful_empty_scan ... ok
+test port_exclusions::tests::numeric_pairs_above_the_separator_are_not_ranges ... ok
+test port_exclusions::tests::numeric_pairs_without_a_header_never_anchor_a_table ... ok
+test port_exclusions::tests::numeric_pairs_without_a_separator_are_not_ranges ... ok
+test port_exclusions::tests::parses_and_normalizes_netsh_port_ranges ... ok
+test port_exclusions::tests::separator_only_output_is_not_a_table ... ok
+test port_exclusions::tests::unexpected_output_format_is_unrecognized ... ok
+test port_exclusions::tests::range_boundaries_are_inclusive ... ok
+test port_exclusions::tests::whitespace_and_marker_variations_parse ... ok
+test netmerge::tests::ensure_running_missing_binary_is_err ... ok
+test port_exclusions::tests::real_header_layouts_anchor_their_tables ... ok
+test netmerge::tests::garbage_never_panics_and_preserves_raw ... ok
+test netmerge::tests::bullets_are_stripped_from_link_names ... ok
+test netmerge::tests::fixture_b_uses_fallback_and_stays_not_merging ... ok
+test netmerge::tests::merging_flag_variants ... ok
+test netmerge::tests::fixture_a_parses_merging_and_two_links ... ok
+test profiles::tests::add_dedupes_by_endpoint_and_identity ... ok
+test profiles::tests::errors_are_helpful_and_credential_free ... ok
+test real_service::tests::diag_header_redacts_url_credentials ... ok
+test profiles::tests::add_use_export_remove_roundtrip ... ok
+test real_service::tests::endpoint_from_profile_maps_reality_tcp ... ok
+test real_service::tests::endpoint_from_profile_rejects_unwired_shapes_without_credential_echo ... ok
+test real_service::tests::engine_specs_for_binds_one_engine_per_adapter ... ok
+test real_service::tests::diagnostics_enable_failure_reverts_the_toggle ... ok
+test real_service::tests::diagnostics_persisted_on_starts_at_construction ... ok
+test real_service::tests::disconnect_releases_owned_proxy_state_without_a_session ... ok
+test core_proc::tests::wait_for_port_ok_then_closed_timeout ... ok
+test real_service::tests::exit_probe_without_active_profile_errors ... ok
+test real_service::tests::fmt_utc_formats_the_epoch_and_a_known_date ... ok
+test real_service::tests::factory_failure_reports_failed_with_no_leftover_server ... ok
+test real_service::tests::hyphenated_merge_policy_names_parse ... ok
+test real_service::tests::parse_http_url_accepts_and_rejects ... ok
+test real_service::tests::log_dir_is_always_resolvable ... ok
+test real_service::tests::exit_probe_direct_exit_matches_loopback_profile ... ok
+test real_service::tests::connect_reaches_connected_and_serves_socks ... ok
+test real_service::tests::resolve_bonded_keeps_order_skips_unknown_and_ipless ... ok
+test real_service::tests::connect_selfheal_clears_stale_proxy_ownership ... ok
+test real_service::tests::newest_full_settings_revision_wins_regardless_of_lock_order ... ok
+test real_service::tests::diagnostics_enable_while_connected_reconnects ... ok
+test real_service::tests::s23_construction_sweeps_stale_logs ... ok
+test real_service::tests::exit_probe_reports_identity_and_verdict ... ok
+test real_service::tests::s23_window_size_round_trip ... ok
+test real_service::tests::settings_round_trip_persists_across_instances ... ok
+test real_service::tests::settings_migration_failover_to_round_robin ... ok
+test real_service::tests::qos_toggle_flips_live_without_reconnect_and_persists ... ok
+test real_service::tests::diagnostics_mode_creates_file_and_forces_engine_debug ... ok
+test real_service::tests::probes_fall_back_when_active_profile_switched ... ok
+test real_service::tests::speed_test_rejects_a_header_flood ... ok
+test real_service::tests::speed_test_measures_through_temp_tunnel_when_disconnected ... ok
+test real_service::tests::s23_reset_round_trip_persists ... ok
+test port_exclusions::tests::real_netsh_output_parses_or_is_honestly_unrecognized ... ok
+test real_service::tests::unknown_merge_policy_falls_back_to_round_robin ... ok
+test real_service::tests::speed_test_rides_live_session_for_active_profile ... ok
+test real_service::tests::temp_link_uses_the_top_priority_first_link ... ok
+test real_service::tests::update_profile_edits_fields_and_keeps_id_and_active ... ok
+test supervisor::tests::backoff_sequence_doubles_then_caps_at_thirty ... ok
+test real_service::tests::system_proxy_disabled_is_a_no_op_path ... ok
+test real_service::tests::speed_test_upload_rejects_server_errors ... ok
+test real_service::tests::speed_test_upload_measures_through_temp_tunnel_when_disconnected ... ok
+test real_service::tests::update_profile_rejects_invalid_edits ... ok
+test real_service::tests::update_profile_rejects_port_zero_and_invalid_reality ... ok
+test real_service::tests::set_bonded_adapters_validates_persists_and_reconnects ... ok
+test supervisor::tests::bonding_failure_is_non_fatal ... ok
+test supervisor::tests::disconnect_when_disconnected_is_a_noop ... ok
+test supervisor::tests::connect_succeeds_reconnect_is_noop_disconnect_joins_loop ... ok
+test supervisor::tests::loopback_listen_is_enforced ... ok
+test supervisor::tests::probe_target_parsing ... ok
+test supervisor::tests::probe_target_parsing_ipv6 ... ok
+test supervisor::tests::snapshot_round_trips_through_json ... ok
+test supervisor::tests::connect_fails_cleanly_when_probe_is_refused ... ok
+test supervisor::tests::write_private_is_atomic_and_private ... ok
+test sysproxy::tests::all_opaque_snapshot_never_deletes_or_overwrites ... ok
+test sysproxy::tests::corrupt_snapshot_is_err ... ok
+test sysproxy::tests::restore_actions_per_tri_state ... ok
+test supervisor::tests::emergency_stop_works_while_op_lock_is_held ... ok
+test sysproxy::tests::set_plan_writes_override_verbatim_even_when_empty ... ok
+test sysproxy::tests::set_refusal_only_triggers_for_overwritten_opaque_values ... ok
+test sysproxy::tests::snapshot_absent_vs_empty_distinct ... ok
+test sysproxy::tests::save_snapshot_leaves_no_temp_residue ... ok
+test sysproxy::tests::corrupt_snapshot_maps_to_the_fail_open_restore_plan ... ok
+test sysproxy::tests::snapshot_missing_fields_default ... ok
+test sysproxy::tests::snapshot_serde_roundtrip_incl_autoconfigurl_casing ... ok
+test sysproxy::tests::snapvalue_serde_tri_state_and_legacy_format ... ok
+test sysproxy::tests::string_write_plan_maps_each_tri_state_independently ... ok
+test tray::tests::cmd_ids_roundtrip ... ok
+test sysproxy::tests::snapshot_file_save_load_remove_roundtrip ... ok
+test tray::tests::exit_tip_fits_nif_tip_cap ... ok
+test tray::tests::ico_embedded_asset_parses_with_32_entry ... ok
+test tray::tests::ico_prefers_exact_then_fit_then_largest ... ok
+test tray::tests::ico_rejects_bad_directories ... ok
+test tray::tests::ico_rejects_empty_and_out_of_bounds_entries ... ok
+test tray::tests::links_line_three_modes ... ok
+test tray::tests::menu_enables_connect_disconnect_by_state ... ok
+test tray::tests::menu_links_line_follows_config_and_snapshot ... ok
+test tray::tests::menu_structure_is_stable ... ok
+test tray::tests::state_word_and_line_cover_all_states ... ok
+test tray::tests::status_dump_contains_snapshot_and_raw ... ok
+test tray::tests::status_dump_placeholder_when_no_raw_status ... ok
+test tray::tests::tip_array_caps_at_127_units ... ok
+test tray::tests::tip_array_never_splits_a_surrogate_pair ... ok
+test sysproxy::tests::snapshot_file_save_never_overwrites ... ok
+test tray::tests::tip_array_short_string_is_nul_terminated ... ok
+test tray::tests::tooltip_clean_is_just_the_state_line ... ok
+test tray::tests::tooltip_includes_error_bond_probe_snippets ... ok
+test tray::tests::tooltip_skips_blank_errors ... ok
+test tray::tests::tooltip_snippet_is_first_line_capped ... ok
+test vless::tests::accepts_missing_flow_and_ignores_unknown_params ... ok
+test vless::tests::accepts_uppercase_uuid_and_sid ... ok
+test vless::tests::default_port_is_443_when_link_has_none ... ok
+test vless::tests::error_messages_do_not_echo_credentials ... ok
+test vless::tests::parses_bracketed_ipv6_and_custom_port ... ok
+test vless::tests::parses_full_reality_link ... ok
+test vless::tests::rejects_bad_pbk ... ok
+test vless::tests::rejects_bad_ports_and_empty_host ... ok
+test vless::tests::rejects_bad_sid ... ok
+test vless::tests::rejects_bad_uuid_shape ... ok
+test vless::tests::rejects_missing_or_non_tcp_type ... ok
+test vless::tests::rejects_missing_or_wrong_security ... ok
+test vless::tests::rejects_missing_sni ... ok
+test vless::tests::rejects_missing_userinfo ... ok
+test vless::tests::rejects_non_vless_scheme ... ok
+test vless::tests::rejects_unterminated_ipv6 ... ok
+test vless::tests::rejects_wrong_flow ... ok
+test vless::tests::server_block_roundtrips_camel_case_into_config ... ok
+test xrayconf::tests::inbounds_are_two_loopback_listeners_from_config ... ok
+test xrayconf::tests::outbounds_are_proxy_direct_block ... ok
+test xrayconf::tests::proxy_outbound_is_vless_reality_with_mux_off ... ok
+test xrayconf::tests::routing_sends_private_ips_direct_with_asis_strategy ... ok
+test xrayconf::tests::render_output_is_valid_json_matching_generate ... ok
+test tray::tests::write_status_dump_creates_dirs_and_overwrites ... ok
+test supervisor::tests::connect_waits_for_op_lock_of_in_flight_operation ... ok
+test real_service::tests::stream_bond_mode_connects_and_carries_traffic ... ok
+test core_proc::tests::socks_probe_dead_port_fails_fast ... ok
+test real_service::tests::blackhole_listener_owns_and_releases_the_port ... ok
+test supervisor::tests::connect_fails_when_a_foreign_process_owns_the_socks_port ... ok
+test real_service::tests::picker_switch_with_lingering_client_reconnects ... ok
+test real_service::tests::stream_bond_falls_back_when_daemon_unreachable ... ok
+test supervisor::tests::core_death_with_restart_max_zero_fails_fast ... ok
+test supervisor::tests::core_death_with_restart_budget_recovers_exactly_once ... ok
+
+test result: ok. 191 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.72s
+
+     Running unittests src\main.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\multitunnel/77629e69db650b46\out\multitunnel-77629e69db650b46.exe)
+
+running 8 tests
+test tests::args_without_config_flag_pass_through ... ok
+test tests::config_flag_space_form_is_unchanged ... ok
+test tests::last_config_flag_wins_and_position_is_free ... ok
+test tests::bare_launch_defaults_to_gui ... ok
+test tests::config_flag_without_a_path_is_an_error ... ok
+test tests::gui_args_never_panic ... ok
+test tests::config_flag_equals_form_parses ... ok
+test tests::write_private_writes_contents_and_leaves_no_temp_file ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\bin\tray.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\multitunnel/f401d3930fbc685b\out\multitunnel_tray-f401d3930fbc685b.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\e2e_real_xray.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\multitunnel/e5d763e779444f78\out\e2e_real_xray-e5d763e779444f78.exe)
+
+running 2 tests
+test stream_bonding_survives_real_xray ... ok
+test stream_bonding_falls_back_when_daemon_absent_over_real_xray ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mt_app
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mt_bond
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mt_engine
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mt_links
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mt_m3
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mt_net
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mt_platform
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mt_service
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests multitunnel
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

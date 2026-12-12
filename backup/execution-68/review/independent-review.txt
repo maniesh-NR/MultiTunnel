@@ -1,0 +1,503 @@
+INDEPENDENT FINAL-SOURCE REVIEW — EXECUTION 68 (READ-ONLY)
+Repo:    C:\Users\Maniesh\multitunnel-68-hardening
+Branch:  feat/post-release-transport-hardening
+Head:    cd31adc (docs) on 168b5e2 (test) on a0be9e2 (fix(mt-bond): terminate
+         daemon pumps when the session ends), base main e5373ca
+Method:  `git diff e5373ca..HEAD` + full source reads; tokio 1.54.1 /
+         tokio-macros 2.7.2 crate sources (local registry) read to settle
+         Notify/select! semantics. No edits, no builds, no cargo runs,
+         no remote writes were performed (per instructions), so runtime
+         frequencies quoted below are code-proven reachable interleavings,
+         not measurements.
+
+======================================================================
+VERDICT: NO-GO
+======================================================================
+The R1 hang is genuinely fixed (F-3 PASS, incl. the sequential-select
+permit interactions, which are correct for subtle Tokio reasons detailed
+there). However the fix introduces a CONFIRMED DEFECT (F-1): orchestration
+abort() of the up pump bypasses the E58 abortive-teardown
+(SO_LINGER=0 + forget(), i.e. RST-not-FIN for a truncated forward stream).
+In the headline blocked-write termination path the RST can never be armed,
+and the existing truncated-forward regression test becomes a scheduling
+race. D40/the ledger claim the E58 target-reset invariant is preserved;
+on the abort paths it is not. Fix F-1 (or formally accept and document the
+semantic change, with test/doc updates) before sign-off.
+
+Production-surface audit (bounds the blast radius): the cumulative diff
+touches production code only in daemon.rs (abort_target logging +
+session_pump step 5) and endpoint.rs (Session.terminated_notify +
+one notify_one() in finish_close). Everything else is tests/docs.
+outbound.rs and core_proc.rs diffs are test-only.
+
+----------------------------------------------------------------------
+F-1  CONFIRMED DEFECT (BLOCKING) — abort() teardown sends FIN, not RST,
+     defeating the E58 truncated-forward invariant on termination paths
+----------------------------------------------------------------------
+Evidence:
+- daemon.rs:284-376 up pump owns target_write: Option<OwnedWriteHalf>.
+  Its in-body Error paths are the ONLY places abort_target()+forget()
+  run (daemon.rs:296-300, 314-317, 347-351, 361-364). Comment at
+  daemon.rs:307-310: "only a clean end may produce a FIN."
+- Tokio 1.54.1 split_owned.rs:452-458: dropping OwnedWriteHalf calls
+  shutdown_std(Shutdown::Write) — a FIN — unless forget() suppressed it.
+  forget() is exactly what the abort paths skip. SO_LINGER would not
+  save this either: linger applies to close(), not to shutdown(Write).
+- daemon.rs:429-433 (first-select termination branch) and 442-445
+  (final-down branch): up.abort()/down.abort() + immediate return.
+  daemon.rs:420-426 (down-first nested branch): abort + await join.
+
+Reachable bad interleavings:
+(a) DETERMINISTIC — termination_while_up_pump_blocked_in_target_write
+    scenario (daemon.rs:1279): up is parked inside tw.write_all().await,
+    so its loop-top rx.recv() select is not being polled; the
+    Inbound::Eof(Error) queued by finish_close can never be processed
+    and abort_target() can never run. session_pump's notified branch
+    aborts up; the drop of OwnedWriteHalf sends FIN after the buffered
+    partial request — precisely "a truncated request mistaken for a
+    complete one," the failure E58/R4 exist to prevent (cf. the new
+    R4 comment, daemon.rs:64-68). The new test uses close_session(Error)
+    but never asserts what the target observes, so it cannot catch this.
+(b) NEAR-DETERMINISTIC — down-first branch: the handler itself calls
+    close_session(reason, true) (daemon.rs:419), whose finish_close
+    sends Eof(reason) and stores the terminated permit; the nested
+    select (420-426) then consumes that permit in the same task poll
+    and aborts up before the up body is polled again. Only a cross-
+    thread scheduler race (up task completing its Eof(Error) handling
+    in the microseconds between send and nested poll) can arm the
+    linger. For down=self Error via target read-reset the wire
+    consequence is largely moot (target already reset us); for
+    send_data-failure/local-Error closes it is not.
+(c) RACE — idle up + external CLOSE(Error): finish_close sends
+    Eof(Error) (wakes up task) then notify_one() (wakes session_pump),
+    endpoint.rs:1944-1947. Which body runs first is scheduler-dependent.
+    truncated_forward_stream_resets_the_target (daemon.rs:1086, asserts
+    ConnectionReset, panics on clean FIN at :1136) now depends on up
+    winning that race — it usually does (woken first, FIFO-ish queues),
+    which explains green runs, but nothing synchronizes it. This
+    pre-existing E58 test has become timing-dependent.
+
+Ownership note (why a one-line "arm linger before abort()" fix from
+session_pump is insufficient): the write half lives inside the up task;
+only it can forget(). Arming linger on a dup'd fd from session_pump
+still leaves OwnedWriteHalf-drop FIN dominant. A correct fix must let
+the up task itself take the termination branch (e.g. race write_all
+and the loop-top select against terminated_notify inside up, arm+
+forget there, with the terminal reason stored on Session by
+finish_close), using orchestration abort() at most as backstop.
+
+Required for GO: either (i) preserve RST-on-abort as above, or
+(ii) an explicit maintainer decision accepting FIN-on-abort-termination,
+amending the E58 comments, D40 invariant row, and ledger claim, and
+making the truncated-forward test deterministic for the new semantics.
+Option (i) is recommended; (a) is a path that previously hung, so the
+trade was hang->FIN, but it was never documented as a trade.
+
+----------------------------------------------------------------------
+F-2  NON-BLOCKING FOLLOW-UP — two of three abort branches return without
+     awaiting the aborted JoinHandles
+----------------------------------------------------------------------
+daemon.rs:429-433 and 442-445 abort and return Ok(()) immediately,
+dropping the JoinHandles (detach). The down-first branch (423-424)
+does `up.abort(); await (&mut up)`. Consequences: session_pump
+completion does not guarantee the child tasks have dropped the target
+halves/socket; teardown completes on the child's next poll (abort
+does wake it, so this is delay, not a hang). Session cleanup itself
+is NOT pump-owned — finish_close already claimed, sent Eof, and
+either removed the session (notify_peer=false) or spawned the
+detached flush_then_close that reaps (endpoint.rs:1948-1968) — so
+"pump exits without session cleanup" does not occur. Recommend
+awaiting both joins after abort for symmetric, deterministic teardown
+(also makes any future socket-state assertion stable).
+
+----------------------------------------------------------------------
+F-3  PASS — R1 termination signal: permit semantics, lost-wakeup and
+     sequential-select analysis; no remaining hang path found
+----------------------------------------------------------------------
+Signal: Session.terminated_notify (endpoint.rs:568, init :636),
+notify_one() only in finish_close (:1947), after the Inbound::Eof
+send (:1944). finish_close is reached only under the exclusive
+claim_close (endpoint.rs:1709-1716; callers :1927-1930, :1684-1685,
+:2080-2081 swap-guarded, :1469 handoff-failed). No other waiter on
+terminated_notify exists in the tree (grep: only daemon.rs:422,429,442).
+
+Permit consumption across sequential selects — the subtle part, verified
+against tokio 1.54.1 sources:
+1. tokio::select! (macros/select.rs:638-747) polls futures inside a
+   scoped block (`let mut output = { ... poll_fn(...).await }`) and
+   only THEN matches output to run handlers (:749-755). Losing futures
+   are therefore DROPPED BEFORE handlers run — including before the
+   down-first handler calls close_session. So when finish_close's
+   notify_one() fires with no registered waiter, a permit is STORED
+   (NOTIFIED state, notify.rs:679-693) and the nested select's fresh
+   notified() consumes it. No consumption by the outer future.
+2. If notify_one() instead delivered to the still-registered outer
+   Notified (termination raced a pending outer select), that future's
+   drop forwards the notification: drop_notified (notify.rs:1361-1371)
+   re-notifies via notify_locked, storing a permit when no waiter
+   remains. Nested/final selects still see it.
+3. Termination before any select registration (e.g. during dial —
+   bounded by DIAL_TIMEOUT 10s, endpoint.rs:73; pumps spawn, first
+   select's notified sees the stored permit; no consumer exists
+   before step 5) — covered. Termination between the up-Eof return
+   and the final select is a synchronous gap on this task; a
+   cross-thread notify_one lands as stored permit — covered.
+4. Random (non-biased) branch order is safe here: every ready-branch
+   outcome (up/down/notified) either aborts the sibling, awaits it,
+   or proceeds to a later select that re-observes the permit.
+5. Per-instance Notify (on the Session Arc, not the numeric id):
+   stale-instance/reuse cannot leak a permit to a replacement
+   session; the stale pump returns via its queued Eof
+   (daemon.rs:223-227) and the ptr_eq gate (:248-254).
+6. Pre-OPEN termination: finish_close's Eof is enqueued on the same
+   unbounded channel the pump first recvs (daemon.rs:209) — pump
+   exits via :223-227 or the :248 gate. No hang.
+
+All three step-5 awaits are raced (initial select :416-434,
+down-first nested :420-426, final down await :440-446). The pre-fix
+code (e5373ca) awaited up/down unboundedly, confirming the claimed
+red for both new tests by construction. Abort of a task parked in
+read/write/send_data loses no wakeup (cancellation drops the future
+at its next poll; both direction pumps are pure async-I/O futures).
+
+----------------------------------------------------------------------
+F-4  PASS — R4 abort_target warn-on-error: logging-only, no panic risk
+----------------------------------------------------------------------
+daemon.rs:69-75 replaces `let _ =` with if-let Err -> tracing::warn!.
+The setsockopt call, its arguments, and every caller's subsequent
+return/abort are unchanged; error is still swallowed after logging.
+No new panic path (formatting an io::Error; subscriber panics are a
+generic tracing caveat, not introduced here). Call frequency is
+bounded by terminal paths (<=1 per up-pump exit in practice).
+abort_target_arms_zero_linger_on_a_live_socket (daemon.rs:1373)
+genuinely pins the success seam (linger()==ZERO on the live socket);
+the failure branch is inspection-only, honestly disclosed in the
+test comment — acceptable, no portable seam exists.
+
+----------------------------------------------------------------------
+F-5  PASS (with non-blocking efficacy notes) — regression tests
+----------------------------------------------------------------------
+(a) termination_while_down_pump_blocked_in_target_read (:1189): PASS.
+    Red pre-fix genuine (final down.await hang). The FIN read from the
+    target is a true synchronization point proving up finished its
+    half-close shutdown. The 200ms negative gate is LEGITIMATE: it is
+    not used to *reach* the state (FIN does that), only to assert the
+    pump is still alive and to let session_pump settle into the final
+    select. Caveat (non-blocking): if a loaded runner took >200ms to
+    transition, termination would be caught by the first-select branch
+    instead and the test would still pass — branch-specific coverage
+    is therefore probable, not proven. `session.closed()` assert is
+    near-tautological (set synchronously by the test's own
+    close_session); the 5s pump-completion assert is the real one.
+(b) termination_while_up_pump_blocked_in_target_write (:1279): PASS.
+    Red pre-fix genuine (first-select hang). Blocked-write state is
+    inferred from buffer math (2MiB vs tuned 1MiB SNDBUF + 4KiB RCVBUF,
+    same setup as the pre-existing half-close-pending-write test
+    :991 which proves the setup blocks on the dev platforms), not
+    directly observed: at termination the up task could in principle
+    be merely busy/idle on a platform with larger effective buffers,
+    and the test would pass via the Eof path — still green post-fix,
+    but not exercising the parked-write abort. Non-blocking; a
+    state-sync hook (e.g. inbound drained + write incomplete) would
+    pin it. 200ms gate legitimate on the same basis as (a).
+    `_target` binding correctly keeps the socket open.
+(c) blackout_then_restore_delivers_tail_and_clean_close
+    (endpoint.rs:3947): PASS as characterization. Seq/payload replay
+    onto restored carrier, CLOSE(Eof) only after the test's cumulative
+    ACK, reap — all asserted on the production writer/reader/flush
+    paths with timeout-bounded positive reads and state polls
+    (sleep/yield loops are deadline-bounded condition polls, not
+    sleeps-as-correctness). Minor overclaims (non-blocking): original
+    tail WAS received on carrier A and replayed on B, so "no
+    duplication" holds only at the dedup-ing receiver, which this
+    raw-socket test does not exercise; there is no negative gate
+    proving no CLOSE during the blackout (ordering on B is causal
+    via the ACK); alive-flag flip bypasses carrier_died (disclosed,
+    same method as E58 tests).
+(d) slot charge exact-length (endpoint.rs:3820-3830): PASS, genuine
+    strengthening. Expected framed length computed independently via
+    Frame::session(...).encode_to_vec().len() vs production's
+    encode_session_borrowed charge (endpoint.rs:1882-1887); a
+    payload-only or header-miscomputed charge now fails.
+(e) pending_reservation_recovers_by_repiking_a_replaced_carrier
+    (endpoint.rs:3884): PASS. Fully deterministic manual polls, no
+    sleeps. Asserts Pending admits nothing, then exactly-once
+    admission tagged generation 2, exact charge on B, zero charge on
+    replaced A. The state (pending reserve on gen-1 + slot replaced +
+    channel death) is production-reachable (attach replace_idx +
+    writer exit); direct vec manipulation follows the F4 precedent.
+(f) real_waker_completion_without_repolling (outbound.rs:972): PASS
+    with a non-blocking sync weakness. It does prove the changed-
+    waker path: noop-waker poll parks a reservation in BondStream
+    (persistent pending_capacity), a spawned task re-polls it with a
+    real waker, gate release completes it via wakeup (lost-wakeup
+    would hang to the 5s expect), n==len, payload exactly once on
+    wire. Weakness: "let the task park" is 100 yield_now()s that exit
+    regardless of park state (the condition is true both before the
+    task is scheduled and after it parks); `!handle.is_finished()` is
+    then near-vacuous as a parked-state proof. In practice 100 yields
+    on a 2-worker runtime park it, and the completion asserts are
+    non-vacuous. Recommend an observable parked predicate if a
+    future edit touches this test.
+(g) abort_target_arms_zero_linger_on_a_live_socket: PASS (see F-4).
+
+No vacuous core asserts and no impossible states were found; sleeps
+appear only as bounded observation/poll loops with deadlines.
+
+----------------------------------------------------------------------
+F-6  Preservation — CONFIRMED DEFECT for target-reset only (F-1);
+     PASS for all other E58/E60 invariants
+----------------------------------------------------------------------
+Production diff confinement (see header) limits drift:
+- Admission/sealing (claim_close/admit_seq/seal_boundary), ACK
+  frontier (acknowledge monotonic + admitted-bound, endpoint.rs:659),
+  replay, and confirmed-CLOSE grace logic: untouched. finish_close's
+  only change is the extra notify_one() between the Eof send and the
+  flush spawn/removal; pump-side consumption cannot affect ACK
+  processing (flush task owns reap; session stays ACK-reachable).
+- Cancellation-safe AsyncWrite (E60 poll_accept_frame): untouched;
+  the new real-waker test strengthens, not weakens, coverage.
+- Half-close notify: untouched; the three pre-existing daemon
+  half-close tests (:934,:991) involve no termination signal until
+  after down completion, so their validity is unaffected.
+- Ordering probe suite (:558-704): unaffected (clean-close flows
+  terminate via down completion; nested abort is a no-op on the
+  already-finished up).
+- established_target_reset_after_request_eof_is_an_error
+  (integration.rs:1135): unaffected materially — target-initiated
+  RST, down-Error close to client still queued before any abort.
+- truncated_forward_stream_resets_the_target: now RACE-DEPENDENT
+  (F-1c) — this is the one existing test whose validity degraded.
+- Secondary semantic note (non-blocking, part of F-1's territory):
+  down-first abort now discards queued-but-unwritten up DATA that a
+  graceful Eof drain would have written before FIN. This aligns with
+  the documented "final-close right away" intent (daemon.rs:409-411).
+
+----------------------------------------------------------------------
+F-7  PASS — R5 core_proc change: assertion strength unchanged
+----------------------------------------------------------------------
+src/core_proc.rs:811-819: the >=350ms assert condition is byte-identical;
+only the panic format gains `err.0` (evaluated only on failure, and
+err.0 is still used by the untouched `.contains("socks5")` assert at
+:828). The <1500ms assert is untouched. Diagnosability genuinely
+improves (probe error text now in failure output). Test-only change.
+
+----------------------------------------------------------------------
+F-8  PASS (materially) — D40 accuracy, with non-blocking imprecisions
+----------------------------------------------------------------------
+Verified against code:
+- Unknown kinds rejected at decode (frame.rs:215-220). TRUE.
+- Direction not enforced: handle_frame (endpoint.rs:1157-1261)
+  matches Kind directly; Open documented client->server only
+  (frame.rs:48) but accepted by session_inbound on either endpoint
+  flavour; server-only CLOSE(Eof) half-close special-case (:1243)
+  is the sole directional rule. TRUE.
+- Unadmitted ACKs ignored, frontier monotonic (endpoint.rs:659-666);
+  lying-peer-false-ACK limitation correctly stated. TRUE.
+- ptr_eq ownership, reorder/backlog/parked caps exist as claimed.
+  TRUE (parked_frame_cap test, endpoint.rs:3500).
+- Invariant->test map rows all resolve to real tests. TRUE except
+  the target-reset row — CONTESTED by F-1 (truncated-forward arm
+  is now race-dependent; "current protection" overstates it).
+- No wire/dispatch change in E68. TRUE by diff audit.
+- Loopback-behind-edge deployment assumption: consistent with
+  daemon.rs:12-14 and mt_merge_server default listen 127.0.0.1:7443.
+  TRUE as a stated supported-deployment assumption.
+Non-blocking imprecisions:
+1. "client carriers must prove liveness (HELLO + verify PING/PONG)
+   before they are schedulable" — the verify-pong gate is the CLIENT
+   endpoint's attach path; the daemon marks carriers verified at
+   attach (endpoint.rs:940-943) relying on the Xray-established
+   stream. The load-bearing boundary is loopback+edge auth, which
+   D40 does state; the sentence overstates the pong's role daemon-side.
+2. Ledger/test-comment "no duplication" for blackout-restore
+   (see F-5c).
+Neither imprecision affects D40's decision (document, defer protocol
+hardening, no wire change), which is sound.
+
+======================================================================
+SUMMARY TABLE
+F-1  Abort teardown FIN-not-RST (E58 drift)      CONFIRMED DEFECT (blocking)
+F-2  Un-awaited aborted joins (2/3 branches)     NON-BLOCKING FOLLOW-UP
+F-3  R1 permit/lost-wakeup/sequential selects    PASS
+F-4  R4 warn-on-error                            PASS
+F-5  Regression efficacy (a)-(g)                PASS (+ notes in F-5a/b/c/f)
+F-6  E58/E60 preservation                        PASS except F-1 (above)
+F-7  R5 assertion strength                       PASS
+F-8  D40 accuracy                                PASS (+ 2 minor imprecisions)
+
+VERDICT: NO-GO solely on F-1. Path to GO: preserve linger+forget
+semantics on orchestration-abort paths (up-task-owned termination
+handling), or formally accept/document the FIN-on-abort semantic
+change and update the E58 comments, D40 row, ledger, and the
+truncated-forward test accordingly. F-2 is recommended in the same
+pass. Everything else in E68 — the hang fix itself, R4, R5, R6 test
+strengthening, and the D40 trust-boundary record — is sound.
+
+======================================================================
+RE-REVIEW (round 2) — redesigned R1 fix, commits a116f31/f45779b/4c62a76
+======================================================================
+Scope: `git diff e5373ca..HEAD` on the redesigned tree (same 8 files;
+production changes still confined to daemon.rs + endpoint.rs).
+Method: full session_pump/pump reads at new HEAD, tokio 1.54.1 watch
+crate source, per-interleaving traces below. Read-only; no cargo runs.
+Lead-reported green (truncated test 3/3, lib 70/70) treated as
+corroboration, not proof — each verdict below is by construction.
+
+R2-1  Round-1 F-1 (abort() -> FIN not RST): PASS — RESOLVED
+Design audited: Session.terminated_notify replaced by
+terminated_tx: watch::Sender<bool> (endpoint.rs:568,636; subscribe via
+terminated_rx() :648-649), set with send_replace(true) in finish_close
+(:1955, after the Inbound::Eof send at :1952, claim-backed exactly as
+in round 1). Orchestration in session_pump is byte-identical to the
+pre-E68 original (daemon.rs:463-479): no termination abort races.
+-- (a) Up parked in write_all when CLOSE(Error) terminates: finish_close
+   queues Eof(Error) (unseen by up inside write_all) and flips the watch.
+   Up's inner select (daemon.rs:305-312, drain twin :370-377) wakes on
+   changed(); synthetic Err falls into the EXISTING abort path in the
+   up task itself (:313-320): abort_target(tw) arms SO_LINGER=0, take()
+   + forget() suppresses the drop-time FIN, return Error. fd close then
+   happens at the last Arc<TcpStream> drop (read half in down) with
+   linger armed — RST regardless of up/down drop order. If the write
+   completes in the same poll instead, up loops to rx.recv and the
+   queued Eof(Error) takes the identical abort path. RST in all branches.
+-- (b) Down-first: handler close_session(reason,true) (:466) flips the
+   watch + queues Eof(reason); `let _ = up.await` (:467) now waits for
+   up's OWN exit: idle up -> Eof branch (Eof=>shutdown FIN, else
+   abort+forget); writing up -> changed/borrow abort path; draining up
+   -> twin race at :364-385. Orchestration never aborts up. This kills
+   round-1 sub-case (b) (self-signal abort-before-body).
+   Minor semantic delta (NON-BLOCKING): for reason==Eof (target EOF)
+   while up is mid-write_all, the changed-branch takes the abort path
+   (RST, queued channel DATA discarded) where the original code wrote
+   the queued DATA then FIN. The watch carries no reason, so Eof vs
+   Error termination is indistinguishable inside up. Impact is confined
+   to a target that half-closed its send side yet still reads, in a
+   session already being final-closed "right away" (daemon.rs:455-457
+   intent); client-visible CLOSE(Eof) is unaffected. Acceptable;
+   storing the reason on Session would restore FIN there if ever wanted.
+-- (c) Idle up at loop-top recv: loop-top select (:288) is unchanged —
+   finish_close's Eof(reason) send (same fn, strictly before
+   send_replace) wakes it; Eof branch (:324-338) intact verbatim.
+   Half-close notify interaction unchanged (drain handles Eof either
+   branch order, both abort on non-Eof).
+-- (d) Termination before subscription / during dial: subscriptions are
+   created on each pump task's first poll (daemon.rs:285,:415);
+   subscribe() after the flip yields seen_version==current, so changed()
+   alone would NOT fire — the borrow() level checks (:299,:364,:419)
+   are load-bearing and correct: level true is visible immediately.
+   Termination during dial (bounded 10s timeout, pre-existing) spawns
+   pumps that borrow/Eof-exit as in (a)/(c); termination before dial
+   start hits the :248 gate. No lost wakeup in any position.
+
+R2-2  Watch changed() lost-wakeup analysis: PASS
+Verified in tokio-1.54.1 watch.rs: changed() waits on Receiver.version
+vs shared version (:836-838 docs :791-797: unseen value returns
+immediately; cancel-safe — a select-dropped changed() marks nothing
+seen, so recreating it per loop iteration is safe); borrow() does NOT
+mark seen (borrow_and_update would), so the level-check-then-changed
+pattern composes. The borrow->select gap is synchronous within one
+task poll: a cross-thread flip in the gap is a version bump the new
+changed() observes as unseen. Sender cannot drop while any pump lives:
+terminated_tx is owned by Session, and up/down/orchestration each hold
+Arc<Session> for their lifetimes (the .0 discard of the initial
+receiver in watch::channel(false).0 is harmless — send_replace works
+with zero receivers, subscribe() creates fresh ones). Even the
+unreachable changed()-Err case is safe-direction: `_ = changed()`
+discards the Result and takes the termination branch. Also verified:
+the `if *terminated_rx.borrow()` Ref is a plain-if condition temporary
+(dropped before the else-branch await, not held across it); had it
+been held, send_replace's write lock would deadlock the termination
+tests — lead's green runs corroborate the drop.
+Down read race (:423-449): loop-top borrow + changed() cover
+pre-subscription, between-iterations, and parked-read; read()
+cancellation is safe (bytes consumed only on Ready).
+
+R2-3  New hang paths / cleanup ownership: PASS, one residual follow-up
+Await inventory traced: up — loop-top recv (Eof guaranteed by
+same-fn send-before-flip; sender pinned by up's own Arc<Session>),
+write_all x2 raced, shutdown() sync-ready, non-blocking try_recv
+drain. Down — read raced, send_data NOT raced (see residual below).
+Orchestration — first recv (Eof/None exits), dial (10s bounded),
+up/down joins (each direction now self-terminates on watch/Eof).
+No path found where termination is signaled and neither pump exits,
+and none where a pump exits without a claim owner: every exit that
+returns Ok from session_pump either claims via its own close_session
+(pre-OPEN, dial-fail, down-first, up-nonEof, final) or is a no-op
+against the external claim whose finish_close flipped the watch
+(claim always precedes send_replace — all finish_close callers
+claim-backed, unchanged from round 1; flush_then_close owns reap for
+notify_peer=true, remove_active for false).
+RESIDUAL (NON-BLOCKING FOLLOW-UP, pre-existing, not introduced or
+worsened by the redesign): down's send_data().await (daemon.rs:435-442)
+is not raced against changed(). It can park in send_bytes'
+carrier.tx.send() on a full writer queue behind a live-but-stuck
+carrier writer. In the first-select orchestration state this is
+rescued (up exits Error -> down.abort() branch); in the final-await
+state (up already Eof-done) a termination during send_data is only
+observed at the next loop-top borrow check after send_data returns
+(Ok/Err via pick retry -> park_frame, or writer-death channel close).
+Same exposure existed pre-E68. Recommended follow-up: race send_data
+against changed() in the down handler (frame is tracked in unacked
+before the parked send, so cancellation there is replay-safe).
+
+R2-4  truncated_forward_stream_resets_the_target determinism: PASS
+By inspection the race from round 1 is gone: no code path aborts the
+up task before its body runs (orchestration only aborts DOWN, and only
+after up has already returned non-Eof — i.e. after up's own
+abort_target+forget). Every interleaving — up-first (linger armed
+before JoinHandle ready), down-first via changed-break (handler claim
+is a no-op, then up.await waits for up's Eof/abort body), up writing
+(changed -> abort path) — gives the target RST on fd close, with the
+peer-read in the test unblocking at that close. Deterministic modulo
+setsockopt success itself, which is the pre-existing best-effort
+caveat (R4 warn-on-error, unchanged PASS from round 1). Lead's 3/3
+green is consistent with the construction, not carrying the proof.
+
+R2-5  Round-1 F-2 (unawaited aborted handles): PASS — MOOT
+The two new-condition abort branches are gone; up is never aborted,
+down-first awaits up, final branch awaits down. The sole remaining
+abort() is the ORIGINAL pre-E68 down.abort() at daemon.rs:472
+(up_reason != Eof), un-awaited as in base — and now provably
+post-teardown: up_reason != Eof implies up exited via an abort path
+that already armed linger + forgot the write half, so down's aborted
+drop of the read half merely completes the RST fd close a poll later.
+Pre-existing cosmetics; optionally await the join there.
+
+R2-6  Docs accuracy under redesign: PASS for D40; NON-BLOCKING stale text
+D40/code comments describe the new design correctly, and the
+invariant-map "Target reset/abort" row is true again. But
+harness/ROADMAP.md:652 and harness/memory/LEDGER.md exec68 line still
+describe the REVERTED round-1 design ("terminated_notify raced in
+session_pump... aborts the parked direction") — stale project memory,
+fix in a docs follow-up. Also recommended (non-blocking): extend
+termination_while_up_pump_blocked_in_target_write to assert the
+target observes ConnectionReset (not FIN), pinning R2-1(a) on the wire
+the way truncated_forward pins the idle case.
+
+Round-1 findings F-4 (R4), F-5 (test efficacy notes), F-7 (R5) are
+unchanged by the redesign — same test code and assertions; F-5's
+notes (inferred parked states, 200ms gates, real-waker yield loop)
+carry over verbatim and remain non-blocking.
+
+======================================================================
+RE-REVIEW SUMMARY TABLE
+R2-1  Round-1 F-1 RST-on-abort (a)-(d)            PASS — RESOLVED
+      └ Eof-reason mid-write RST delta            NON-BLOCKING note
+R2-2  Watch changed() lost-wakeup                 PASS
+R2-3  Hangs / cleanup ownership                   PASS
+      └ down send_data unraced park (pre-existing) NON-BLOCKING FOLLOW-UP
+R2-4  truncated_forward determinism               PASS
+R2-5  Round-1 F-2 unawaited joins                 PASS — MOOT (1 pre-existing cosmetic)
+R2-6  Docs: D40 PASS; LEDGER/ROADMAP stale        NON-BLOCKING FOLLOW-UP
+
+FINAL VERDICT (re-review): GO
+The redesign resolves F-1 by construction: termination is handled
+inside the pump that owns the socket half, the level-triggered watch
+has no lost-wakeup window in any subscription position, orchestration
+cleanup ownership is intact in every exit path, and the truncated-
+forward test is deterministic again (modulo the pre-existing
+best-effort setsockopt). Remaining items are non-blocking follow-ups:
+race down's send_data, optionally await the pre-existing down.abort()
+join, refresh the stale LEDGER/ROADMAP design sentences, and pin
+RST-on-blocked-write with a target-observation assert.

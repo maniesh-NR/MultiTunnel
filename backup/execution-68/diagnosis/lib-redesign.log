@@ -1,0 +1,77 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.29s
+     Running unittests src\lib.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-bond/b7451d75a1c4ca5a\out\mt_bond-b7451d75a1c4ca5a.exe)
+
+running 70 tests
+test daemon::ordering_probe::malformed_open_is_a_terminal_startup_failure ... ok
+test daemon::ordering_probe::data_before_open_is_a_terminal_startup_failure ... ok
+test daemon::ordering_probe::closed_channel_before_open_is_a_terminal_startup_failure ... ok
+test daemon::tests::abort_target_arms_zero_linger_on_a_live_socket ... ok
+test daemon::ordering_probe::half_close_before_the_pump_waits_is_not_lost ... ok
+test daemon::ordering_probe::queued_open_must_be_first_when_pump_has_not_started ... ok
+test daemon::ordering_probe::truncated_forward_stream_resets_the_target ... ok
+test daemon::tests::tune_wan_stream_applies_to_a_live_stream ... ok
+test daemon::ordering_probe::a_failed_startup_does_not_block_an_independent_session ... ok
+test daemon::ordering_probe::accepted_open_must_be_published_before_later_data ... ok
+test daemon::ordering_probe::normal_open_data_order_control ... ok
+test endpoint::close_flush_tests::pending_reservation_recovers_by_repiking_a_replaced_carrier ... ok
+test endpoint::close_flush_tests::pending_reservation_recovers_when_its_carrier_channel_closes ... ok
+test endpoint::close_flush_tests::slot_acceptance_charges_the_carrier_it_queues_on ... ok
+test daemon::ordering_probe::stale_instance_cleanup_preserves_live_replacement ... ok
+test endpoint::inbound_publish_tests::failed_data_is_neither_charged_nor_acknowledged ... ok
+test endpoint::inbound_publish_tests::failed_open_closes_with_error_without_ack ... ok
+test endpoint::scheduling_tests::balanced_blest_guard_never_bypasses_the_score_leader ... ok
+test endpoint::scheduling_tests::balanced_blest_guard_skips_slow_draining_tied_carrier ... ok
+test endpoint::scheduling_tests::balanced_capacity_aware_bypasses_the_saturated_adapter ... ok
+test endpoint::scheduling_tests::balanced_picks_the_least_backlogged_carrier ... ok
+test endpoint::scheduling_tests::balanced_spreads_proportionally_to_reported_capacity ... ok
+test endpoint::scheduling_tests::balanced_ties_rotate ... ok
+test endpoint::scheduling_tests::carrier_score_is_relative_load_with_probe_floor ... ok
+test endpoint::scheduling_tests::ecf_completion_is_rtt_plus_drain_time ... ok
+test endpoint::scheduling_tests::failover_takes_the_first_live_carrier ... ok
+test endpoint::inbound_publish_tests::partial_batch_charges_only_the_successful_prefix ... ok
+test endpoint::scheduling_tests::lowest_latency_ecf_prefers_earliest_completion ... ok
+test endpoint::scheduling_tests::lowest_latency_prefers_sampled_rtt_then_known_over_unknown ... ok
+test endpoint::scheduling_tests::mixed_reports_probe_the_unreported_carrier ... ok
+test endpoint::scheduling_tests::priority_fills_in_order_until_the_queue_backs_up ... ok
+test endpoint::scheduling_tests::priority_spills_when_relative_load_exceeds_ratio ... ok
+test endpoint::scheduling_tests::round_robin_cycles_the_cursor ... ok
+test endpoint::writer_accounting_tests::stale_writer_accounts_to_its_own_carrier_not_the_replacement ... ok
+test endpoint::close_flush_tests::blackout_then_restore_delivers_tail_and_clean_close ... ok
+test frame::tests::empty_and_max_payloads_roundtrip ... ok
+test frame::tests::encode_session_borrowed_is_wire_identical ... ok
+test frame::tests::header_rejects_bad_magic_version_kind_and_size ... ok
+test frame::tests::roundtrip_all_kinds ... ok
+test frame::tests::read_write_frame_over_duplex ... ok
+test frame::tests::target_rejects_truncated_and_garbage ... ok
+test frame::tests::target_rejects_truncated_domain_length_and_port ... ok
+test frame::tests::target_roundtrip_domain_ipv4_ipv6 ... ok
+test endpoint::close_flush_tests::parked_frame_cap_fails_the_session_instead_of_growing_unbounded ... ok
+test outbound::tests::cancelled_write_then_flush_does_not_commit_it ... ok
+test outbound::tests::ensure_carriers_fails_cleanly_with_no_links ... ok
+test outbound::tests::cancelled_write_then_shorter_buffer_writes_only_the_new_buffer ... ok
+test outbound::tests::ensure_carriers_reports_all_dead_links ... ok
+test outbound::tests::real_waker_completion_without_repolling ... ok
+test outbound::tests::partial_acceptance_reports_prefix_then_continues ... ok
+test endpoint::close_flush_tests::delayed_ack_after_close_still_drains_and_closes ... ok
+test outbound::tests::cancelled_write_then_shutdown_seals_only_accepted_data ... ok
+test reorder::tests::cap_zero_still_delivers_in_order ... ok
+test reorder::tests::duplicates_and_replays_are_idempotent ... ok
+test outbound::tests::repeated_polling_accepts_a_write_exactly_once ... ok
+test reorder::tests::gap_buffers_then_flushes ... ok
+test reorder::tests::in_order_delivery ... ok
+test reorder::tests::long_out_of_order_run_reorders_completely ... ok
+test reorder::tests::overflow_is_an_error ... ok
+test reorder::tests::would_overflow_mirrors_the_insert_boundary ... ok
+test tests::constants_are_coherent ... ok
+test endpoint::close_flush_tests::grace_expiry_with_unconfirmed_data_closes_with_error ... ok
+test endpoint::close_flush_tests::half_close_expiry_terminates_the_local_read_side ... ok
+test outbound::tests::session_termination_while_pending_releases_the_reservation ... ok
+test daemon::tests::serve_binds_and_shuts_down ... ok
+test daemon::ordering_probe::termination_while_down_pump_blocked_in_target_read_ends_the_pump ... ok
+test daemon::ordering_probe::termination_while_up_pump_blocked_in_target_write_ends_the_pump ... ok
+test endpoint::scheduling_tests::pick_carrier_never_returns_none_while_a_usable_carrier_exists ... ok
+test endpoint::close_flush_tests::close_does_not_treat_a_replay_owned_tail_as_delivered ... ok
+test daemon::ordering_probe::half_close_during_a_pending_target_write_is_not_lost ... ok
+
+test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+

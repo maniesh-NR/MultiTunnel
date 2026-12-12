@@ -1,0 +1,154 @@
+   Compiling mt-bond v0.1.0 (C:\Users\Maniesh\multitunnel-68-hardening\crates\mt-bond)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.89s
+     Running unittests src\lib.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-bond/b7451d75a1c4ca5a\out\mt_bond-b7451d75a1c4ca5a.exe)
+
+running 9 tests
+test endpoint::close_flush_tests::slot_acceptance_charges_the_carrier_it_queues_on ... ok
+test endpoint::close_flush_tests::pending_reservation_recovers_when_its_carrier_channel_closes ... ok
+test endpoint::close_flush_tests::pending_reservation_recovers_by_repiking_a_replaced_carrier ... ok
+FINISH_CLOSE: reason=Error, notify_peer=false
+test outbound::tests::real_waker_completion_without_repolling ... ok
+test daemon::tests::abort_target_arms_zero_linger_on_a_live_socket ... ok
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: received DATA 7 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: half_close_notify received
+UP: shutting down target_write
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+test outbound::tests::session_termination_while_pending_releases_the_reservation ... ok
+test endpoint::close_flush_tests::blackout_then_restore_delivers_tail_and_clean_close ... ok
+FINISH_CLOSE: reason=Error, notify_peer=false
+FINISH_CLOSE: reason=Error, notify_peer=false
+test daemon::ordering_probe::termination_while_down_pump_blocked_in_target_read_ends_the_pump ... ok
+test daemon::ordering_probe::termination_while_up_pump_blocked_in_target_write_ends_the_pump ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 61 filtered out; finished in 0.22s
+

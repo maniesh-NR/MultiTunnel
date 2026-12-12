@@ -1,0 +1,21 @@
+MultiTunnel 0.20.0 ΓÇö Xray tunnel + net-merge link bonding
+
+unknown command "--version"
+
+Usage: multitunnel [command] [-config <path> | -config=<path>]
+
+  The config path may follow the flag after a space
+  (-config <path>, --config <path>) or be attached with an equals
+  sign (-config=<path>, --config=<path>).
+
+Commands:
+  (none)     launch the all-in-one Material You GUI (default)
+  connect    connect headless, run until Ctrl+C
+  import     fill config.json's server block from a vless:// link
+  profiles   manage the multi-server profile store (list/add/use/remove/export)
+  adapters   list network adapters and the bonded selection (GUI Adapters screen)
+  routing    routing rules: list | import <file> (v2rayN-style exclusions)
+  gui        launch the all-in-one Material You GUI
+  generate   write the generated Xray client config and exit
+  doctor     check environment (binaries, config, ports)
+  version    print version
