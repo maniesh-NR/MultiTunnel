@@ -1,0 +1,12 @@
+   Compiling mt-bond v0.1.0 (C:\Users\Maniesh\multitunnel-68-hardening\crates\mt-bond)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.48s
+     Running unittests src\lib.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-bond/b7451d75a1c4ca5a\out\mt_bond-b7451d75a1c4ca5a.exe)
+
+running 4 tests
+test daemon::ordering_probe::truncated_forward_stream_resets_the_target ... ok
+test outbound::tests::session_termination_while_pending_releases_the_reservation ... ok
+test daemon::ordering_probe::termination_while_down_pump_blocked_in_target_read_ends_the_pump ... ok
+test daemon::ordering_probe::termination_while_up_pump_blocked_in_target_write_ends_the_pump ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 66 filtered out; finished in 0.23s
+

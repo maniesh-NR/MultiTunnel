@@ -1,0 +1,162 @@
+   Compiling mt-bond v0.1.0 (C:\Users\Maniesh\multitunnel-68-hardening\crates\mt-bond)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.08s
+     Running unittests src\lib.rs (C:\Users\Maniesh/MultiTunnel/target\debug\build\mt-bond/b7451d75a1c4ca5a\out\mt_bond-b7451d75a1c4ca5a.exe)
+
+running 2 tests
+UP: received DATA 7 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: half_close_notify received
+UP: shutting down target_write
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+FINISH_CLOSE: reason=Error, notify_peer=false
+FINISH_CLOSE: reason=Error, notify_peer=false
+
+thread 'daemon::ordering_probe::termination_while_down_pump_blocked_in_target_read_ends_the_pump' (36720) panicked at crates\mt-bond\src\daemon.rs:1198:18:
+session pump did not terminate after session termination: Elapsed(())
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'daemon::ordering_probe::termination_while_up_pump_blocked_in_target_write_ends_the_pump' (36724) panicked at crates\mt-bond\src\daemon.rs:1271:18:
+session pump did not terminate after session termination: Elapsed(())
+DOWN: target_read returned EOF (0)
+UP: write_all failed
+test daemon::ordering_probe::termination_while_down_pump_blocked_in_target_read_ends_the_pump ... FAILED
+DOWN: target_read error: Os { code: 10054, kind: ConnectionReset, message: "An existing connection was forcibly closed by the remote host." }
+test daemon::ordering_probe::termination_while_up_pump_blocked_in_target_write_ends_the_pump ... FAILED
+
+failures:
+
+failures:
+    daemon::ordering_probe::termination_while_down_pump_blocked_in_target_read_ends_the_pump
+    daemon::ordering_probe::termination_while_up_pump_blocked_in_target_write_ends_the_pump
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 64 filtered out; finished in 5.23s
+
+error: test failed, to rerun pass `-p mt-bond --lib`
