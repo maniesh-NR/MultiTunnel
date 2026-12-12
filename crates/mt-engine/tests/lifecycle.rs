@@ -34,6 +34,8 @@ fn tiny_policy() -> EnginePolicy {
         backoff_base: Duration::from_millis(50),
         backoff_cap: Duration::from_millis(200),
         port_wait: Duration::from_secs(5),
+        log_max_bytes: 0,
+        log_retained: 3,
     }
 }
 
@@ -260,6 +262,8 @@ async fn lifecycle_spawn_connect_kill_respawn_budget() {
         backoff_base: Duration::from_millis(30),
         backoff_cap: Duration::from_millis(60),
         port_wait: Duration::from_secs(3),
+        log_max_bytes: 0,
+        log_retained: 3,
     });
     let err = broken
         .connect(&target)
