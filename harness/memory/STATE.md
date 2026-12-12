@@ -1,9 +1,9 @@
-# STATE - last update: Execution 60, S26 AsyncWrite cancellation remediation (hosted CI pending)
+# STATE - last update: Execution 66, S26 CLOSED after Foundation integration (v0.20.0 preparation)
 
 ## Current position
 - Stage: S26 transport remediation IMPLEMENTED AND LOCALLY VERIFIED
-  (Execution 60, commit 7aed817 on `feat/ui-foundation-phase`). The S26
-  follow-up remains OPEN pending exact-candidate hosted verification.
+  (Execution 60, commit 7aed817; integrated to main as merge commit 003c9e4f,
+  tree 9496c0e0...). S26 is CLOSED (Execution 66); the follow-up is complete.
   The S26 carrier-lifecycle race (R1-R5) was fixed in PR #15; the D.6/D.7
   closeout fixed the residual CI wedges in PR #16; the v0.19.0 version
   mismatch corrected as v0.19.1 in PR #17.

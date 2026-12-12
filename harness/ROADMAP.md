@@ -571,7 +571,7 @@ D33) + the D.6/D.7 closeout (D34). The run #169 domain_targets wedge
 ritual (7a28b36 — GitHub's rerun-failed-jobs stays unused per repo
 convention); #170 4/4 green.
 
-## S26 follow-up - mt-bond integration deadlines `[ ]`
+## S26 follow-up - mt-bond integration deadlines `[x]`
 
 - **Intermittent failure with unresolved cause.** In Execution 40 the normal
   integration suite reproduced the 60-second `domain_targets_dial_through_the_daemon`
@@ -634,10 +634,20 @@ convention); #170 4/4 green.
   transmission invariants preserved. Windows workspace 621/0;
   local Linux not re-run (disk-full) - hosted Ubuntu CI on this head is
   the Linux gate. S26 remains OPEN pending final acceptance.
-- S26 follow-up remains OPEN pending exact-candidate hosted verification.
-- Next: hosted CI on Foundation PR; if green, merge; if deadline recurs,
-  obtain phase timing and correlate events. Linux Clippy and Ubuntu smoke
-  gaps to be addressed in hosted CI.
+- **S26 CLOSED (Execution 66, 2026-12-12):** Foundation candidate 35e42d3
+  integrated to main as merge commit 003c9e4f (tree 9496c0e0... identical to
+  the accepted tree); hosted CI run 48838643203 4/4 on the candidate and
+  post-merge CI on the merge commit. Transport guarantees (D37/D38): ordered
+  OPEN/DATA publication, atomic capacity probe/insertion, failed-handoff
+  terminal handling, cumulative-ACK frontier with admission/sealing
+  linearization, replay safety, confirmed transmission before clean CLOSE,
+  grace-expiry Error, half-close terminal notification, target reset/abort,
+  cancellation-safe AsyncWrite, bounded buffering. Independent final-source
+  review GO. Residuals tracked as release/future work (pending-pump
+  termination, carrier-blackout no-gap residual, Kind trust boundary,
+  best-effort SO_LINGER, SOCKS timing history, follow-up tests). Note:
+  Execution 55's original 17-byte experiment targeted the protocol listener
+  with no responding target and was not valid proof of truncation.
 
 ## S29 - UI foundation: visual hierarchy + keyboard safety net (Execution 21) `[x]`
 

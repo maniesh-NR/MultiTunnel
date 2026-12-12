@@ -1071,3 +1071,26 @@ these tests and pass 3/3 on the final source.
 residual; a reservation pinned to a live-but-blocked carrier waits like the
 pre-existing tracked-send backpressure did; closed-session send_data
 (daemon path) legacy Ok semantics are untouched.
+
+## D39 - Solo-maintainer governance: no mandatory GitHub approving reviews; admins enforced (Execution 66, 2026-12-12)
+
+**Context.** Executions 61-65 were blocked solely because classic branch
+protection on `main` required one approving review while the repository has
+a single collaborator - the PR author, who cannot approve their own PR.
+Copilot review requests produced no job on this repository.
+
+**Decision (owner-authorized, permanent).** Set
+`required_approving_review_count` from 1 to 0 and enable `enforce_admins`,
+retaining mandatory pull requests, strict up-to-date, and all four required
+CI contexts (`test (ubuntu-latest)`, `test (windows-latest)`, `lint`,
+`cross-check`). Force pushes and deletions remain disallowed; signatures
+remain not required. Verified by before/after API comparison - no other
+setting changed. This is a permanent solo-maintainer configuration, not a
+one-off bypass: administrator enforcement is ON, so even admins follow the
+remaining rules.
+
+**Consequence.** GitHub approval is no longer a merge gate here, but
+independent technical review remains a project engineering requirement for
+material changes; it is satisfied by process (separate reviewer agents /
+checkpoints), not by the GitHub review flag. If a second maintainer joins,
+revisit the count.
