@@ -363,6 +363,10 @@ pub struct EngineLinkFactory {
     /// service Core (which refreshes it from settings.json at every
     /// connect; production new() passes the same cell into both).
     log_level: Arc<RwLock<Option<String>>>,
+    /// E69: engine-log rotation caps `(max_bytes, retained)` from
+    /// settings, SHARED with the service Core the same way (refreshed
+    /// at every connect; `0` bytes selects the engine default).
+    log_rotation: Arc<RwLock<(u64, usize)>>,
 }
 
 impl EngineLinkFactory {
@@ -376,12 +380,20 @@ impl EngineLinkFactory {
             state_dir,
             log_dir,
             log_level: Arc::new(RwLock::new(None)),
+            log_rotation: Arc::new(RwLock::new((0, 3))),
         }
     }
 
     /// Share the log-level cell with the service Core (production wiring).
     pub fn shared_log_level(mut self, cell: Arc<RwLock<Option<String>>>) -> Self {
         self.log_level = cell;
+        self
+    }
+
+    /// E69: share the log-rotation cell with the service Core
+    /// (production wiring, same pattern as [`Self::shared_log_level`]).
+    pub fn shared_log_rotation(mut self, cell: Arc<RwLock<(u64, usize)>>) -> Self {
+        self.log_rotation = cell;
         self
     }
 }
@@ -426,6 +438,10 @@ impl LinkFactory for EngineLinkFactory {
             if let Some(source) = source {
                 engine = engine.with_bind_source(Arc::new(source));
             }
+            // E69: engine-log rotation caps from settings (refreshed
+            // into the shared cell at every connect).
+            let (log_max_bytes, log_retained) = *wlock(&self.log_rotation);
+            engine = engine.with_log_rotation(log_max_bytes, log_retained);
             out.push(Arc::new(engine) as Arc<dyn Outbound>);
         }
         Ok(out)
@@ -782,6 +798,10 @@ struct Core {
     /// S9: engine loglevel cell shared with the production factory
     /// (dummy cell when a test factory is injected).
     engine_log_level: Arc<RwLock<Option<String>>>,
+    /// E69: engine-log rotation cell `(max_bytes, retained)` shared
+    /// with the production factory (dummy cell when a test factory is
+    /// injected).
+    engine_log_rotation: Arc<RwLock<(u64, usize)>>,
     state: RwLock<ServiceState>,
     events: broadcast::Sender<ServiceEvent>,
     session: Mutex<Option<Session>>,
@@ -883,18 +903,20 @@ impl RealService {
     pub fn new() -> Self {
         let paths = ServicePaths::from_platform();
         let cell: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
+        let rotation_cell: Arc<RwLock<(u64, usize)>> = Arc::new(RwLock::new((0, 3)));
         let factory: Arc<dyn LinkFactory> = Arc::new(
             EngineLinkFactory::new(
                 Arc::new(mt_platform::DefaultEngineLocator::new()),
                 paths.state_dir.clone(),
                 paths.log_dir.clone(),
             )
-            .shared_log_level(Arc::clone(&cell)),
+            .shared_log_level(Arc::clone(&cell))
+            .shared_log_rotation(Arc::clone(&rotation_cell)),
         );
         let mut svc = Self::with(paths, factory);
-        Arc::get_mut(&mut svc.core)
-            .expect("RealService::new owns the only Arc")
-            .engine_log_level = cell;
+        let core = Arc::get_mut(&mut svc.core).expect("RealService::new owns the only Arc");
+        core.engine_log_level = cell;
+        core.engine_log_rotation = rotation_cell;
         svc
     }
 
@@ -906,6 +928,7 @@ impl RealService {
                 paths,
                 factory,
                 engine_log_level: Arc::new(RwLock::new(None)),
+                engine_log_rotation: Arc::new(RwLock::new((0, 3))),
                 state: RwLock::new(ServiceState::Disconnected),
                 events,
                 session: Mutex::new(None),
@@ -1047,6 +1070,12 @@ impl RealService {
         } else {
             *wlock(&self.core.engine_log_level) = Some(settings.settings.log_level.clone());
         }
+        // E69: refresh the engine-log rotation caps BEFORE links are
+        // built (same shared-cell pattern as the log level above).
+        *wlock(&self.core.engine_log_rotation) = (
+            settings.settings.engine_log_max_bytes,
+            settings.settings.engine_log_retained as usize,
+        );
         let store = match self.core.load_store() {
             Ok(s) => s,
             Err(e) => {
@@ -1179,6 +1208,9 @@ impl RealService {
         let server = Arc::new(
             ProxyServer::new(socks, http, links.clone(), router, policy)
                 .with_probe_target(probe_target.clone())
+                // E69: per-listener connection cap from settings
+                // (0 = unlimited, the historical behavior).
+                .with_max_conns(settings.settings.listener_max_conns)
                 // S21 (feature o): the fair-share scheduler is ALWAYS
                 // attached (initialized from settings) so the Settings
                 // toggle can flip it live without rebuilding the session.
@@ -1951,6 +1983,15 @@ impl MtService for RealService {
             .ok_or_else(|| format!("no profile matches {id:?}"))?
             .clone();
         let settings = SettingsFile::load(&self.core.paths.settings_file());
+        // E69 review P2-5: refresh the shared engine cells from the
+        // settings just loaded, so a probe BEFORE any connect in this
+        // process uses the saved caps/level instead of the factory's
+        // initial (0, 3)/None (same staleness class as the log level).
+        *wlock(&self.core.engine_log_level) = Some(settings.settings.log_level.clone());
+        *wlock(&self.core.engine_log_rotation) = (
+            settings.settings.engine_log_max_bytes,
+            settings.settings.engine_log_retained as usize,
+        );
         let bonded = resolve_bonded(
             &settings.settings.bonded_adapters,
             &mt_platform::enumerate_adapters(),

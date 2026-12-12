@@ -2495,6 +2495,29 @@ pub fn settings(app: &App) -> Element<'_> {
         .spacing(10)
         .align_y(iced::Alignment::Center)
     }
+    /// E69: generic numeric twin of [`port_field`] for the reliability
+    /// caps (log rotation bytes/backups, per-listener connection cap).
+    fn number_field<'a>(
+        s: mt_m3::M3Scheme,
+        ts: &mt_m3::M3TypeScale,
+        label: &'a str,
+        value: u64,
+        msg: fn(String) -> Message,
+    ) -> iced::widget::Row<'a, Message> {
+        row![
+            text(label)
+                .size(ts.body_m.size)
+                .color(s.on_surface_variant)
+                .width(Length::Fixed(210.0)),
+            text_input("0", &value.to_string())
+                .on_input(msg)
+                .padding(6)
+                .width(Length::Fixed(110.0))
+                .style(crate::theme::text_field(s)),
+        ]
+        .spacing(10)
+        .align_y(iced::Alignment::Center)
+    }
     let mut port_exclusion_card = column![
         row![
             text("local TCP port reservations")
@@ -2685,6 +2708,11 @@ pub fn settings(app: &App) -> Element<'_> {
         .size(ts.body_s.size)
         .color(s.on_surface_variant),
         log_level_row,
+        // E69 reliability caps: engine-log rotation (per engine log
+        // file) and the per-listener connection cap (0 = unlimited).
+        number_field(s, &ts, "engine log max bytes (0 = 10 MiB)", app.settings.engine_log_max_bytes, Message::EngineLogMaxChanged),
+        number_field(s, &ts, "engine log backups kept (max 16)", u64::from(app.settings.engine_log_retained), Message::EngineLogRetainedChanged),
+        number_field(s, &ts, "max conns / listener (0 = ∞)", u64::from(app.settings.listener_max_conns), Message::ListenerMaxConnsChanged),
         row![
             toggler(app.settings.allow_lan)
                 .label("allow LAN clients (bind 0.0.0.0 — exposes the proxy)")
