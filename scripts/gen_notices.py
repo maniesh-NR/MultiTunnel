@@ -9,15 +9,21 @@ deps) are excluded.
 """
 
 import json
+import os
 import re
 import sys
 import tarfile
 import urllib.request
 from pathlib import Path
 
-REPO = Path("/home/z/my-project/MultiTunnel")
+# Repo root is the parent of this script's directory (works on any
+# checkout path); the cargo registry comes from CARGO_HOME, falling
+# back to ~/.cargo. (E73: replaced the original author's hardcoded
+# /home/z/... paths so the regeneration is reproducible anywhere.)
+REPO = Path(__file__).resolve().parent.parent
 LOCK = REPO / "Cargo.lock"
-REGISTRY = Path("/home/z/my-project/tools/cargo/registry")
+CARGO_HOME = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+REGISTRY = CARGO_HOME / "registry"
 
 
 def lock_packages():
