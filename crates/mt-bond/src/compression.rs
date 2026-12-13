@@ -1717,6 +1717,226 @@ mod tests {
         }
     }
 
+    /// E73 Track A: the 1-byte DATA discriminator is a hard gate —
+    /// unknown ids, the WRONG negotiated codec, and empty payloads are
+    /// all rejected (never passed through, never a panic), while a
+    /// legacy (unnegotiated) direction keeps passing bytes untouched.
+    #[test]
+    fn e73_discriminator_and_codec_gating_reject_hostile_bytes() {
+        let payload = text(4096);
+        let z = encode_block(&payload, &dir(CodecKind::Zstd, 3), 3).unwrap();
+        assert_eq!(z.id, ID_ZSTD);
+
+        // Wrong-codec discriminator under zstd negotiation.
+        let mut wire = vec![ID_LZ4];
+        wire.extend_from_slice(&z.data);
+        assert_eq!(
+            decode_wire_payload(wire, Some(CodecKind::Zstd)),
+            Err(BlockError::UnsupportedForNegotiation)
+        );
+        // Mirror image under lz4 negotiation.
+        let l = encode_block(&payload, &dir(CodecKind::Lz4, 4), 4).unwrap();
+        let mut wire = vec![ID_ZSTD];
+        wire.extend_from_slice(&l.data);
+        assert_eq!(
+            decode_wire_payload(wire, Some(CodecKind::Lz4)),
+            Err(BlockError::UnsupportedForNegotiation)
+        );
+        // Unknown discriminator ids name the offending byte.
+        for bad_id in [3u8, 99, u8::MAX] {
+            let mut wire = vec![bad_id];
+            wire.extend_from_slice(&z.data);
+            assert_eq!(
+                decode_wire_payload(wire, Some(CodecKind::Zstd)),
+                Err(BlockError::UnknownCodec(bad_id)),
+                "id {bad_id}"
+            );
+        }
+        // Empty payload on a negotiated direction is malformed.
+        assert_eq!(
+            decode_wire_payload(Vec::new(), Some(CodecKind::Zstd)),
+            Err(BlockError::Corrupt)
+        );
+        assert_eq!(
+            decode_wire_payload(Vec::new(), Some(CodecKind::Lz4)),
+            Err(BlockError::Corrupt)
+        );
+        // Legacy direction: bytes (incl. empty) pass through untouched.
+        assert_eq!(decode_wire_payload(Vec::new(), None), Ok(Vec::new()));
+        assert_eq!(
+            decode_wire_payload(payload.clone(), None),
+            Ok(payload.clone())
+        );
+        // Stored discriminator over the cap is refused, not truncated.
+        let mut big = vec![ID_STORED];
+        big.resize(1 + MAX_BLOCK_OUT + 1, 0xAB);
+        assert_eq!(
+            decode_wire_payload(big, Some(CodecKind::Zstd)),
+            Err(BlockError::TooLarge)
+        );
+    }
+
+    /// E73 Track A: LZ4 Frame header variants fail closed in
+    /// PRECHECK (before the C decoder allocates from the header):
+    /// bad magic, wrong FLG version, BD code 0, BD codes above the
+    /// 64 KiB ceiling, truncated content-size headers, and declared
+    /// content sizes over the cap. Decoder-dependent flags (DictID,
+    /// checksums) get the never-wrong-bytes invariant instead.
+    #[test]
+    fn e73_lz4_header_variants_fail_closed() {
+        let payload = text(4096);
+        let good = encode_block(&payload, &dir(CodecKind::Lz4, 4), 4).unwrap();
+        assert_eq!(good.id, ID_LZ4);
+        let dec = |data: &[u8]| {
+            decode_block(
+                &Block {
+                    id: ID_LZ4,
+                    data: data.to_vec(),
+                },
+                Some(CodecKind::Lz4),
+                MAX_BLOCK_OUT,
+            )
+        };
+        assert_eq!(dec(&good.data).unwrap(), payload);
+
+        // Bad magic.
+        let mut bad = good.data.clone();
+        bad[0] ^= 0xFF;
+        assert_eq!(dec(&bad), Err(BlockError::Corrupt));
+        // FLG version bits != 01.
+        let mut bad = good.data.clone();
+        bad[4] = (bad[4] & 0x3F) | 0x80;
+        assert_eq!(dec(&bad), Err(BlockError::Corrupt));
+        // BD block-max-size code: 0 invalid; 5..=7 above the ceiling.
+        for (code, too_large) in [(0u8, false), (5, true), (6, true), (7, true)] {
+            let mut bad = good.data.clone();
+            bad[5] = (code << 4) | (bad[5] & 0x0F);
+            let expect = if too_large {
+                BlockError::TooLarge
+            } else {
+                BlockError::Corrupt
+            };
+            assert_eq!(dec(&bad), Err(expect), "BD code {code}");
+        }
+        // Truncated precheck inputs.
+        assert_eq!(
+            lz4_frame_precheck(&good.data[..6], MAX_BLOCK_OUT),
+            Err(BlockError::Corrupt)
+        );
+        let mut short = good.data[..5].to_vec();
+        short[4] |= 0x08; // content-size flag, but header cut short
+        assert_eq!(
+            lz4_frame_precheck(&short, MAX_BLOCK_OUT),
+            Err(BlockError::Corrupt)
+        );
+        // Declared content size over cap: refused in precheck even
+        // with a valid frame body glued on behind the crafted header.
+        let mut hdr = vec![0x04, 0x22, 0x4D, 0x18, 0x48, 0x40];
+        hdr.extend_from_slice(&(MAX_BLOCK_OUT as u64 + 1).to_le_bytes());
+        hdr.extend_from_slice(&good.data[6..]);
+        assert_eq!(dec(&hdr), Err(BlockError::TooLarge));
+        // Declared size AT cap with a garbage body still fails closed.
+        let mut hdr = vec![0x04, 0x22, 0x4D, 0x18, 0x48, 0x40];
+        hdr.extend_from_slice(&(MAX_BLOCK_OUT as u64).to_le_bytes());
+        hdr.extend_from_slice(&[0xDE; 32]);
+        assert!(dec(&hdr).is_err());
+        // DictID / checksum FLG bits the encoder never sets: the C
+        // decoder may accept (dict 0) or reject, but must NEVER hand
+        // back wrong bytes.
+        for flag in [0x01u8, 0x04, 0x10] {
+            let mut v = good.data[..6].to_vec();
+            v[4] |= flag;
+            v.extend_from_slice(&[0, 0, 0, 0]);
+            v.extend_from_slice(&good.data[6..]);
+            if let Ok(out) = dec(&v) {
+                assert_eq!(out, payload, "FLG flag {flag:#x} yielded wrong bytes");
+            }
+        }
+    }
+
+    /// E73 Track A: legacy-format and skippable zstd frames (magic
+    /// ranges outside the standard frame format) are fail-closed
+    /// inputs: never a panic, never over-cap output, and never
+    /// non-empty wrong bytes smuggled past the single-frame decoder.
+    #[test]
+    fn e73_legacy_and_skippable_zstd_frames_fail_closed() {
+        let never_wrong = |data: Vec<u8>| {
+            let r = decode_block(
+                &Block { id: ID_ZSTD, data },
+                Some(CodecKind::Zstd),
+                MAX_BLOCK_OUT,
+            );
+            if let Ok(out) = &r {
+                assert!(out.is_empty(), "non-standard frame yielded content: {r:?}");
+                assert!(out.len() <= MAX_BLOCK_OUT);
+            }
+        };
+        // Skippable frames: magic 0x184D2A50..=0x184D2A5F (LE), size 4.
+        for lo in [0x50u8, 0x5F] {
+            let mut f = vec![lo, 0x2A, 0x4D, 0x18];
+            f.extend_from_slice(&4u32.to_le_bytes());
+            f.extend_from_slice(b"JUNK");
+            never_wrong(f);
+        }
+        // Legacy-format magics 0xFD2FB524..=0xFD2FB527 (LE) + garbage.
+        for lo in [0x24u8, 0x27] {
+            let mut f = vec![lo, 0xB5, 0x2F, 0xFD];
+            f.extend_from_slice(&[0xEE; 48]);
+            never_wrong(f);
+        }
+        // Truncated standard magic.
+        assert_eq!(
+            decode_block(
+                &Block {
+                    id: ID_ZSTD,
+                    data: vec![0x28, 0xB5, 0x2F],
+                },
+                Some(CodecKind::Zstd),
+                MAX_BLOCK_OUT,
+            ),
+            Err(BlockError::Corrupt)
+        );
+        // Standard magic + truncated/off-spec header junk.
+        let mut f = vec![0x28, 0xB5, 0x2F, 0xFD];
+        f.extend_from_slice(&[0xFF; 24]);
+        never_wrong(f);
+    }
+
+    /// E73 Track A: near-maximum negotiated blocks (16383 logical
+    /// bytes = MAX_PAYLOAD - 1 for the discriminator) round-trip on
+    /// both codecs; one byte over the encode ceiling is refused
+    /// outright; a decode cap below the output size yields TooLarge,
+    /// never partial bytes.
+    #[test]
+    fn e73_near_max_blocks_roundtrip_and_caps() {
+        for (codec, lvl) in [(CodecKind::Zstd, 10u8), (CodecKind::Lz4, 9u8)] {
+            let payload = text(MAX_BLOCK_OUT - 1);
+            let wire = encode_wire_payload(&payload, &dir(codec, lvl), lvl).unwrap();
+            assert!(wire.len() <= MAX_BLOCK_OUT, "wire exceeds frame budget");
+            assert_eq!(decode_wire_payload(wire, Some(codec)).unwrap(), payload);
+            // Incompressible near-max stays a stored block and fits.
+            let rnd = random_bytes(MAX_BLOCK_OUT - 1, 9);
+            let wire = encode_wire_payload(&rnd, &dir(codec, lvl), lvl).unwrap();
+            assert_eq!(wire.len(), MAX_BLOCK_OUT);
+            assert_eq!(wire[0], ID_STORED);
+            assert_eq!(decode_wire_payload(wire, Some(codec)).unwrap(), rnd);
+        }
+        // Over the encode ceiling: refused, never truncated.
+        assert_eq!(
+            encode_block(&text(MAX_BLOCK_OUT + 1), &dir(CodecKind::Zstd, 3), 3,),
+            Err(BlockError::TooLarge)
+        );
+        // Undersized decode caps: TooLarge on both codecs.
+        for (codec, lvl) in [(CodecKind::Zstd, 3u8), (CodecKind::Lz4, 4u8)] {
+            let b = encode_block(&text(4096), &dir(codec, lvl), lvl).unwrap();
+            assert_eq!(
+                decode_block(&b, Some(codec), 1024),
+                Err(BlockError::TooLarge),
+                "{codec:?}"
+            );
+        }
+    }
+
     #[test]
     fn server_caps_parse() {
         assert!(!parse_server_caps("off").unwrap().enabled());

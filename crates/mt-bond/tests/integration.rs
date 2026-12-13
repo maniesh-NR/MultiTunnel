@@ -1454,3 +1454,263 @@ async fn compression_adaptive_auto_negotiates_zstd() {
     echo_roundtrip(&bond, echo, &compressible_blob(256 * 1024)).await;
     bond.shutdown();
 }
+
+// ---------------------------------------------------------------------------
+// E73 Track A: in-situ MITM frame-proxy tests (corrupt DATA, OPEN bind
+// mismatch, encoded replay) over a negotiated zstd bond
+// ---------------------------------------------------------------------------
+
+/// Echo target that counts received bytes (proves a rejected session
+/// never delivered a byte to the target).
+async fn spawn_echo_counting() -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+    let counter = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let counter2 = Arc::clone(&counter);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let c = Arc::clone(&counter2);
+            tokio::spawn(async move {
+                let (mut r, mut w) = stream.into_split();
+                let mut buf = vec![0u8; 8192];
+                loop {
+                    match r.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            c.fetch_add(n, Ordering::SeqCst);
+                            if w.write_all(&buf[..n]).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (addr, counter)
+}
+
+/// Frame-level MITM proxy between the fake links and the real daemon.
+/// Forwards every frame verbatim except for the one-shot faults armed
+/// through `MitmCtl` (each fires exactly once, globally across both
+/// carriers, so tests can assert they were actually exercised).
+#[derive(Clone, Default)]
+struct MitmCtl {
+    armed_corrupt_data: Arc<AtomicBool>,
+    fired_corrupt_data: Arc<AtomicBool>,
+    armed_corrupt_open: Arc<AtomicBool>,
+    fired_corrupt_open: Arc<AtomicBool>,
+    armed_replay_data: Arc<AtomicBool>,
+    fired_replay_data: Arc<AtomicBool>,
+}
+
+async fn spawn_mitm_proxy(daemon: std::net::SocketAddr, ctl: MitmCtl) -> std::net::SocketAddr {
+    use tokio::io::AsyncWriteExt as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((conn, _)) = listener.accept().await else {
+                break;
+            };
+            let ctl = ctl.clone();
+            tokio::spawn(async move {
+                let Ok(upstream) = tokio::net::TcpStream::connect(daemon).await else {
+                    return;
+                };
+                let (mut cr, cw) = conn.into_split();
+                let (mut sr, sw) = upstream.into_split();
+                // Server -> client: verbatim pump (upstream read half
+                // -> client write half).
+                tokio::spawn(async move {
+                    let mut cw = cw;
+                    loop {
+                        match mt_bond::read_frame(&mut sr).await {
+                            Ok(f) => {
+                                if cw.write_all(&f.encode_to_vec()).await.is_err() {
+                                    return;
+                                }
+                            }
+                            Err(_) => return,
+                        }
+                    }
+                });
+                // Client -> server: verbatim except armed one-shot
+                // faults (client read half -> upstream write half).
+                let mut up_write = sw;
+                loop {
+                    let mut frame = match mt_bond::read_frame(&mut cr).await {
+                        Ok(f) => f,
+                        Err(_) => return,
+                    };
+                    if frame.kind == mt_bond::Kind::Data
+                        && ctl.armed_corrupt_data.load(Ordering::SeqCst)
+                        && !ctl.fired_corrupt_data.swap(true, Ordering::SeqCst)
+                    {
+                        let keep = (frame.payload.len() / 2).max(1);
+                        frame.payload.truncate(keep);
+                    }
+                    if frame.kind == mt_bond::Kind::Open
+                        && ctl.armed_corrupt_open.load(Ordering::SeqCst)
+                        && !ctl.fired_corrupt_open.swap(true, Ordering::SeqCst)
+                    {
+                        // The bind tag is the last 6 OPEN bytes
+                        // (MTB1 + codec_id + level): bump the level.
+                        if let Some(last) = frame.payload.last_mut() {
+                            *last = last.wrapping_add(1);
+                        }
+                    }
+                    let replay = frame.kind == mt_bond::Kind::Data
+                        && ctl.armed_replay_data.load(Ordering::SeqCst)
+                        && !ctl.fired_replay_data.swap(true, Ordering::SeqCst);
+                    let bytes = frame.encode_to_vec();
+                    if up_write.write_all(&bytes).await.is_err() {
+                        return;
+                    }
+                    if replay {
+                        // Re-inject the identical encoded frame: the
+                        // receiver's replay/reorder ownership must
+                        // deliver its payload exactly once.
+                        if up_write.write_all(&bytes).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+/// Negotiated-zstd bond whose carriers dial the MITM proxy instead of
+/// the daemon. Returns the bond plus the daemon keepalive guard
+/// (dropping it would shut the daemon down).
+async fn mitm_bond(ctl: &MitmCtl) -> (Arc<BondOutbound>, tokio::sync::watch::Sender<bool>) {
+    let caps = mt_bond::compression::parse_server_caps("auto").unwrap();
+    let (daemon_addr, guard) = spawn_daemon_caps(caps).await;
+    let proxy_addr = spawn_mitm_proxy(daemon_addr, ctl.clone()).await;
+    let (links, _a, _b) = bond_links(proxy_addr);
+    let bond = BondOutbound::with_policy_and_compression(
+        links,
+        merge_target(proxy_addr),
+        mt_net::MergePolicy::RoundRobin,
+        mt_bond::CompressionRequest {
+            enabled: true,
+            pref: Some(mt_bond::CodecKind::Zstd),
+            adaptive: false,
+            slider: 80,
+        },
+    );
+    bond.ensure_carriers(Duration::from_secs(5))
+        .await
+        .expect("carriers established via proxy");
+    let state = wait_for_bond_state(&bond).await;
+    let neg = state
+        .negotiated()
+        .expect("zstd negotiation must succeed via proxy");
+    assert_eq!(neg.codec(), Some(mt_bond::CodecKind::Zstd));
+    (bond, guard)
+}
+
+/// A1: one truncated (corrupt) encoded DATA frame in transit fails
+/// that SESSION closed (decode error → Error close, never a false
+/// ACK / clean EOF), while the bond stays negotiated and a fresh
+/// session on the same bond carries data correctly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e73_mitm_corrupt_data_fails_session_bond_survives() {
+    let ctl = MitmCtl::default();
+    let (bond, _guard) = mitm_bond(&ctl).await;
+    let echo = spawn_echo().await;
+
+    ctl.armed_corrupt_data.store(true, Ordering::SeqCst);
+    let mut stream = bond.connect(&tcp_target(echo)).await.expect("bond connect");
+    let _ = stream.write_all(&compressible_blob(64 * 1024)).await;
+    let mut received = Vec::new();
+    let read_res =
+        tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut received)).await;
+    assert!(
+        ctl.fired_corrupt_data.load(Ordering::SeqCst),
+        "MITM corruption never fired — test would be vacuous"
+    );
+    match read_res {
+        Ok(Err(_)) => {}
+        other => panic!(
+            "corrupt DATA session must fail closed with an error, got {other:?} ({} bytes)",
+            received.len()
+        ),
+    }
+
+    // Bond not poisoned: still negotiated, fresh session unaffected
+    // (the one-shot fault is spent).
+    let state = bond.compression_snapshot().state;
+    assert_eq!(
+        state.negotiated().map(|n| n.codec()),
+        Some(Some(mt_bond::CodecKind::Zstd))
+    );
+    echo_roundtrip(&bond, echo, &compressible_blob(32 * 1024)).await;
+    bond.shutdown();
+}
+
+/// A2: an OPEN whose compression bind tag (level byte) was bumped in
+/// transit mismatches the installed negotiation — the server closes
+/// the session at OPEN delivery and the target never sees a byte.
+/// The bond survives for the next (uncorrupted) session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e73_mitm_open_bind_mismatch_never_reaches_target() {
+    let ctl = MitmCtl::default();
+    let (bond, _guard) = mitm_bond(&ctl).await;
+    let (echo, target_bytes) = spawn_echo_counting().await;
+
+    ctl.armed_corrupt_open.store(true, Ordering::SeqCst);
+    let mut stream = bond.connect(&tcp_target(echo)).await.expect("bond connect");
+    let _ = stream.write_all(&compressible_blob(16 * 1024)).await;
+    let mut received = Vec::new();
+    let read_res =
+        tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut received)).await;
+    assert!(
+        ctl.fired_corrupt_open.load(Ordering::SeqCst),
+        "MITM OPEN corruption never fired — test would be vacuous"
+    );
+    match read_res {
+        Ok(Err(_)) => {}
+        other => panic!(
+            "bind-mismatch session must fail closed with an error, got {other:?} ({} bytes)",
+            received.len()
+        ),
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        target_bytes.load(Ordering::SeqCst),
+        0,
+        "bind-mismatch session delivered bytes to the target"
+    );
+
+    // Fresh session (fault spent) works on the same bond.
+    echo_roundtrip(&bond, echo, &compressible_blob(32 * 1024)).await;
+    assert!(target_bytes.load(Ordering::SeqCst) > 0);
+    bond.shutdown();
+}
+
+/// A4: an encoded DATA frame replayed verbatim in transit is
+/// delivered EXACTLY ONCE (replay/reorder ownership is codec-blind):
+/// the echo roundtrip is byte-exact despite the duplicate frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e73_mitm_encoded_replay_delivered_exactly_once() {
+    let ctl = MitmCtl::default();
+    let (bond, _guard) = mitm_bond(&ctl).await;
+    let echo = spawn_echo().await;
+
+    ctl.armed_replay_data.store(true, Ordering::SeqCst);
+    echo_roundtrip(&bond, echo, &compressible_blob(64 * 1024)).await;
+    assert!(
+        ctl.fired_replay_data.load(Ordering::SeqCst),
+        "MITM replay never fired — test would be vacuous"
+    );
+    // And the bond is still healthy for ordinary traffic afterwards.
+    echo_roundtrip(&bond, echo, &compressible_blob(32 * 1024)).await;
+    bond.shutdown();
+}
