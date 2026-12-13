@@ -89,13 +89,24 @@ struct BondEntry {
 type BondTable = Arc<Mutex<HashMap<u32, BondEntry>>>;
 
 /// Run the merge daemon until `shutdown` fires. Fails if the listener
-/// cannot bind.
-pub async fn serve(listen: SocketAddr, mut shutdown: watch::Receiver<bool>) -> anyhow::Result<()> {
+/// cannot bind. Compression permission OFF (the historical default).
+pub async fn serve(listen: SocketAddr, shutdown: watch::Receiver<bool>) -> anyhow::Result<()> {
+    serve_with_caps(listen, shutdown, crate::compression::ServerCaps::default()).await
+}
+
+/// E72: run the daemon with the operator's compression permission
+/// (`--compression`): both operator opt-ins (client request + this
+/// permission) are required before any block is compressed (Q7).
+pub async fn serve_with_caps(
+    listen: SocketAddr,
+    mut shutdown: watch::Receiver<bool>,
+    caps: crate::compression::ServerCaps,
+) -> anyhow::Result<()> {
     let listener = TcpListener::bind(listen).await?;
     eprintln!("[mt-merge-server] listening on {listen}");
     let bonds: BondTable = Arc::new(Mutex::new(HashMap::new()));
     let gc = tokio::spawn(gc_loop(Arc::clone(&bonds)));
-    let result = accept_loop(&listener, &bonds, &mut shutdown).await;
+    let result = accept_loop(&listener, &bonds, &mut shutdown, caps).await;
     gc.abort();
     // Tear every bond down.
     let entries: Vec<Arc<Endpoint>> = lock(&bonds)
@@ -112,6 +123,7 @@ async fn accept_loop(
     listener: &TcpListener,
     bonds: &BondTable,
     shutdown: &mut watch::Receiver<bool>,
+    caps: crate::compression::ServerCaps,
 ) -> anyhow::Result<()> {
     loop {
         let (conn, _peer) = tokio::select! {
@@ -132,7 +144,7 @@ async fn accept_loop(
             // frame on Linux peers), and the WAN buffers (see
             // TUNED_SOCKET_BUFS) keep a full-BDP window in flight.
             tune_wan_stream(&conn);
-            if let Err(e) = handle_conn(bonds, conn).await {
+            if let Err(e) = handle_conn(bonds, conn, caps).await {
                 tracing::debug!("bond carrier connection ended: {e}");
             }
         });
@@ -140,7 +152,11 @@ async fn accept_loop(
 }
 
 /// One accepted connection: expect HELLO, join/create the bond, attach.
-async fn handle_conn(bonds: BondTable, mut conn: TcpStream) -> anyhow::Result<()> {
+async fn handle_conn(
+    bonds: BondTable,
+    mut conn: TcpStream,
+    caps: crate::compression::ServerCaps,
+) -> anyhow::Result<()> {
     let hello = tokio::time::timeout(HELLO_TIMEOUT, frame::read_frame(&mut conn))
         .await
         .map_err(|_| anyhow::anyhow!("carrier HELLO timed out"))??;
@@ -158,7 +174,7 @@ async fn handle_conn(bonds: BondTable, mut conn: TcpStream) -> anyhow::Result<()
                 (Arc::clone(&entry.endpoint), false)
             }
             None => {
-                let endpoint = Endpoint::server(bond_id);
+                let endpoint = Endpoint::server_with_caps(bond_id, caps);
                 let (tx, rx) = mpsc::unbounded_channel();
                 endpoint.set_session_notifier(tx);
                 tokio::spawn(Arc::clone(&endpoint).sweeper_task());

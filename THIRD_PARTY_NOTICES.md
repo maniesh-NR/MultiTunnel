@@ -6,7 +6,9 @@ expect at runtime, per the LICENSE's notice obligation. The Rust
 dependency manifest is MACHINE-GENERATED from Cargo.lock (see
 repo `scripts/gen_notices.py`);
 versions are exactly those pinned by the v0.3.0 Cargo.lock
-(391 external crates).
+(391 external crates), plus the E72 compression additions below
+(lz4, lz4-sys, zstd, zstd-safe, zstd-sys — 5 more crates linked by
+mt-bond for negotiated tunnel compression, default OFF).
 
 ## Rust dependencies (compiled into the release binaries)
 
@@ -67,7 +69,7 @@ licensed/noticed accordingly.)
 - windows_x86_64_msvc 0.52.6, x11rb 0.13.2, x11rb-protocol 0.13.2, yazi 0.1.6
 - zeno 0.2.3
 
-### MIT (103 crates)
+### MIT (105 crates)
 
 - android-properties 0.2.2, block2 0.5.1, bytes 1.12.1, calloop 0.13.0
 - calloop 0.14.5, calloop-wayland-source 0.3.0, calloop-wayland-source 0.4.1
@@ -77,7 +79,8 @@ licensed/noticed accordingly.)
 - http-body 1.1.0, http-body-util 0.1.5, hyper 1.12.0, hyper-util 0.1.21
 - iced 0.13.1, iced_core 0.13.2, iced_futures 0.13.2, iced_graphics 0.13.0
 - iced_renderer 0.13.0, iced_runtime 0.13.2, iced_tiny_skia 0.13.0
-- iced_widget 0.13.4, iced_winit 0.13.0, libm 0.2.16, libredox 0.1.25, mio 1.2.5
+- iced_widget 0.13.4, iced_winit 0.13.0, libm 0.2.16, libredox 0.1.25, lz4 1.28.1
+- lz4-sys 1.11.1+lz4-1.10.0, mio 1.2.5
 - objc-sys 0.3.5, objc2 0.5.3, objc2 0.6.5, objc2-app-kit 0.2.2
 - objc2-cloud-kit 0.2.2, objc2-contacts 0.2.2, objc2-core-data 0.2.2
 - objc2-core-image 0.2.2, objc2-core-location 0.2.2, objc2-encode 4.1.0
@@ -185,9 +188,15 @@ licensed/noticed accordingly.)
 
 - zerocopy 0.8.63, zerocopy-derive 0.8.63
 
-### BSD-3-Clause (4 crates)
+### BSD-3-Clause (6 crates)
 
 - instant 0.1.13, subtle 2.6.1, tiny-skia 0.11.4, tiny-skia-path 0.11.4
+- zstd 0.13.6, zstd-safe 7.4.2
+
+### BSD-3-Clause AND BSD-2-Clause (1 crates)
+
+- zstd-sys 2.2.0+zstd.1.6.0 (bindings BSD-3-Clause; vendored Zstandard
+  C library — see "Vendored C libraries" below)
 
 ### BSD-3-Clause OR MIT OR Apache-2.0 (2 crates)
 
@@ -255,6 +264,55 @@ the GUI binaries. Their licenses require this notice on redistribution:
   (https://github.com/mozilla/Fira), with Reserved Font Name "Fira".
 - `fonts/Iced-Icons.ttf` — MIT OR Apache-2.0,
   https://github.com/iced-rs/iced (Copyright 2021 iced contributors).
+
+### Vendored C libraries (E72 compression codecs)
+
+Two compression codecs link vendored C libraries statically (via
+`zstd-sys` and `lz4-sys`); both are permissively licensed:
+
+- **Zstandard C library 1.6.0** (inside `zstd-sys 2.2.0+zstd.1.6.0`):
+  the upstream library is dual-licensed BSD-2-Clause / GPL-2.0 with
+  parts under BSD-3-Clause (crate expression `BSD-3-Clause AND
+  BSD-2-Clause`); this project links it under the BSD terms only —
+  the `lib/legacy` decoders carry their own BSD-2 text (Copyright
+  (C) 2013–2016 Yann Collet, crate `LICENSE.BSD-2-Clause`) and the
+  main library carries the BSD-3 text (Copyright (c) Meta
+  Platforms, Inc. and affiliates, crate `LICENSE.BSD-3-Clause`).
+  Legacy-format decode is compiled OFF.
+- **LZ4 library 1.10.0** (inside `lz4-sys 1.11.1+lz4-1.10.0`, crate
+  wrapper MIT, Copyright (c) 2015 Artem V. Navrotskiy): the `lib/`
+  sources are BSD-2-Clause:
+
+```text
+LZ4 Library
+Copyright (c) 2011-2020, Yann Collet
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice, this
+  list of conditions and the following disclaimer in the documentation and/or
+  other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+Only the `lib/` parts of LZ4 are compiled in (the upstream `programs/`,
+`tests/` and `examples/` trees, GPL-2.0-or-later in the LZ4 repository,
+are not built or linked).
 
 ### License texts
 

@@ -116,6 +116,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use mt_bond::compression::{BondCompression, CodecKind, CompressionRequest};
 use mt_bond::BondOutbound;
 use mt_links::{parse_share_link, Profile, ProfileStore, Protocol, Security, Transport};
 use mt_net::{
@@ -124,8 +125,9 @@ use mt_net::{
 };
 use mt_platform::NetAdapter;
 use mt_service::{
-    adapter_of_link_name, AdapterView, ExitInfo, LinkStatus, MtService, ProfileDetails,
-    ProfileView, RuleView, ServiceEvent, ServiceState, SettingsView, SpeedTestInfo, StatusSnapshot,
+    adapter_of_link_name, AdapterView, CompressionDirectionStats, CompressionState,
+    CompressionStatus, ExitInfo, LinkStatus, MtService, ProfileDetails, ProfileView, RuleView,
+    ServiceEvent, ServiceState, SettingsView, SpeedTestInfo, StatusSnapshot,
 };
 use tokio::sync::broadcast;
 
@@ -1161,7 +1163,15 @@ impl RealService {
                 };
                 // The bond keeps its OWN Arc clones of the engines; the
                 // originals stay usable for the per-connection fallback.
-                let candidate = BondOutbound::with_policy(links.clone(), merge_target, policy);
+                // E72: the persisted compression request rides the bond
+                // (default OFF = byte-identical legacy; negotiation still
+                // requires the server operator's permission).
+                let candidate = BondOutbound::with_policy_and_compression(
+                    links.clone(),
+                    merge_target,
+                    policy,
+                    compression_request(&settings.settings),
+                );
                 match candidate.ensure_carriers(CONNECT_PROBE_BUDGET).await {
                     Ok(report) => {
                         // D20: per-carrier verdicts in the GUI log — a dead
@@ -1671,6 +1681,78 @@ fn link_status_of(core: &Core, link: &str, health: Option<&mt_net::LinkHealth>) 
     }
 }
 
+/// E72: derive the mt-bond compression request from persisted settings.
+/// Manual mode pins the slider-mapped ceiling via the mt-bond offer
+/// builder (the same ladders `mt_service::manual_compression_level`
+/// mirrors for GUI pending-reconnect derivation); automatic mode lets
+/// each sender adapt locally under the negotiated envelope. Unknown
+/// stored strings (hand-edited files) fail safe: algorithm automatic,
+/// mode automatic — validation in `set_settings` keeps them out of the
+/// normal path.
+fn compression_request(settings: &SettingsView) -> CompressionRequest {
+    CompressionRequest {
+        enabled: settings.compression_enabled,
+        pref: match settings.compression_algorithm.as_str() {
+            "zstd" => Some(CodecKind::Zstd),
+            "lz4" => Some(CodecKind::Lz4),
+            _ => None,
+        },
+        adaptive: settings.compression_mode != "manual",
+        slider: settings.compression_strength.min(100),
+    }
+}
+
+fn direction_stats_of(
+    s: &mt_bond::compression::DirectionStatsSnapshot,
+) -> CompressionDirectionStats {
+    CompressionDirectionStats {
+        original_bytes: s.original_bytes,
+        encoded_bytes: s.encoded_bytes,
+        metadata_bytes: s.metadata_bytes,
+        blocks: s.blocks,
+        compressed_blocks: s.compressed_blocks,
+        stored_blocks: s.stored_blocks,
+        bypass_too_small: s.bypass_too_small,
+        bypass_incompressible: s.bypass_incompressible,
+        bypass_cpu: s.bypass_cpu,
+        comp_us: s.comp_us,
+        decomp_us: s.decomp_us,
+    }
+}
+
+/// E72: map the client bond's compression snapshot onto the GUI status
+/// contract. Counters are client-Endpoint-local (upload = client send,
+/// download = client receive). Per-connection mode has no bond here and
+/// reports honest `Off`.
+fn compression_status_of(snapshot: mt_bond::compression::CompressionSnapshot) -> CompressionStatus {
+    let (state, codec, level, adaptive, reason) = match snapshot.state {
+        BondCompression::NotOffered => (CompressionState::Off, None, None, false, None),
+        BondCompression::Pending => (CompressionState::Pending, None, None, false, None),
+        BondCompression::Negotiated(n) => {
+            let dir = if n.up.codec.is_some() { n.up } else { n.down };
+            (
+                CompressionState::Active,
+                dir.codec.map(|k| k.name().to_string()),
+                dir.codec.map(|_| dir.max_level),
+                n.adaptive,
+                None,
+            )
+        }
+        BondCompression::Unsupported(r) => {
+            (CompressionState::Unsupported, None, None, false, Some(r))
+        }
+    };
+    CompressionStatus {
+        state,
+        codec,
+        level,
+        adaptive,
+        reason,
+        upload: direction_stats_of(&snapshot.send),
+        download: direction_stats_of(&snapshot.recv),
+    }
+}
+
 impl Core {
     fn bytes_add(&self, link: &str, up: u64, down: u64) {
         let mut map = lock(&self.bytes);
@@ -1794,9 +1876,16 @@ impl MtService for RealService {
             }
         }; // guard dropped before the await below (never hold a std lock
            // across .await — real_service decision #13)
-           // Stream mode: the Status rows are the BOND CARRIERS (one per
-           // bonded adapter, with wire byte counters + ping RTT). Per-
-           // connection mode keeps the aggregator's health table.
+           // E72: compression telemetry is a cheap lock-free snapshot of
+           // the live bond (client-Endpoint-local counters). Per-
+           // connection mode (no bond) reports honest Off.
+        let compression = bond
+            .as_ref()
+            .map(|b| compression_status_of(b.compression_snapshot()))
+            .unwrap_or_default();
+        // Stream mode: the Status rows are the BOND CARRIERS (one per
+        // bonded adapter, with wire byte counters + ping RTT). Per-
+        // connection mode keeps the aggregator's health table.
         let links = if let Some(bond) = bond {
             bond.carrier_snapshot()
                 .into_iter()
@@ -1828,6 +1917,7 @@ impl MtService for RealService {
             up_since,
             restarts: self.core.restarts.load(Ordering::SeqCst),
             links,
+            compression,
         }
     }
 
@@ -1909,6 +1999,24 @@ impl MtService for RealService {
         self.core.bytes_reset();
         self.core.set_state(ServiceState::Disconnected);
         self.core.emit(ServiceEvent::LogLine("disconnected".into()));
+    }
+
+    /// E72 (Q2): explicit restart so persisted settings that do NOT
+    /// auto-reconnect (compression request changes) take effect on a
+    /// live tunnel. No-op unless Connected — a pending connect already
+    /// re-reads settings.json, and a disconnected service has nothing
+    /// to restart (the next connect picks the values up).
+    async fn reconnect(&self) -> Result<(), String> {
+        if self.core.get_state() != ServiceState::Connected {
+            tracing::info!("reconnect ignored: state is {:?}", self.core.get_state());
+            return Ok(());
+        }
+        self.core.emit(ServiceEvent::LogLine(
+            "reconnecting to apply settings".into(),
+        ));
+        self.disconnect().await;
+        self.connect().await;
+        Ok(())
     }
 
     async fn profiles(&self) -> Vec<ProfileView> {
@@ -2125,6 +2233,29 @@ impl MtService for RealService {
         if !matches!(settings.bond_mode.as_str(), "per-connection" | "stream") {
             return Err(format!("unknown bond mode {:?}", settings.bond_mode));
         }
+        // E72: compression knobs validate like the other enums (fail
+        // loud, no partial writes); the slider is a normalized 0–100.
+        if !matches!(settings.compression_mode.as_str(), "automatic" | "manual") {
+            return Err(format!(
+                "unknown compression mode {:?}",
+                settings.compression_mode
+            ));
+        }
+        if !matches!(
+            settings.compression_algorithm.as_str(),
+            "automatic" | "zstd" | "lz4"
+        ) {
+            return Err(format!(
+                "unknown compression algorithm {:?}",
+                settings.compression_algorithm
+            ));
+        }
+        if settings.compression_strength > 100 {
+            return Err(format!(
+                "compression strength must be 0–100 ({})",
+                settings.compression_strength
+            ));
+        }
         if !is_known_merge_policy(&settings.merge_policy) {
             return Err(format!(
                 "unknown merge policy {:?} — pick one from the Settings screen",
@@ -2159,6 +2290,14 @@ impl MtService for RealService {
             || file.settings.bond_mode != settings.bond_mode
             || file.settings.merge_port != settings.merge_port
             || file.settings.merge_policy != settings.merge_policy;
+        // E72 (Q2): compression request changes persist WITHOUT
+        // auto-reconnect (the GUI shows a pending-reconnect indicator +
+        // "Reconnect now") — except turning the master switch OFF on a
+        // live stream bond, which reconnects immediately so the UI can
+        // never claim OFF while compressed traffic is still flowing.
+        let compression_disabled_live = file.settings.compression_enabled
+            && !settings.compression_enabled
+            && file.settings.bond_mode == "stream";
         // Module note 15: `bonded_adapters` belongs to the Adapters screen
         // (`set_bonded_adapters`); a possibly-stale GUI settings copy must
         // never clobber a fresh selection — persist the server-side value.
@@ -2241,11 +2380,13 @@ impl MtService for RealService {
         // log level only at spawn — see diag_enabled_live above). Both
         // AFTER the diagnostics transition so connect_flow sees the new
         // sink state.
-        if (dataplane_changed || (diag_enabled_live && diag_started))
+        if (dataplane_changed || compression_disabled_live || (diag_enabled_live && diag_started))
             && self.core.get_state() == ServiceState::Connected
         {
             self.core.emit(ServiceEvent::LogLine(if dataplane_changed {
                 "data-plane settings changed — reconnecting".into()
+            } else if compression_disabled_live {
+                "compression OFF — reconnecting so compression stops safely".into()
             } else {
                 "diagnostics on — reconnecting so the engines log at debug".into()
             }));
@@ -3849,6 +3990,129 @@ mod tests {
         // Nothing was saved.
         let store = svc.core.load_store().expect("reload");
         assert_eq!(store.profiles[0].tag, view.tag, "store untouched");
+    }
+
+    /// E72: compression settings validate like the other enums (fail
+    /// loud, nothing persisted on error), the settings→bond request
+    /// derivation is exact, the status mapping is honest, and an
+    /// explicit reconnect while disconnected is a harmless no-op.
+    #[tokio::test]
+    async fn e72_compression_validation_derivation_and_status_mapping() {
+        // Pure derivation: algorithm/mode/strength → bond request.
+        let mut s = SettingsView::default();
+        assert_eq!(
+            compression_request(&s),
+            CompressionRequest::OFF,
+            "stock settings request no compression"
+        );
+        s.compression_enabled = true;
+        s.compression_mode = "manual".to_string();
+        s.compression_algorithm = "lz4".to_string();
+        s.compression_strength = 80;
+        let req = compression_request(&s);
+        assert!(req.enabled);
+        assert_eq!(req.pref, Some(CodecKind::Lz4));
+        assert!(!req.adaptive);
+        assert_eq!(req.slider, 80);
+        s.compression_algorithm = "automatic".to_string();
+        s.compression_mode = "automatic".to_string();
+        let req = compression_request(&s);
+        assert_eq!(req.pref, None);
+        assert!(req.adaptive);
+
+        // Pure status mapping (client bond snapshot → GUI contract).
+        let dir = mt_bond::compression::DirCfg::new(Some(CodecKind::Zstd), 10, 10, false, 1);
+        let snap = mt_bond::compression::CompressionSnapshot {
+            state: BondCompression::Negotiated(mt_bond::compression::Negotiated {
+                up: dir,
+                down: dir,
+                adaptive: false,
+            }),
+            send: mt_bond::compression::DirectionStatsSnapshot {
+                original_bytes: 1000,
+                encoded_bytes: 400,
+                blocks: 4,
+                compressed_blocks: 3,
+                stored_blocks: 1,
+                ..Default::default()
+            },
+            recv: Default::default(),
+            offer: None,
+        };
+        let st = compression_status_of(snap);
+        assert_eq!(st.state, CompressionState::Active);
+        assert_eq!(st.codec.as_deref(), Some("zstd"));
+        assert_eq!(st.level, Some(10));
+        assert!(!st.adaptive);
+        assert_eq!(st.upload.original_bytes, 1000);
+        assert_eq!(st.upload.bytes_saved(), 600);
+        let snap = mt_bond::compression::CompressionSnapshot {
+            state: BondCompression::Unsupported(1),
+            send: Default::default(),
+            recv: Default::default(),
+            offer: None,
+        };
+        let st = compression_status_of(snap);
+        assert_eq!(st.state, CompressionState::Unsupported);
+        assert_eq!(st.reason, Some(1));
+
+        // Service validation: bad values error and persist nothing.
+        let exit = spawn_exit_echo("127.0.0.1").await;
+        let paths = scratch("compvalid");
+        write_settings(&paths, exit.port(), false);
+        let svc = RealService::with(
+            paths,
+            Arc::new(FakeFactory {
+                echo: exit,
+                fail: false,
+            }),
+        );
+        let base = svc.settings().await;
+        let mut bad = base.clone();
+        bad.compression_mode = "ludicrous".to_string();
+        let err = svc.set_settings(bad).await.expect_err("bad mode rejected");
+        assert!(err.contains("compression mode"), "{err}");
+        let mut bad = base.clone();
+        bad.compression_algorithm = "brotli".to_string();
+        let err = svc
+            .set_settings(bad)
+            .await
+            .expect_err("bad algorithm rejected");
+        assert!(err.contains("compression algorithm"), "{err}");
+        let mut bad = base.clone();
+        bad.compression_strength = 101;
+        let err = svc
+            .set_settings(bad)
+            .await
+            .expect_err("strength >100 rejected");
+        assert!(err.contains("0–100"), "{err}");
+        let after = svc.settings().await;
+        assert_eq!(after.compression_mode, base.compression_mode);
+        assert_eq!(after.compression_algorithm, base.compression_algorithm);
+        assert_eq!(after.compression_strength, base.compression_strength);
+        assert!(!after.compression_enabled);
+
+        // Valid values persist; reconnect while disconnected is a no-op.
+        let mut good = base;
+        good.compression_enabled = true;
+        good.compression_mode = "manual".to_string();
+        good.compression_algorithm = "lz4".to_string();
+        good.compression_strength = 80;
+        svc.set_settings(good)
+            .await
+            .expect("valid compression settings");
+        let after = svc.settings().await;
+        assert!(after.compression_enabled);
+        assert_eq!(after.compression_algorithm, "lz4");
+        svc.reconnect()
+            .await
+            .expect("reconnect no-op while disconnected");
+        assert_eq!(svc.status().await.state, ServiceState::Disconnected);
+        assert_eq!(
+            svc.status().await.compression.state,
+            CompressionState::Off,
+            "no live bond → honest Off"
+        );
     }
 
     #[tokio::test]

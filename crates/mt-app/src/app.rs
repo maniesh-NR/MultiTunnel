@@ -405,6 +405,28 @@ pub enum Message {
     EngineLogRetainedChanged(String),
     /// E69: per-listener connection cap edited.
     ListenerMaxConnsChanged(String),
+    /// E72: tunnel-compression master switch (default OFF; takes effect
+    /// at the next connect — turning OFF on a live stream bond
+    /// reconnects safely instead of pretending).
+    CompressionToggled(bool),
+    /// E72: compression mode picked ("automatic" | "manual"). No-op
+    /// while compression is OFF (the stored preference is preserved).
+    CompressionModePicked(String),
+    /// E72: compression algorithm picked ("automatic" | "zstd" | "lz4").
+    /// No-op while compression is OFF.
+    CompressionAlgorithmPicked(String),
+    /// E72: strength slider moved (draft only — nothing persists until
+    /// the release commit).
+    CompressionStrengthDraft(u8),
+    /// E72: strength slider released — persist the draft.
+    CompressionStrengthCommitted,
+    /// E72: expand/collapse the codec comparison section.
+    CompressionCompareToggled,
+    /// E72 (Q2): "Reconnect now" for persisted compression changes that
+    /// do not auto-reconnect.
+    ReconnectNow,
+    /// E72: the explicit reconnect finished.
+    ReconnectDone(Result<(), String>),
     AllowLanToggled(bool),
     LogLevelPicked(String),
     BondModePicked(String),
@@ -632,6 +654,12 @@ pub const MERGE_POLICIES: [&str; 5] = [
 pub const BOND_MODES: [&str; 2] = ["per-connection", "stream"];
 /// Valid log levels (engine + service).
 pub const LOG_LEVELS: [&str; 4] = ["error", "warning", "info", "debug"];
+/// E72: valid tunnel-compression modes. "automatic" adapts levels
+/// sender-locally; "manual" pins the slider-mapped level.
+pub const COMPRESSION_MODES: [&str; 2] = ["automatic", "manual"];
+/// E72: valid tunnel-compression algorithms (production v1 approves
+/// only Zstandard + LZ4 Frame; "automatic" prefers Zstandard).
+pub const COMPRESSION_ALGORITHMS: [&str; 3] = ["automatic", "zstd", "lz4"];
 /// S23: quiet ticks before a debounced window-size save (1 tick ≈ 1 s;
 /// 2 keeps a drag's writes to one at the end).
 pub const WINDOW_SAVE_DEBOUNCE_TICKS: u32 = 2;
@@ -784,6 +812,11 @@ pub struct App {
     /// S23: a reset is being persisted — when the save finishes, the
     /// status line says "reset to defaults" instead of plain "saved".
     pub settings_reset_pending: bool,
+    /// E72: the codec-comparison section in Settings is expanded.
+    pub compression_compare_open: bool,
+    /// E72: in-progress strength-slider drag (draft only; persisted on
+    /// release via `Message::CompressionStrengthCommitted`).
+    pub compression_strength_draft: Option<u8>,
     /// S23: the persisted window size changed and is waiting for the
     /// debounce to settle (resize events stream continuously during a
     /// drag; writes happen only after WINDOW_SAVE_DEBOUNCE_TICKS quiet
@@ -975,6 +1008,8 @@ impl App {
             // S23
             reset_armed: false,
             settings_reset_pending: false,
+            compression_compare_open: false,
+            compression_strength_draft: None,
             window_save_pending: false,
             window_quiet_ticks: 0,
             latency: HashMap::new(),
@@ -2274,6 +2309,71 @@ impl App {
                 self.settings.allow_lan = on;
                 return self.save_settings(self.settings.clone());
             }
+            // E72: compression changes persist immediately but do NOT
+            // auto-reconnect (Q2) — the Settings screen shows a
+            // pending-reconnect indicator + "Reconnect now" while the
+            // live bond still runs the old request. The one exception
+            // (master OFF on a live stream bond) reconnects inside
+            // set_settings so OFF is never claimed falsely.
+            Message::CompressionToggled(on) => {
+                self.settings.compression_enabled = on;
+                if !on {
+                    self.compression_strength_draft = None;
+                }
+                return self.save_settings(self.settings.clone());
+            }
+            Message::CompressionModePicked(mode) => {
+                if !self.settings.compression_enabled {
+                    return iced::Task::none();
+                }
+                self.settings.compression_mode = mode;
+                return self.save_settings(self.settings.clone());
+            }
+            Message::CompressionAlgorithmPicked(algorithm) => {
+                if !self.settings.compression_enabled {
+                    return iced::Task::none();
+                }
+                self.settings.compression_algorithm = algorithm;
+                return self.save_settings(self.settings.clone());
+            }
+            Message::CompressionStrengthDraft(value) => {
+                if !self.settings.compression_enabled {
+                    return iced::Task::none();
+                }
+                self.compression_strength_draft = Some(value.min(100));
+            }
+            Message::CompressionStrengthCommitted => {
+                if !self.settings.compression_enabled {
+                    self.compression_strength_draft = None;
+                    return iced::Task::none();
+                }
+                if let Some(value) = self.compression_strength_draft.take() {
+                    self.settings.compression_strength = value.min(100);
+                    return self.save_settings(self.settings.clone());
+                }
+            }
+            Message::CompressionCompareToggled => {
+                self.compression_compare_open = !self.compression_compare_open;
+            }
+            Message::ReconnectNow => {
+                if self.status.as_ref().map(|s| s.state) != Some(ServiceState::Connected) {
+                    return iced::Task::none();
+                }
+                let svc = Arc::clone(&self.service);
+                return iced::Task::perform(
+                    async move { svc.reconnect().await },
+                    Message::ReconnectDone,
+                );
+            }
+            Message::ReconnectDone(res) => match res {
+                Ok(()) => {
+                    self.notice = Some("reconnected — settings applied".to_string());
+                }
+                Err(e) => {
+                    self.notice = Some(format!("reconnect failed: {e}"));
+                    util::push_log(&mut self.logs, format!("ERROR reconnect: {e}"));
+                }
+            },
             Message::LogLevelPicked(level) => {
                 self.settings.log_level = level;
                 return self.save_settings(self.settings.clone());
@@ -3986,6 +4086,7 @@ mod tests {
                 mk_link("gcp-vm [Ethernet]", eth),
                 mk_link("gcp-vm [Wi-Fi]", wifi),
             ],
+            compression: Default::default(),
         };
         fn mk_link(name: &str, bytes: (u64, u64)) -> mt_service::LinkStatus {
             mt_service::LinkStatus {
@@ -4023,6 +4124,7 @@ mod tests {
             up_since: None,
             restarts: 0,
             links: vec![mk_link("gcp-vm [Ethernet]", eth)],
+            compression: Default::default(),
         };
         app.sample_adapter_rates(&snap_eth_only((5000, 12000)));
         assert_eq!(
@@ -4567,6 +4669,7 @@ mod tests {
                 bytes_up: eth.0,
                 bytes_down: eth.1,
             }],
+            compression: Default::default(),
         };
         // first sight: zero.
         app.sample_adapter_rates(&snap((1000, 5000)));
@@ -4786,6 +4889,65 @@ mod tests {
         assert!(app.settings.qos_fair);
         drop(app.update(Message::QosToggled(false)));
         assert!(!app.settings.qos_fair);
+    }
+
+    /// E72: compression controls — OFF guards the sub-controls (stored
+    /// preferences survive), the strength slider is draft-only until
+    /// release, and values clamp to 0–100.
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn e72_compression_controls_guard_and_draft() {
+        let service = Arc::new(crate::mock::MockService::new());
+        let mut app = App::init_async(service, Flags::default()).await;
+        assert!(!app.settings.compression_enabled);
+        assert_eq!(app.settings.compression_mode, "automatic");
+        assert_eq!(app.settings.compression_algorithm, "automatic");
+        assert_eq!(app.settings.compression_strength, 50);
+
+        // While OFF, sub-control messages are inert no-ops.
+        drop(app.update(Message::CompressionModePicked("manual".to_string())));
+        drop(app.update(Message::CompressionAlgorithmPicked("lz4".to_string())));
+        drop(app.update(Message::CompressionStrengthDraft(90)));
+        drop(app.update(Message::CompressionStrengthCommitted));
+        assert_eq!(app.settings.compression_mode, "automatic");
+        assert_eq!(app.settings.compression_algorithm, "automatic");
+        assert_eq!(app.settings.compression_strength, 50);
+        assert_eq!(app.compression_strength_draft, None);
+
+        // Enable: picks now land; strength drags stay draft-only.
+        drop(app.update(Message::CompressionToggled(true)));
+        assert!(app.settings.compression_enabled);
+        drop(app.update(Message::CompressionModePicked("manual".to_string())));
+        drop(app.update(Message::CompressionAlgorithmPicked("lz4".to_string())));
+        assert_eq!(app.settings.compression_mode, "manual");
+        assert_eq!(app.settings.compression_algorithm, "lz4");
+        drop(app.update(Message::CompressionStrengthDraft(80)));
+        assert_eq!(app.compression_strength_draft, Some(80));
+        assert_eq!(
+            app.settings.compression_strength, 50,
+            "draft does not persist until release"
+        );
+        drop(app.update(Message::CompressionStrengthDraft(140)));
+        assert_eq!(
+            app.compression_strength_draft,
+            Some(100),
+            "clamped to 0–100"
+        );
+        drop(app.update(Message::CompressionStrengthCommitted));
+        assert_eq!(app.settings.compression_strength, 100);
+        assert_eq!(app.compression_strength_draft, None);
+
+        // Turning OFF preserves the stored preferences (re-enable restores).
+        drop(app.update(Message::CompressionToggled(false)));
+        assert!(!app.settings.compression_enabled);
+        assert_eq!(app.settings.compression_mode, "manual");
+        assert_eq!(app.settings.compression_algorithm, "lz4");
+        assert_eq!(app.settings.compression_strength, 100);
+
+        // Compare section flips independently.
+        assert!(!app.compression_compare_open);
+        drop(app.update(Message::CompressionCompareToggled));
+        assert!(app.compression_compare_open);
     }
 
     /// S23: the reset-to-defaults button — one click arms (status line
