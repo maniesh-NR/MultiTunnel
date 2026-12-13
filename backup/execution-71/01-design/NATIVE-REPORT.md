@@ -2,8 +2,10 @@
 
 Verdict: **CONDITIONAL GO** (see §8). Prototype is experimental,
 checkpoint/backup only; no production code, wire, dependency or version
-changes. The reviewer section (§7) is appended when Track E returns;
-numbers below are final (128-row native CSV, 15/15 prototype tests).
+changes. Track E independent review completed (§7): GO-WITH-FIXES, all
+three P1s closed in the prototype and re-verified (23/23 tests, fmt +
+clippy `-D warnings` clean). Benchmark numbers below are final
+(128-row native CSV).
 
 ## 1. Prototype (Track A/B/D artifacts)
 
@@ -20,11 +22,16 @@ workspace member): deps `zstd 0.13.6` (C zstd 1.6.0 via zstd-sys),
 - `config.rs`: 4 serde-default fields (enabled=false, mode/algorithm
   "automatic", strength 50); service validation rejects unknown/>100.
 - `main.rs`: native benchmark harness (this report's data).
-Tests: **15 passed / 0 failed** (`cargo test --release`), incl.
-round-trips, bypass (small + incompressible), legacy fallback, oversize
-zstd rejection, huge declared LZ4 size rejection, corrupt/truncated →
-error-not-panic, byte-identical replay, dictionary-free independence,
-stats no-double-count, config migration (old JSON loads OFF).
+Tests: **23 passed / 0 failed** (`cargo test --release`; fmt clean;
+clippy --all-targets -D warnings clean), incl. round-trips, bypass
+(small + incompressible), legacy fallback, oversize zstd rejection,
+oversized-window frame rejection, huge declared LZ4 size rejection,
+unnegotiated-codec decode rejection, corrupt/truncated →
+error-not-panic, stored-block replay, dictionary-free independence,
+binding ceiling/stored_only, NaN fail-closed envelope, stats
+no-double-count with Block-derived counts, config migration + load
+validation. (Count was 15 before Track E; the 8 added tests pin the
+P1/P2 fixes in §7.)
 
 ## 2. Native benchmarks at real DATA-block sizes (Track C)
 
@@ -133,11 +140,41 @@ experimental source stays out of main (backup/checkpoint only).
 
 ## 7. Security + transport review (Track E)
 
-PENDING independent reviewer (ses_d926a4cc2ffefXhDY2AWHDYbg8). Lead
-self-checks already green: 15/15 tests incl. decoder-cap/corrupt cases;
-no `unwrap` in lib encode/decode paths (bench binary unwraps are
-harness-only); LZ4 declared-size pre-validation; stats replay no-op.
-Reviewer verdict + any P1 fixes appended here before the docs PR.
+Independent review complete (`02-review/independent-review.txt`):
+**GO-WITH-FIXES** for progressing toward a future production gate;
+NO-GO for production wire activation until P1s close (now closed in
+the prototype, below) plus decoder fuzzing and in-situ pump validation
+(§8c/e). Verified sound by the reviewer: LZ4 declared-size
+pre-validation, no panic/unwrap/index paths in non-test lib code,
+dictionary-free per-block independence, honest legacy fallback,
+`record_replay` true no-op, serde defaults == `Default`, monotonic
+ladder/envelope math.
+
+P1s — all fixed in the prototype and pinned by new tests (23/23):
+- **P1-1 decoder ignored negotiation**: `decode_block` now takes
+  `&Negotiated`; compressed blocks whose codec ≠ negotiated codec
+  (including any compressed block in a legacy session) return
+  `UnsupportedForNegotiation`. Stored always allowed.
+- **P1-2 zstd window uncapped**: decoder sets `WindowLogMax`
+  15 (32 KiB = 2× `MAX_BLOCK_OUT`) via `bulk::Decompressor` before
+  decoding; oversized-window frame test rejects. Output cap itself was
+  verified exact in zstd 0.13.6 non-experimental builds.
+- **P1-3 ceiling/stored_only advisory only**: single authoritative path
+  slider → envelope → clamped level inside `negotiate` (new signature),
+  re-clamped at encode (`MAX_ZSTD_LEVEL` = 10), `stored_only` carried
+  in session state and checked first at encode; constructors clamp.
+
+P2s closed cheaply alongside: internal `max_out` clamp to
+`MAX_BLOCK_OUT`; stored-block replay test (determinism explicitly
+non-load-bearing); Block-derived stats admission
+(`record_admitted_block`); envelope fails closed on NaN/non-finite;
+config `load_and_validate` + exhaustive-deny `explicit_codec`; LZ4
+slider implemented as minimum-net-saving threshold
+(`lz4_min_saving_for_slider`) and lz4_flex `safe-decode`/
+`checked-decode` features pinned explicitly. Remaining P2/P3 items are
+production-gate obligations (framing-layer input caps, pump-level
+AsyncWrite/ACK/CLOSE validation, decoder fuzzing, stats threading
+model) recorded in the review file and §8.
 
 ## 8. Verdict and entry criteria
 
@@ -145,11 +182,13 @@ Reviewer verdict + any P1 fixes appended here before the docs PR.
 production implementation (stream-bonding only), contingent on:
 (a) ladder revision — operating cap 10 at ≤16 KiB blocks, latency-aware
 envelope (§2.1/2.2); (b) LZ4 binding decision — single-point lz4_flex
-vs C frame ladder (§2.4); (c) Track E reviewer P1s closed (if any) +
-decoder fuzzing of zstd/lz4 paths before activation; (d) owner
+vs C frame ladder (§2.4); (c) decoder fuzzing of zstd/lz4 paths before
+activation (Track E P1s already closed in prototype, §7); (d) owner
 decisions Q1 placement, Q2 reconnect behavior, Q7 warning wording;
 (e) in-situ re-validation inside real mt-bond pumps (cancellation/
 replay/admission interaction under the real AsyncWrite lifecycle —
 prototype proves the framing algebra, not the pump integration).
+Track E P1s are closed in the prototype (§7); what remains before
+activation is fuzzing + (e), which stay binding.
 NO-GO remains for: rejected codecs, per-connection mode, default-ON,
 mid-session switching, codec-max strength mapping.

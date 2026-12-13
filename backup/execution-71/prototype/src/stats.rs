@@ -13,9 +13,9 @@ pub enum BypassReason {
 
 #[derive(Debug, Default)]
 pub struct DirectionStats {
-    pub original_bytes: u64,      // logical application bytes (admission)
-    pub encoded_bytes: u64,       // encoded DATA bytes (compressed or stored payload)
-    pub metadata_bytes: u64,      // discriminator/framing overhead
+    pub original_bytes: u64, // logical application bytes (admission)
+    pub encoded_bytes: u64,  // encoded DATA bytes (compressed or stored payload)
+    pub metadata_bytes: u64, // discriminator/framing overhead
     pub comp_ns: u64,
     pub decomp_ns: u64,
     pub bypass_too_small: u64,
@@ -46,6 +46,27 @@ impl DirectionStats {
             BypassReason::LegacyOrCpu => self.bypass_legacy_or_cpu += 1,
             BypassReason::None => {}
         }
+    }
+
+    /// Admission-path counter (Track E P2-3): lengths are DERIVED from
+    /// the encoded Block by construction (`block.data.len()` includes
+    /// any codec-internal size word; overhead is the discriminator), so
+    /// a caller cannot overstate savings by passing synthetic lengths.
+    /// Production admission must count through this entry, exactly once.
+    pub fn record_admitted_block(
+        &mut self,
+        original_len: usize,
+        block: &crate::Block,
+        bypass: BypassReason,
+        comp_ns: u64,
+    ) {
+        self.record_block(
+            original_len,
+            block.data.len(),
+            block.overhead(),
+            bypass,
+            comp_ns,
+        );
     }
 
     /// A replayed block changes NO counter (encoded bytes were counted at
@@ -100,7 +121,33 @@ mod tests {
         s.record_block(100, 100, 1, BypassReason::TooSmall, 0);
         s.record_block(4096, 4096, 1, BypassReason::Incompressible, 10);
         s.record_block(4096, 4096, 1, BypassReason::LegacyOrCpu, 0);
-        assert_eq!((s.bypass_too_small, s.bypass_incompressible, s.bypass_legacy_or_cpu), (1, 1, 1));
-        assert!(s.bytes_saved() < 0, "stored blocks cost the discriminator byte");
+        assert_eq!(
+            (
+                s.bypass_too_small,
+                s.bypass_incompressible,
+                s.bypass_legacy_or_cpu
+            ),
+            (1, 1, 1)
+        );
+        assert!(
+            s.bytes_saved() < 0,
+            "stored blocks cost the discriminator byte"
+        );
+    }
+
+    #[test]
+    fn admitted_block_counts_are_derived_from_the_block() {
+        let mut s = DirectionStats::default();
+        let stored = crate::Block::stored(&[7u8; 100]);
+        s.record_admitted_block(100, &stored, BypassReason::TooSmall, 0);
+        assert_eq!(s.original_bytes, 100);
+        assert_eq!(s.encoded_bytes, 100, "data.len() by construction");
+        assert_eq!(
+            s.metadata_bytes, 1,
+            "discriminator overhead by construction"
+        );
+        assert_eq!(s.bytes_saved(), -1);
+        s.record_replay(100);
+        assert_eq!(s.blocks, 1, "replay of the stored block recounts nothing");
     }
 }

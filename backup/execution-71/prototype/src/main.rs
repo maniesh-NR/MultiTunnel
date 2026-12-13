@@ -22,9 +22,26 @@ impl Rng {
 
 fn text(n: usize, seed: u64) -> Vec<u8> {
     const WORDS: &[&str] = &[
-        "the", "quick", "brown", "fox", "jumps", "over", "lazy", "dog", "tunnel",
-        "packet", "stream", "carrier", "session", "daemon", "proxy", "buffer",
-        "throughput", "latency", "bonded", "merge",
+        "the",
+        "quick",
+        "brown",
+        "fox",
+        "jumps",
+        "over",
+        "lazy",
+        "dog",
+        "tunnel",
+        "packet",
+        "stream",
+        "carrier",
+        "session",
+        "daemon",
+        "proxy",
+        "buffer",
+        "throughput",
+        "latency",
+        "bonded",
+        "merge",
     ];
     let mut rng = Rng(seed);
     let mut out = Vec::with_capacity(n + 16);
@@ -125,7 +142,17 @@ struct Row {
     vs_raw_100: f64,
 }
 
-fn mkrow(codec: &str, strength: String, workload: &str, block: usize, n: f64, enc: usize, comp_s: f64, dec_s: f64) -> Row {
+#[allow(clippy::too_many_arguments)] // benchmark harness row builder
+fn mkrow(
+    codec: &str,
+    strength: String,
+    workload: &str,
+    block: usize,
+    n: f64,
+    enc: usize,
+    comp_s: f64,
+    dec_s: f64,
+) -> Row {
     let ratio = enc as f64 / n;
     let vs = |mbps: f64| -> f64 {
         let total = comp_s + enc as f64 * 8.0 / (mbps * 1e6);
@@ -148,7 +175,9 @@ fn mkrow(codec: &str, strength: String, workload: &str, block: usize, n: f64, en
 }
 
 fn main() {
-    let out_path = std::env::args().nth(1).unwrap_or_else(|| "results-native.csv".into());
+    let out_path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "results-native.csv".into());
     let sizes = [1024usize, 4096, 16384, 65536];
     let mut rows: Vec<Row> = Vec::new();
 
@@ -167,7 +196,16 @@ fn main() {
                 let mut d = || zstd::bulk::decompress(&compressed, 256 * 1024).unwrap();
                 let (back, dec_s) = timed_vec(&mut d);
                 assert_eq!(&back, data, "zstd roundtrip {level} {wname} {size}");
-                rows.push(mkrow("zstd", level.to_string(), wname, size, n, compressed.len(), comp_s, dec_s));
+                rows.push(mkrow(
+                    "zstd",
+                    level.to_string(),
+                    wname,
+                    size,
+                    n,
+                    compressed.len(),
+                    comp_s,
+                    dec_s,
+                ));
             }
             {
                 let mut c = || lz4_flex::block::compress_prepend_size(data);
@@ -175,7 +213,16 @@ fn main() {
                 let mut d = || lz4_flex::block::decompress_size_prepended(&compressed).unwrap();
                 let (back, dec_s) = timed_vec(&mut d);
                 assert_eq!(&back, data, "lz4 roundtrip {wname} {size}");
-                rows.push(mkrow("lz4_flex_block", "default".into(), wname, size, n, compressed.len(), comp_s, dec_s));
+                rows.push(mkrow(
+                    "lz4_flex_block",
+                    "default".into(),
+                    wname,
+                    size,
+                    n,
+                    compressed.len(),
+                    comp_s,
+                    dec_s,
+                ));
             }
         }
         println!("size {size} done ({} rows so far)", rows.len());
@@ -185,22 +232,40 @@ fn main() {
     for r in &rows {
         csv.push_str(&format!(
             "{},{},{},{},{:.4},{:.2},{:.2},{:.2},{:.2},{:+.2},{:+.2}\n",
-            r.codec, r.strength, r.workload, r.block, r.ratio, r.comp_mb_s, r.decomp_mb_s,
-            r.comp_us, r.decomp_us, r.vs_raw_15, r.vs_raw_100
+            r.codec,
+            r.strength,
+            r.workload,
+            r.block,
+            r.ratio,
+            r.comp_mb_s,
+            r.decomp_mb_s,
+            r.comp_us,
+            r.decomp_us,
+            r.vs_raw_15,
+            r.vs_raw_100
         ));
     }
     std::fs::write(&out_path, csv).unwrap();
     println!("wrote {out_path} ({} rows)", rows.len());
 
     for wname in ["text", "json", "random", "mixed"] {
-        let cand: Vec<&Row> = rows.iter().filter(|r| r.workload == wname && r.block == 16384).collect();
-        if let Some(best) = cand.iter().min_by(|a, b| a.vs_raw_15.partial_cmp(&b.vs_raw_15).unwrap()) {
+        let cand: Vec<&Row> = rows
+            .iter()
+            .filter(|r| r.workload == wname && r.block == 16384)
+            .collect();
+        if let Some(best) = cand
+            .iter()
+            .min_by(|a, b| a.vs_raw_15.partial_cmp(&b.vs_raw_15).unwrap())
+        {
             println!(
                 "16KiB {wname:7} best@1.5Mbps: {}@{} ratio={:.3} comp={:.1}MB/s decomp={:.1}MB/s vs_raw={:+.1}%",
                 best.codec, best.strength, best.ratio, best.comp_mb_s, best.decomp_mb_s, best.vs_raw_15
             );
         }
-        if let Some(best) = cand.iter().min_by(|a, b| a.vs_raw_100.partial_cmp(&b.vs_raw_100).unwrap()) {
+        if let Some(best) = cand
+            .iter()
+            .min_by(|a, b| a.vs_raw_100.partial_cmp(&b.vs_raw_100).unwrap())
+        {
             println!(
                 "16KiB {wname:7} best@100Mbps: {}@{} ratio={:.3} comp={:.1}MB/s vs_raw={:+.1}%",
                 best.codec, best.strength, best.ratio, best.comp_mb_s, best.vs_raw_100

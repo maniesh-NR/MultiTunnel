@@ -43,9 +43,15 @@ impl CompressionSettings {
     /// the settings unknown-value precedent).
     pub fn validate(&self) -> Result<(), String> {
         if !matches!(self.compression_mode.as_str(), "automatic" | "manual") {
-            return Err(format!("unknown compression_mode {:?}", self.compression_mode));
+            return Err(format!(
+                "unknown compression_mode {:?}",
+                self.compression_mode
+            ));
         }
-        if !matches!(self.compression_algorithm.as_str(), "automatic" | "zstd" | "lz4") {
+        if !matches!(
+            self.compression_algorithm.as_str(),
+            "automatic" | "zstd" | "lz4"
+        ) {
             return Err(format!(
                 "unknown compression_algorithm {:?}",
                 self.compression_algorithm
@@ -63,6 +69,30 @@ impl CompressionSettings {
     /// GUI slider path clamp (display-side discipline).
     pub fn clamped_strength(v: u32) -> u8 {
         v.min(100) as u8
+    }
+
+    /// Load path (Track E P2-5): parse AND validate, fail closed. A
+    /// hand-edited file with an unknown algorithm or strength > 100 is
+    /// rejected here (retain last-good / keep compression OFF), never
+    /// silently rewritten. (strength is u8: values >255 fail JSON parse
+    /// for this slice — also fail-closed, coarser granularity.)
+    pub fn load_and_validate(json: &str) -> Result<Self, String> {
+        let s: CompressionSettings =
+            serde_json::from_str(json).map_err(|e| format!("settings parse: {e}"))?;
+        s.validate()?;
+        Ok(s)
+    }
+
+    /// Exhaustive-deny mapping to a concrete codec preference.
+    /// "automatic" = no explicit preference (system chooses within the
+    /// negotiated envelope at connection time); unknown strings error.
+    pub fn explicit_codec(&self) -> Result<Option<crate::CodecKind>, String> {
+        match self.compression_algorithm.as_str() {
+            "automatic" => Ok(None),
+            "zstd" => Ok(Some(crate::CodecKind::Zstd)),
+            "lz4" => Ok(Some(crate::CodecKind::Lz4)),
+            other => Err(format!("unknown compression_algorithm {other:?}")),
+        }
     }
 }
 
@@ -98,12 +128,54 @@ mod tests {
 
     #[test]
     fn validation_rejects_unknown_and_overrange() {
-        let mut s = CompressionSettings::default();
-        s.compression_algorithm = "brotli".into();
-        assert!(s.validate().is_err(), "rejected-for-v1 codec must not validate");
-        s.compression_algorithm = "zstd".into();
-        s.compression_strength = 250;
+        let s = CompressionSettings {
+            compression_algorithm: "brotli".into(),
+            ..CompressionSettings::default()
+        };
+        assert!(
+            s.validate().is_err(),
+            "rejected-for-v1 codec must not validate"
+        );
+        let s = CompressionSettings {
+            compression_algorithm: "zstd".into(),
+            compression_strength: 250,
+            ..CompressionSettings::default()
+        };
         assert!(s.validate().is_err());
         assert_eq!(CompressionSettings::clamped_strength(250), 100);
+    }
+
+    #[test]
+    fn load_path_validates_and_maps_exhaustively() {
+        // Old file (no compression fields): loads OFF via the load path.
+        let s = CompressionSettings::load_and_validate(r#"{"theme_seed": 7}"#).unwrap();
+        assert_eq!(s, CompressionSettings::default());
+        // Hand-edited invalid values fail closed at load.
+        assert!(
+            CompressionSettings::load_and_validate(r#"{"compression_algorithm": "brotli"}"#)
+                .is_err()
+        );
+        assert!(
+            CompressionSettings::load_and_validate(r#"{"compression_strength": 250}"#).is_err()
+        );
+        // Explicit-codec mapping is exhaustive-deny.
+        let with = |algorithm: &str| CompressionSettings {
+            compression_algorithm: algorithm.into(),
+            ..CompressionSettings::default()
+        };
+        assert_eq!(
+            with("automatic").explicit_codec().unwrap(),
+            None,
+            "automatic = no pref"
+        );
+        assert_eq!(
+            with("zstd").explicit_codec().unwrap(),
+            Some(crate::CodecKind::Zstd)
+        );
+        assert_eq!(
+            with("lz4").explicit_codec().unwrap(),
+            Some(crate::CodecKind::Lz4)
+        );
+        assert!(with("snappy").explicit_codec().is_err());
     }
 }
