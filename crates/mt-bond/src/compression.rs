@@ -1480,6 +1480,113 @@ mod tests {
     }
 
     #[test]
+    fn seeded_mutation_never_panics_or_overcaps() {
+        // E72 Track E: bounded seeded mutation campaign over valid
+        // production frames from BOTH codecs (deterministic — same
+        // corpus every run; this is a mutation robustness test, not a
+        // libFuzzer claim). Invariants for EVERY mutated input:
+        // decode never panics, never exceeds the output cap, and any
+        // Ok output re-encodes/decodes as a well-formed block.
+        let payload = text(4096);
+        let cases: Vec<(Block, CodecKind)> = [
+            (CodecKind::Zstd, 3u8),
+            (CodecKind::Zstd, 10u8),
+            (CodecKind::Lz4, 4u8),
+            (CodecKind::Lz4, 9u8),
+        ]
+        .iter()
+        .map(|&(codec, lvl)| {
+            let d = dir(codec, lvl);
+            let b = encode_block(&payload, &d, lvl).unwrap();
+            assert!(!b.was_stored(), "mutation corpus must be compressed");
+            (b, codec)
+        })
+        .collect();
+        let mut state: u64 = 0xE72;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut outcomes = 0usize;
+        for seed in 0..512u64 {
+            for (base, codec) in &cases {
+                let mut data = base.data.clone();
+                match (seed + next()) % 4 {
+                    0 => {
+                        // Single-byte flip.
+                        let i = (next() as usize) % data.len().max(1);
+                        if !data.is_empty() {
+                            data[i] ^= (next() as u8).max(1);
+                        }
+                    }
+                    1 => {
+                        // Truncate.
+                        let keep = (next() as usize) % (data.len() + 1);
+                        data.truncate(keep);
+                    }
+                    2 => {
+                        // Append garbage.
+                        let extra = random_bytes((next() as usize % 32) + 1, seed ^ next());
+                        data.extend_from_slice(&extra);
+                    }
+                    _ => {
+                        // Zero a span.
+                        if !data.is_empty() {
+                            let i = (next() as usize) % data.len();
+                            let n = (next() as usize % 16).min(data.len() - i);
+                            data[i..i + n].fill(0);
+                        }
+                    }
+                }
+                let b = Block { id: base.id, data };
+                match decode_block(&b, Some(*codec), MAX_BLOCK_OUT) {
+                    Ok(out) => {
+                        assert!(
+                            out.len() <= MAX_BLOCK_OUT,
+                            "decoded output exceeded cap (seed {seed})"
+                        );
+                        outcomes += 1;
+                        // Any accepted mutated frame must round-trip:
+                        // its output re-encodes and decodes to itself.
+                        let d = dir(*codec, 3);
+                        let re = encode_block(&out, &d, 3).unwrap();
+                        let back = decode_block(&re, Some(*codec), MAX_BLOCK_OUT).unwrap();
+                        assert_eq!(back, out);
+                    }
+                    Err(_) => {
+                        outcomes += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(outcomes, 512 * cases.len());
+    }
+
+    #[test]
+    fn ping_ext_and_open_bind_random_never_panics() {
+        // Negotiation parsers are exposed to peer-controlled bytes:
+        // arbitrary/truncated/extensions must be a total function.
+        let mut state: u64 = 0xBEEF;
+        for len in 0..64usize {
+            for _ in 0..16 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                let mut p = random_bytes(len, state);
+                if len >= 22 && state.is_multiple_of(2) {
+                    p[16..20].copy_from_slice(EXT_MAGIC);
+                }
+                let _ = parse_ping_ext(&p);
+                let _ = parse_open_bind(&p, len / 2);
+                let _ = decode_wire_payload(p.clone(), Some(CodecKind::Zstd));
+                let _ = decode_wire_payload(p, Some(CodecKind::Lz4));
+            }
+        }
+    }
+
+    #[test]
     fn server_caps_parse() {
         assert!(!parse_server_caps("off").unwrap().enabled());
         assert!(parse_server_caps("auto").unwrap().enabled());

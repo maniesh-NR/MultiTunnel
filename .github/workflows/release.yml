@@ -99,9 +99,13 @@ jobs:
       - name: Package (aarch64)
         run: |
           rustup target add aarch64-unknown-linux-gnu
-          # tokio has no C dependencies — a plain cross build links.
+          # E72: mt-bond now links vendored C codecs (zstd-sys + lz4-sys),
+          # so the cross build needs the aarch64 C compiler/archiver —
+          # gcc-cross alone is not picked up by the `cc` crate.
           sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
           export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+          export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+          export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
           cargo build --release -p mt-bond --bin mt-merge-server --target aarch64-unknown-linux-gnu
           cp target/aarch64-unknown-linux-gnu/release/mt-merge-server mt-merge-server-aarch64-unknown-linux-gnu
       - uses: actions/upload-artifact@v4

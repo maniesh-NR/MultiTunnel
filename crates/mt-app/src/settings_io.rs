@@ -414,6 +414,28 @@ pub fn validate_settings(settings: &SettingsView) -> Result<(), String> {
             LOG_LEVELS.join(", ")
         ));
     }
+    // E72: compression enums + normalized slider bounds (validated
+    // before persist; no schema bump for these additive fields).
+    if !crate::app::COMPRESSION_MODES.contains(&settings.compression_mode.as_str()) {
+        errors.push(format!(
+            "compression_mode {:?} is not one of {}",
+            settings.compression_mode,
+            crate::app::COMPRESSION_MODES.join(", ")
+        ));
+    }
+    if !crate::app::COMPRESSION_ALGORITHMS.contains(&settings.compression_algorithm.as_str()) {
+        errors.push(format!(
+            "compression_algorithm {:?} is not one of {}",
+            settings.compression_algorithm,
+            crate::app::COMPRESSION_ALGORITHMS.join(", ")
+        ));
+    }
+    if settings.compression_strength > 100 {
+        errors.push(format!(
+            "compression_strength {} must be 0-100",
+            settings.compression_strength
+        ));
+    }
     if !is_host_port(&settings.probe_target) {
         errors.push(format!(
             "probe_target {:?} must be host:port",
@@ -826,6 +848,9 @@ mod tests {
             log_level: "verbose".into(),
             merge_policy: "chaos".into(),
             bond_mode: "magic".into(),
+            compression_mode: "ludicrous".into(),
+            compression_algorithm: "brotli".into(),
+            compression_strength: 101,
             socks_port: 10809,
             http_port: 10809,
             exit_probe_url: "https://example.org".into(),
@@ -837,6 +862,9 @@ mod tests {
             "log_level",
             "merge_policy",
             "bond_mode",
+            "compression_mode",
+            "compression_algorithm",
+            "compression_strength",
             "ports must differ",
             "plain http://",
             "window_w",
