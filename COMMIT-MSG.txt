@@ -1,8 +1,0 @@
-backup: E73 final seal + integration record (milestone 8)
-
-Checkpoint-73 sealed (12 records, 0 mismatches; sensitive
-04-gcp-local excluded by design). Journal M8/M9: PR #29 merged
-7419619, CI flake diagnosis (A1 10s bound vs 30s CLOSE grace),
-PR #31 fix merged d14fe3a, docs PR #30 merged c46aecf (final main,
-post-merge CI 4/4). Includes FINAL-REPORT, EXECUTION-74-PROMPT,
-seal copy, and post-PR31 integration.rs source mirror.
