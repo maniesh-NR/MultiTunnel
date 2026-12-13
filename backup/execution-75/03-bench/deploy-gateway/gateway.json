@@ -1,0 +1,135 @@
+{
+  "bind": "127.0.0.1",
+  "port": 17450,
+  "ranking_file": "/home/maniesh93/e75-gateway/ranking.json",
+  "policy": {
+    "allowed_hosts": ["localhost", "127.0.0.1", "172.17.0.1"],
+    "allow_private_for_allowed": true,
+    "max_redirects": 5
+  },
+  "fallback": {
+    "enabled": true,
+    "max_attempts": 4,
+    "per_backend_timeout_s": 45,
+    "global_deadline_s": 120,
+    "concurrency": 4
+  },
+  "supervisor": {
+    "warm_pool": 1,
+    "idle_retire_s": 300,
+    "max_restarts": 3,
+    "restart_window_s": 600,
+    "protected_processes": ["xray", "mt-merge-server", "systemd"]
+  },
+  "backends": [
+    {
+      "id": "flaresolverr",
+      "endpoint": "http://127.0.0.1:28191",
+      "enabled": true,
+      "service": {
+        "kind": "docker",
+        "image": "ghcr.io/flaresolverr/flaresolverr:v3.5.2",
+        "host_port": 28191,
+        "container_port": 8191,
+        "env": ["LOG_LEVEL=info", "TEST_URL=http://172.17.0.1:18500/static.html"],
+        "memory_mib": 700,
+        "container_name": "e75-flaresolverr"
+      }
+    },
+    {
+      "id": "trawl",
+      "endpoint": "http://127.0.0.1:28194",
+      "enabled": true,
+      "service": {
+        "kind": "docker",
+        "image": "ghcr.io/germondai/trawl:2.0.0",
+        "host_port": 28194,
+        "container_port": 8191,
+        "env": ["MCP_ENABLED=true"],
+        "memory_mib": 700,
+        "container_name": "e75-trawl"
+      }
+    },
+    {
+      "id": "byparr",
+      "endpoint": "http://127.0.0.1:28192",
+      "enabled": true,
+      "service": {
+        "kind": "docker",
+        "image": "ghcr.io/thephaseless/byparr:latest",
+        "host_port": 28192,
+        "container_port": 8191,
+        "env": [],
+        "memory_mib": 700,
+        "container_name": "e75-byparr"
+      }
+    },
+    {
+      "id": "solverr",
+      "endpoint": "http://127.0.0.1:28193",
+      "enabled": true,
+      "service": {
+        "kind": "docker",
+        "image": "ghcr.io/unseensnick/solverr:latest",
+        "host_port": 28193,
+        "container_port": 8191,
+        "env": [],
+        "memory_mib": 700,
+        "container_name": "e75-solverr"
+      }
+    },
+    {
+      "id": "scrapling",
+      "endpoint": "http://127.0.0.1:28197",
+      "enabled": true,
+      "service": {
+        "kind": "process",
+        "command": ["/home/maniesh93/e75-bench/venv-scrapling/bin/python", "/home/maniesh93/e75-bench/scrapling_wrap.py", "28197"],
+        "cwd": "/home/maniesh93/e75-bench",
+        "container_name": "e75-scrapling"
+      }
+    },
+    {
+      "id": "crawl4ai",
+      "endpoint": "http://127.0.0.1:28198",
+      "enabled": true,
+      "service": {
+        "kind": "process",
+        "command": ["/home/maniesh93/e75-bench/venv-crawl4ai/bin/python", "/home/maniesh93/e75-bench/crawl4ai_wrap.py", "28198"],
+        "cwd": "/home/maniesh93/e75-bench",
+        "container_name": "e75-crawl4ai"
+      }
+    },
+    {
+      "id": "firecrawl",
+      "endpoint": "http://127.0.0.1:28196",
+      "enabled": false,
+      "service": { "kind": "none" }
+    },
+    {
+      "id": "browserless",
+      "endpoint": "http://127.0.0.1:28195",
+      "enabled": true,
+      "service": {
+        "kind": "docker",
+        "image": "ghcr.io/browserless/chromium:v2.66.0",
+        "host_port": 28195,
+        "container_port": 3000,
+        "env": ["TOKEN=e75bench-local-token", "CONCURRENT=2", "TIMEOUT=30000"],
+        "memory_mib": 700,
+        "container_name": "e75-browserless"
+      }
+    },
+    {
+      "id": "fastcrw",
+      "endpoint": "",
+      "enabled": true,
+      "service": {
+        "kind": "mcp-stdio",
+        "command": ["npx", "-y", "crw-mcp@0.56.0"],
+        "cwd": "/home/maniesh93/e75-bench",
+        "container_name": "e75-fastcrw"
+      }
+    }
+  ]
+}
