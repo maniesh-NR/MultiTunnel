@@ -850,6 +850,10 @@ pub(crate) struct Endpoint {
     /// E72: client's last sent offer + when (ACCEPT validation + the
     /// legacy-echo timeout).
     last_offer: Mutex<Option<(compression::Offer, Instant)>>,
+    /// E74: last non-zero aggregate inbound goodput seen by the sweeper
+    /// (0 = nothing measured yet); drives the unknown-vs-measured rate
+    /// distinction in offer construction (`next_offer_rate`).
+    comp_last_rate: AtomicU64,
     /// E72: endpoint-local compression telemetry counters (send =
     /// upload from the client's perspective; the daemon maintains the
     /// same counters but has no query surface in v1).
@@ -915,6 +919,7 @@ impl Endpoint {
                 BondCompression::NotOffered
             }),
             last_offer: Mutex::new(None),
+            comp_last_rate: AtomicU64::new(0),
             comp_request,
             comp_caps: ServerCaps::default(),
             comp_send_counters: Arc::new(DirectionCounters::default()),
@@ -963,6 +968,7 @@ impl Endpoint {
             pending_verify: Mutex::new(HashMap::new()),
             bond_comp: Mutex::new(BondCompression::NotOffered),
             last_offer: Mutex::new(None),
+            comp_last_rate: AtomicU64::new(0),
             comp_request: CompressionRequest::OFF,
             comp_caps,
             comp_send_counters: Arc::new(DirectionCounters::default()),
@@ -2446,7 +2452,22 @@ impl Endpoint {
         // lets the grace expiry be exercised under a paused test clock.
         let deadline = tokio::time::Instant::now() + CLOSE_GRACE_TIMEOUT;
         let mut confirmed = false;
-        while tokio::time::Instant::now() < deadline {
+        // E74 scoped fix (error-CLOSE promptness): a terminal Error close
+        // must NOT wait out the E58 confirmation window. The session is
+        // already failed locally (`finish_close` delivered
+        // `Inbound::Eof(Error)` and set the termination flag before this
+        // task was spawned), and CLOSE(Error) is not a clean EOF — the
+        // peer reaps it as an error, so sending it promptly can never
+        // present a misleading FIN or a false clean delivery claim. The
+        // E58 invariant "confirmed transmission before CLEAN close"
+        // applies to CloseReason::Eof, which keeps the full wait below.
+        // One best-effort replay pass still runs so already-admitted
+        // outbound data is retransmitted, not silently abandoned.
+        if reason == CloseReason::Error {
+            self.replay_stranded(&session).await;
+            confirmed = true;
+        }
+        while !confirmed && tokio::time::Instant::now() < deadline {
             if self.is_shutting_down() {
                 return;
             }
@@ -2982,9 +3003,18 @@ impl Endpoint {
             // E73 Track C: the compression OFFER ext instead carries the
             // AGGREGATE inbound goodput summed across carriers (a
             // measured-goodput proxy for the envelope, never a claimed
-            // capacity estimate; 0 = nothing measured yet, which the
-            // server treats as documented unknown-rate handling).
+            // capacity estimate). E74: while nothing has been measured,
+            // the offer carries RATE_UNKNOWN instead of 0, so the server
+            // starts in the conservative low-cost band rather than
+            // assuming a slow link; once measured, a later idle (0)
+            // reading keeps the last measured rate (stale, documented)
+            // instead of flapping to the slow band.
             let aggregate_inbound_bps: u64 = reports.iter().map(|(_, bps)| *bps).sum();
+            let (offer_rate, last_measured) = compression::next_offer_rate(
+                aggregate_inbound_bps,
+                self.comp_last_rate.load(Ordering::Relaxed),
+            );
+            self.comp_last_rate.store(last_measured, Ordering::Relaxed);
             for (idx, inbound_bps) in reports {
                 let Some(c) = self.carrier_of(idx) else {
                     continue;
@@ -3008,11 +3038,12 @@ impl Endpoint {
                 // E72 (client): while negotiation is Pending, re-offer on
                 // every sweep ping (a respawned carrier or a late daemon
                 // start still converges); the ACCEPT installs first-wins.
-                // E73: the ext rate is the aggregate (above), not this
-                // carrier's own inbound_bps (which stays in the report
-                // field for the peer scheduler, unchanged);
-                // `offer_ext_bytes` appends it to the ext body.
-                if let Some(offer) = self.current_offer(aggregate_inbound_bps) {
+                // E73/E74: the ext rate is the aggregate-derived offer
+                // rate (above), not this carrier's own inbound_bps
+                // (which stays in the report field for the peer
+                // scheduler, unchanged); `offer_ext_bytes` appends it
+                // to the ext body.
+                if let Some(offer) = self.current_offer(offer_rate) {
                     payload.extend_from_slice(&compression::offer_ext_bytes(&offer));
                 }
                 let ping = Frame::control(Kind::Ping, self.bond_id, seq, payload).encode_to_vec();

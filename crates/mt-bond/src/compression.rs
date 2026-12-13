@@ -344,6 +344,34 @@ pub fn envelope(link_mbps: f64, cpu_pct: f64) -> AdaptiveEnvelope {
 pub const CAP_ZSTD: u8 = 1 << 0;
 pub const CAP_LZ4: u8 = 1 << 1;
 
+/// E74: sentinel carried in `Offer.rate_bps` while the client has not
+/// measured any inbound goodput yet. u64::MAX is unambiguous (a real
+/// measured rate is many orders below) and needs NO wire change:
+/// pre-E74 servers convert the field to Mbps and band it, and
+/// u64::MAX lands in the >= 50 Mbps band (ceiling 1) — the same
+/// conservative low-cost startup this fix gives new servers, so
+/// mixed-version pairs converge.
+pub const RATE_UNKNOWN: u64 = u64::MAX;
+
+/// E74 adaptive startup: map the sweeper's aggregate measurement to the
+/// rate carried in the next offer. `last_measured` uses 0 = none.
+/// Returns `(rate_to_send, new_last_measured)`:
+/// - aggregate > 0            -> send it, record it (measured).
+/// - aggregate == 0, prior >0 -> send the stale last measurement
+///   (idle link must not flip the envelope to the slow band).
+/// - aggregate == 0, none yet -> send RATE_UNKNOWN (server starts
+///   low-cost; 0 keeps its documented measured-zero/slow-band meaning
+///   for pre-E74 clients, whose per-carrier report field can be 0).
+pub fn next_offer_rate(aggregate_bps: u64, last_measured: u64) -> (u64, u64) {
+    if aggregate_bps > 0 {
+        (aggregate_bps, aggregate_bps)
+    } else if last_measured > 0 {
+        (last_measured, last_measured)
+    } else {
+        (RATE_UNKNOWN, 0)
+    }
+}
+
 /// Client offer carried in PING trailing bytes (offset >= 16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Offer {
@@ -562,17 +590,30 @@ pub fn server_negotiate(offer: &Offer, caps: &ServerCaps) -> Result<Negotiated, 
         // measured-goodput proxy — a lower bound on delivered
         // throughput, NEVER an estimate of physical link capacity —
         // and is used only to pick the initial zstd ceiling band.
-        // rate_bps == 0 means "nothing measured yet" (typically: no
-        // traffic has flowed): documented unknown-rate handling maps
-        // to the slow-link band (ceiling 10), NOT a claim that the
-        // link is slow. CPU pressure is not measurable at negotiation
+        // rate_bps == 0 means "measured zero / nothing flowed"
+        // (pre-E74 clients only; E74 clients send RATE_UNKNOWN while
+        // unmeasured): documented handling maps 0 to the slow-link
+        // band (ceiling 10), NOT a claim that the link is slow.
+        // CPU pressure is not measurable at negotiation
         // time and is deliberately NOT fabricated (0.0 = unknown): CPU
         // bounds are enforced sender-locally by AdaptiveState latency
         // stepping inside these ceilings, on each direction
         // independently. The LZ4 ceiling is not rate-reduced here
         // (its HC encode cost is likewise bounded sender-locally);
         // `stored_only` from the envelope still applies to both.
-        let env = envelope(offer.rate_bps as f64 * 8.0 / 1_000_000.0, 0.0);
+        // E74: RATE_UNKNOWN (client has not measured anything yet) maps
+        // explicitly to the top band (ceiling 1) — a conservative
+        // LOW-COST startup until meaningful rate/processing
+        // measurements exist. 1e12 Mbps, not INFINITY: the envelope
+        // fails closed on non-finite input. rate_bps == 0 stays the
+        // documented measured-zero/slow-band case (pre-E74 clients'
+        // report field can be 0).
+        let link_mbps = if offer.rate_bps == RATE_UNKNOWN {
+            1e12
+        } else {
+            offer.rate_bps as f64 * 8.0 / 1_000_000.0
+        };
+        let env = envelope(link_mbps, 0.0);
         let max = match codec {
             CodecKind::Zstd => (env.max_zstd_level as u8).clamp(1, MAX_ZSTD_LEVEL as u8),
             CodecKind::Lz4 => MAX_LZ4_LEVEL,
@@ -1561,9 +1602,11 @@ mod tests {
             slider: 50,
         };
         let caps = parse_server_caps("auto").unwrap();
-        // 0 B/s = unmeasured yet -> slow-link band, not stored-only.
+        // 0 B/s = measured zero (pre-E74 clients) -> slow-link band,
+        // not stored-only. E74 clients send RATE_UNKNOWN instead (see
+        // e74_unknown_rate_starts_low_cost below).
         let neg0 = server_negotiate(&build_offer(&auto, 0), &caps).unwrap();
-        assert_eq!(neg0.up.max_level, 10, "unknown rate -> slow-link ceiling");
+        assert_eq!(neg0.up.max_level, 10, "measured zero -> slow-link ceiling");
         assert!(!neg0.up.stored_only);
         // 1 MB/s goodput = 8 Mbps -> mid band.
         let neg8 = server_negotiate(&build_offer(&auto, 1_000_000), &caps).unwrap();
@@ -1591,6 +1634,93 @@ mod tests {
             "slider 10 -> zstd 1 regardless of rate"
         );
         assert_eq!(mneg.up.init_level, 1);
+    }
+
+    /// E74 adaptive startup: unknown rate (RATE_UNKNOWN sentinel) must
+    /// start in the conservative LOW-COST band (ceiling 1), distinct
+    /// from measured-zero (ceiling 10); measured bands unchanged;
+    /// stale (last measured) rate bands normally; old peers without the
+    /// ext fall back to the report field and keep pre-E74 behavior;
+    /// manual strength limits ignore the rate entirely; the sentinel
+    /// survives the ext round-trip byte-exact (mixed-version
+    /// convergence: pre-E74 servers band u64::MAX into the >=50 Mbps
+    /// band -> ceiling 1, the same low-cost start).
+    #[test]
+    fn e74_unknown_rate_starts_low_cost() {
+        let auto = CompressionRequest {
+            enabled: true,
+            pref: None,
+            adaptive: true,
+            slider: 50,
+        };
+        let caps = parse_server_caps("auto").unwrap();
+        // Sentinel: unknown -> ceiling 1, not stored-only.
+        let neg_u = server_negotiate(&build_offer(&auto, RATE_UNKNOWN), &caps).unwrap();
+        assert_eq!(neg_u.up.max_level, 1, "RATE_UNKNOWN -> low-cost ceiling");
+        assert!(!neg_u.up.stored_only);
+        // Measured bands: 1 Mbps -> 10, 10 Mbps -> 7, 100 Mbps -> 1.
+        assert_eq!(
+            server_negotiate(&build_offer(&auto, 125_000), &caps)
+                .unwrap()
+                .up
+                .max_level,
+            10
+        );
+        assert_eq!(
+            server_negotiate(&build_offer(&auto, 1_250_000), &caps)
+                .unwrap()
+                .up
+                .max_level,
+            7
+        );
+        assert_eq!(
+            server_negotiate(&build_offer(&auto, 12_500_000), &caps)
+                .unwrap()
+                .up
+                .max_level,
+            1
+        );
+        // Stale rate (last measured, link now idle) bands on its value.
+        assert_eq!(
+            server_negotiate(&build_offer(&auto, 1_250_000), &caps)
+                .unwrap()
+                .up
+                .max_level,
+            7,
+            "stale measured rate keeps its band"
+        );
+        // Manual mode: slider ceiling regardless of sentinel rate.
+        let man = CompressionRequest {
+            enabled: true,
+            pref: Some(CodecKind::Zstd),
+            adaptive: false,
+            slider: 80,
+        };
+        let mneg = server_negotiate(&build_offer(&man, RATE_UNKNOWN), &caps).unwrap();
+        assert_eq!(mneg.up.max_level, 10, "manual slider 80 -> zstd 10");
+        assert_eq!(mneg.up.init_level, 10);
+        // Sentinel round-trips through the ext body byte-exact.
+        let offer = build_offer(&auto, RATE_UNKNOWN);
+        let mut payload = vec![0u8; 16];
+        payload.extend_from_slice(&offer_ext_bytes(&offer));
+        match parse_ping_ext(&payload) {
+            Some(PingExt::Offer(parsed)) => assert_eq!(parsed.rate_bps, RATE_UNKNOWN),
+            other => panic!("expected Offer, got {other:?}"),
+        }
+    }
+
+    /// E74: the sweeper's rate mapping — unmeasured sends the sentinel,
+    /// first measurement is adopted, a later idle reading keeps the
+    /// stale measurement instead of flipping to unknown/slow.
+    #[test]
+    fn e74_next_offer_rate_unknown_measured_stale() {
+        assert_eq!(next_offer_rate(0, 0), (RATE_UNKNOWN, 0));
+        assert_eq!(next_offer_rate(5_000_000, 0), (5_000_000, 5_000_000));
+        assert_eq!(next_offer_rate(0, 5_000_000), (5_000_000, 5_000_000));
+        assert_eq!(
+            next_offer_rate(8_000_000, 5_000_000),
+            (8_000_000, 8_000_000)
+        );
     }
 
     #[test]
