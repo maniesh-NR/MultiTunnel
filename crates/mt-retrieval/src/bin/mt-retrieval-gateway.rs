@@ -8,6 +8,12 @@ use std::path::PathBuf;
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--gen-token") {
+        // prints a fresh random bearer token; store it 0600 in the token
+        // file / env — it is never written to config, logs, or reports.
+        println!("{}", mt_retrieval::config::generate_token());
+        return;
+    }
     let mut config = std::env::var("MT_RETRIEVAL_CONFIG")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("mt-retrieval-gateway.json"));
