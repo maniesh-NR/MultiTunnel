@@ -1,0 +1,38 @@
+# Execution 74 — RESUME / initial sealed state
+
+Checkpoint: C:\Users\Maniesh\multitunnel-checkpoint-74-release-and-deployment
+Sealed at start of E74 (2026-12-13). recovery.bundle = full clone bundle
+(18,957,228 B, LOCAL-ONLY — never push to GitHub).
+
+## Verified identities (re-verified 2026-12-13 at E74 preflight)
+- origin/main = c46aecf4891ab915193de2f2c88f0f3d5cbe68ce (E73 final; PR #29 7419619, PR #31 d14fe3a, PR #30 c46aecf)
+- backup/execution-73 = 9e7848950d4d979c6b32a8d9e8c6c1b0771378a9; checkpoint-73 root seal verified 12/12 OK
+- tag v0.20.0: f74be59dcf701f0be50367bf17feb6fb588d884b -> a95ff83417385710d7a99255298da6a1fe336804 (unchanged)
+- stash@{0} = 138433ec81fcd43adc7ea93baf896cc4425b5478 (untouched)
+- open PRs: only #19 (head c103f1d7be32570d26c1462a10f915de9a8069ea) — preserve unmerged
+- governance: E66 (0 approvals, enforce_admins, 4 strict CI contexts) — do not modify
+- disk free at preflight: 7,849,537,536 B (floor 3 GB); builds serialized,
+  CARGO_INCREMENTAL=0, CARGO_BUILD_JOBS=2, shared target C:\Users\Maniesh\MultiTunnel\target
+
+## E74 authorization (master prompt supersedes E73 prompt)
+YES: targeted hardening (carrier-stall bounded investigation, Error-CLOSE
+scoped fix, adaptive startup correction, log cleanup, decoder fuzzing),
+GCP existing SSH access, server backup, isolated candidate deployment,
+controlled REALITY validation, narrow reversible test route, version
+0.21.0 update, tag+release, live merge-server upgrade, controlled
+compression activation, rollback, all-open-PR review, eligible PR
+integration, GitHub backup, roadmap update.
+NO: unrestricted compression activation, public firewall change, GCP
+provisioning/resizing, SSH config change, unrelated Xray config change,
+per-connection compression, native REALITY, branch-protection change,
+destructive cleanup.
+
+## Recovery recipe
+1. git clone C:\Users\Maniesh\multitunnel-checkpoint-74-release-and-deployment\00-initial\recovery.bundle MultiTunnel-recovered
+2. cd MultiTunnel-recovered && git fetch origin (original remote) to sync refs
+3. Read JOURNAL.md (checkpoint root) for gate/workstream state and next action.
+4. Sensitive GCP material: C:\Users\Maniesh\multitunnel-checkpoint-73-compression-validation\04-gcp-local\ (local-only; contains VM address in natip.txt, prod backup binary, candidate binaries, SSH runner scripts).
+
+## Worktrees created at E74 start
+- C:\Users\Maniesh\multitunnel-74-hardening  (feat/compression-acceptance-e74)
+- C:\Users\Maniesh\multitunnel-74-backup     (backup/execution-74)
