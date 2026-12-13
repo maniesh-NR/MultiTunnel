@@ -1,0 +1,3 @@
+524ed9a780c5d3d3ec842adae2f4d1fc36f8f2c06c0cf61b567d80e7fbf7f8de  mt-merge-server-x86_64-unknown-linux-gnu
+940693eb0f3b399605a3174e214755e5bbdec8079e653aefed8e53b0ebde8b9c  mt-merge-server-aarch64-unknown-linux-gnu
+c4479820304e8276150cbfc5351797673daad039dba1b5b81a8c51beff6ddc90  multitunnel-v0.21.0-windows-x64.zip
