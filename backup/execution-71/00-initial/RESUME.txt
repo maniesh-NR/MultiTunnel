@@ -1,0 +1,73 @@
+EXECUTION 71 - RECOVERY / RESUME (initial checkpoint, sealed before any
+experimental-source modification; 2026-12-13)
+=====================================================================
+
+GOVERNING SPECIFICATION
+Owner Execution 71 message (2026-12-13). NOTE: no separate EXECUTION-71
+master-prompt file exists on disk, in either local checkpoint, or in
+backup/execution-69/-70 trees (verified by search at E71 start); the
+owner message text is therefore adopted verbatim as the governing spec
+and summarized here:
+- Resume from verified E70 closeout; do not rerun E70 or its Python
+  benchmark campaign. Use Python results as evidence, not substitutes
+  for native benchmarks.
+- Proceed with native Rust compression prototyping: stream-bonding
+  only v1; master toggle default OFF; Automatic/Zstandard/LZ4 Frame;
+  independent adaptive/manual strength; manual 0-100% slider;
+  provisional ceilings zstd 13 / lz4 9 subject to native measurements;
+  algorithm descriptions + comparison table; persistent prefs when
+  disabled; safe activation (no unexpected interruptions); immediate
+  safe disable; honest legacy fallback; automatic incompressible
+  bypass; separate up/down stats; strict decoder limits; independent
+  blocks, replay-safe representations; binding security assessment.
+- Tracks: A native prototype+deps, B negotiation/compat experiment,
+  C native benchmarks + adaptive policy at real DATA-block sizes
+  (end-to-end goodput/CPU/latency), D config/interface/telemetry
+  prototype, E independent security+transport review, F open-PR
+  review + eligible protected integration + verified backup.
+- Preserve transport invariants (cancellation-safe AsyncWrite,
+  sequence admission, cumulative ACK, replay ownership, confirmed
+  transmission before clean CLOSE). Reconcile S7 gate status read-only;
+  compression must not depend on Native REALITY.
+- Return concrete GO / CONDITIONAL GO / DESIGN REVISION REQUIRED /
+  DEFER / NO-GO + ready-to-paste Execution 72 prompt.
+
+AUTHORIZATION MATRIX (owner E71)
+Native experimental compression prototype: YES
+Experimental codec dependencies: YES (prototype crate only)
+Experimental client/server framing: YES (prototype only)
+Isolated configuration and GUI prototype: YES
+Eligible existing PR integration: YES
+Verified GitHub backup: YES
+Production compression integration: NO
+Production wire-protocol changes: NO
+Production dependency changes: NO (workspace Cargo.toml untouched)
+Version update: NO. Release publication: NO. Protection changes: NO.
+Do not modify/replace published v0.20.0 release. Do not merge PR #19.
+
+VERIFIED IDENTITIES AT SEAL TIME (lead-verified 2026-12-13)
+- origin/main = 45f4280f1a977dbed3942dbe880cfa12c7598bbb (tree
+  4383bb5844a035a504a582af4237b9e771a62046; E70 PR #25 merge).
+- origin/backup/execution-70 = 0d160de85165f66fd6c3666ade86d943ffea721b
+  (evidence f312d7f; readback 10/10 at E70 close).
+- v0.20.0 tag object f74be59dcf701f0be50367bf17feb6fb588d884b ->
+  a95ff83417385710d7a99255298da6a1fe336804 (unchanged; ls-remote).
+- Local checkpoint multitunnel-checkpoint-70-compression-feasibility:
+  SHA256SUMS.txt re-verified 13 records / 0 mismatches at E71 start.
+- Open PRs (live): exactly 1 - #19 (draft, head c103f1d7be32570d26c1462a10f915de9a8069ea,
+  preserved DIAGNOSTIC; disposition unchanged; DO NOT MERGE).
+- PR #25 merged=true (merge_commit_sha 45f4280...).
+- Stash 138433ec81fcd43adc7ea93baf896cc4425b5478 intact (do not touch).
+- Dev disk: ~10.8 GB free at E71 start. Serialize builds; prototype
+  target stays inside this checkpoint; reuse nothing from closed
+  executions' target dirs; reclaim rebuildable artifacts only if needed.
+
+RECOVERY RECIPE
+1. git clone https://github.com/maniesh-NR/MultiTunnel.git (mirror ok)
+2. Verify refs above (main, backup/execution-70, tags/v0.20.0).
+3. This checkpoint dir is the experimental-source home:
+   prototype/ (standalone cargo project, NOT a workspace member),
+   reports in 01-design/, reviews in 02-review/, finals in 03-final/.
+4. GitHub backup branch backup/execution-71 carries text evidence +
+   prototype source + manifests/lockfiles + results (milestones).
+5. Production repo worktrees must stay clean except the E71 docs PR.
