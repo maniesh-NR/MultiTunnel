@@ -1,0 +1,1334 @@
+﻿2026-12-13T10:51:23.6894128Z Current runner version: '2.338.2'
+2026-12-13T10:51:23.6908740Z ##[group]Runner Image Provisioner
+2026-12-13T10:51:23.6909227Z Hosted Compute Agent
+2026-12-13T10:51:23.6909671Z Version: 20261111.635
+2026-12-13T10:51:23.6910038Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-13T10:51:23.6910645Z Build Date: 2026-11-11T01:49:01Z
+2026-12-13T10:51:23.6911044Z Worker ID: {5e42301f-976c-4f7e-8a56-b8f901354399}
+2026-12-13T10:51:23.6911446Z Region: northcentralus
+2026-12-13T10:51:23.6911884Z Cloud: Azure
+2026-12-13T10:51:23.6912199Z ##[endgroup]
+2026-12-13T10:51:23.6912923Z ##[group]Operating System
+2026-12-13T10:51:23.6913318Z Ubuntu
+2026-12-13T10:51:23.6913618Z 26.04.1
+2026-12-13T10:51:23.6913969Z LTS
+2026-12-13T10:51:23.6914278Z ##[endgroup]
+2026-12-13T10:51:23.6914597Z ##[group]Runner Image
+2026-12-13T10:51:23.6914993Z Image: ubuntu-26.04
+2026-12-13T10:51:23.6915319Z Version: 20261129.15.1
+2026-12-13T10:51:23.6916079Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-13T10:51:23.6916900Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-13T10:51:23.6917475Z ##[endgroup]
+2026-12-13T10:51:23.6918159Z ##[group]GITHUB_TOKEN Permissions
+2026-12-13T10:51:23.6919299Z Contents: read
+2026-12-13T10:51:23.6919632Z Metadata: read
+2026-12-13T10:51:23.6919995Z Packages: read
+2026-12-13T10:51:23.6920506Z ##[endgroup]
+2026-12-13T10:51:23.6921810Z Secret source: Actions
+2026-12-13T10:51:23.6922385Z Cache mode: write
+2026-12-13T10:51:23.6922776Z Prepare workflow directory
+2026-12-13T10:51:23.7124220Z Prepare all required actions
+2026-12-13T10:51:23.7166169Z Getting action download info
+2026-12-13T10:51:24.0215798Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-13T10:51:24.0891704Z Download action repository 'dtolnay/rust-toolchain@stable' (SHA:e3de266d830a87de7ef0d2a8fd0427848d6e58f1)
+2026-12-13T10:51:24.2301466Z Download action repository 'Swatinem/rust-cache@v2' (SHA:d1527c8f67ef9af357290475d4af4b0fab8f12e0)
+2026-12-13T10:51:24.6424737Z Complete job name: test (ubuntu-latest)
+2026-12-13T10:51:24.6928365Z ##[group]Run actions/checkout@v4
+2026-12-13T10:51:24.6928826Z with:
+2026-12-13T10:51:24.6929272Z   repository: maniesh-NR/MultiTunnel
+2026-12-13T10:51:24.6931636Z   token: ***
+2026-12-13T10:51:24.6931982Z   ssh-strict: true
+2026-12-13T10:51:24.6932284Z   ssh-user: git
+2026-12-13T10:51:24.6932586Z   persist-credentials: true
+2026-12-13T10:51:24.6933124Z   clean: true
+2026-12-13T10:51:24.6933455Z   sparse-checkout-cone-mode: true
+2026-12-13T10:51:24.6933833Z   fetch-depth: 1
+2026-12-13T10:51:24.6934135Z   fetch-tags: false
+2026-12-13T10:51:24.6934461Z   show-progress: true
+2026-12-13T10:51:24.6934813Z   lfs: false
+2026-12-13T10:51:24.6935104Z   submodules: false
+2026-12-13T10:51:24.6935435Z   set-safe-directory: true
+2026-12-13T10:51:24.6935788Z   allow-unsafe-pr-checkout: false
+2026-12-13T10:51:24.6936306Z ##[endgroup]
+2026-12-13T10:51:24.8681178Z Syncing repository: maniesh-NR/MultiTunnel
+2026-12-13T10:51:24.8682828Z ##[group]Getting Git version info
+2026-12-13T10:51:24.8683482Z Working directory is '/home/runner/work/MultiTunnel/MultiTunnel'
+2026-12-13T10:51:24.8684362Z [command]/usr/bin/git version
+2026-12-13T10:51:24.8684861Z git version 2.56.1
+2026-12-13T10:51:24.8694936Z ##[endgroup]
+2026-12-13T10:51:24.8706058Z Temporarily overriding HOME='/home/runner/work/_temp/4664a4c9-3271-44e4-b08f-9ffd39a8ad85' before making global git config changes
+2026-12-13T10:51:24.8707412Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-13T10:51:24.8709821Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/MultiTunnel/MultiTunnel
+2026-12-13T10:51:24.8758797Z Deleting the contents of '/home/runner/work/MultiTunnel/MultiTunnel'
+2026-12-13T10:51:24.8764294Z ##[group]Initializing the repository
+2026-12-13T10:51:24.8774407Z [command]/usr/bin/git init /home/runner/work/MultiTunnel/MultiTunnel
+2026-12-13T10:51:24.8831494Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-13T10:51:24.8832623Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-13T10:51:24.8833610Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-13T10:51:24.8834417Z hint: call:
+2026-12-13T10:51:24.8835179Z hint:
+2026-12-13T10:51:24.8835708Z hint: 	git config --global init.defaultBranch <name>
+2026-12-13T10:51:24.8836171Z hint:
+2026-12-13T10:51:24.8836594Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-13T10:51:24.8837213Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-13T10:51:24.8837695Z hint:
+2026-12-13T10:51:24.8838076Z hint: 	git branch -m <name>
+2026-12-13T10:51:24.8838455Z hint:
+2026-12-13T10:51:24.8839018Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-13T10:51:24.8840012Z Initialized empty Git repository in /home/runner/work/MultiTunnel/MultiTunnel/.git/
+2026-12-13T10:51:24.8847761Z [command]/usr/bin/git remote add origin https://github.com/maniesh-NR/MultiTunnel
+2026-12-13T10:51:24.8891831Z ##[endgroup]
+2026-12-13T10:51:24.8892877Z ##[group]Disabling automatic garbage collection
+2026-12-13T10:51:24.8894851Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-13T10:51:24.8942462Z ##[endgroup]
+2026-12-13T10:51:24.8943350Z ##[group]Setting up auth
+2026-12-13T10:51:24.8944162Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-13T10:51:24.8973442Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-13T10:51:24.9325743Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-13T10:51:24.9353273Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-13T10:51:24.9560383Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-13T10:51:24.9585550Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-13T10:51:24.9785310Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-13T10:51:25.0003255Z ##[endgroup]
+2026-12-13T10:51:25.0004146Z ##[group]Fetching the repository
+2026-12-13T10:51:25.0009939Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +191ac0b4dee8ed85e970121c1671613ca8486d93:refs/remotes/pull/32/merge
+2026-12-13T10:51:25.4412638Z From https://github.com/maniesh-NR/MultiTunnel
+2026-12-13T10:51:25.4413601Z  * [new ref]         191ac0b4dee8ed85e970121c1671613ca8486d93 -> pull/32/merge
+2026-12-13T10:51:25.4416259Z ##[endgroup]
+2026-12-13T10:51:25.4417034Z ##[group]Determining the checkout info
+2026-12-13T10:51:25.4418100Z ##[endgroup]
+2026-12-13T10:51:25.4422882Z [command]/usr/bin/git sparse-checkout disable
+2026-12-13T10:51:25.4464035Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-13T10:51:25.4488959Z ##[group]Checking out the ref
+2026-12-13T10:51:25.4491692Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/32/merge
+2026-12-13T10:51:25.4785553Z Note: switching to 'refs/remotes/pull/32/merge'.
+2026-12-13T10:51:25.4786327Z 
+2026-12-13T10:51:25.4786883Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-12-13T10:51:25.4788175Z changes and commit them, and you can discard any commits you make in this
+2026-12-13T10:51:25.4789227Z state without impacting any branches by switching back to a branch.
+2026-12-13T10:51:25.4789849Z 
+2026-12-13T10:51:25.4790492Z If you want to create a new branch to retain commits you create, you may
+2026-12-13T10:51:25.4791922Z do so (now or later) by using -c with the switch command. Example:
+2026-12-13T10:51:25.4792593Z 
+2026-12-13T10:51:25.4792941Z   git switch -c <new-branch-name>
+2026-12-13T10:51:25.4793370Z 
+2026-12-13T10:51:25.4793694Z Or undo this operation with:
+2026-12-13T10:51:25.4794152Z 
+2026-12-13T10:51:25.4794428Z   git switch -
+2026-12-13T10:51:25.4794826Z 
+2026-12-13T10:51:25.4795427Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-12-13T10:51:25.4796237Z 
+2026-12-13T10:51:25.4797180Z HEAD is now at 191ac0b Merge 234a429672d2c36748f1b25d1a113da67c1bc6e5 into c46aecf4891ab915193de2f2c88f0f3d5cbe68ce
+2026-12-13T10:51:25.4799511Z ##[endgroup]
+2026-12-13T10:51:25.4828422Z [command]/usr/bin/git log -1 --format=%H
+2026-12-13T10:51:25.4847432Z 191ac0b4dee8ed85e970121c1671613ca8486d93
+2026-12-13T10:51:25.5223489Z ##[group]Run dtolnay/rust-toolchain@stable
+2026-12-13T10:51:25.5224229Z with:
+2026-12-13T10:51:25.5224817Z   toolchain: stable
+2026-12-13T10:51:25.5225458Z ##[endgroup]
+2026-12-13T10:51:25.5285796Z ##[start-action display=Parse toolchain version;id=__dtolnay_rust-toolchain.parse]
+2026-12-13T10:51:25.5337906Z ##[group]Run if [[ -z $toolchain ]]; then
+2026-12-13T10:51:25.5338651Z [36;1mif [[ -z $toolchain ]]; then[0m
+2026-12-13T10:51:25.5339684Z [36;1m  # GitHub does not enforce `required: true` inputs itself. https://github.com/actions/runner/issues/1070[0m
+2026-12-13T10:51:25.5340855Z [36;1m  echo "'toolchain' is a required input" >&2[0m
+2026-12-13T10:51:25.5341529Z [36;1m  exit 1[0m
+2026-12-13T10:51:25.5342253Z [36;1melif [[ $toolchain =~ ^stable' '[0-9]+' '(year|month|week|day)s?' 'ago$ ]]; then[0m
+2026-12-13T10:51:25.5343115Z [36;1m  if [[ Linux == macOS ]]; then[0m
+2026-12-13T10:51:25.5344175Z [36;1m    echo "toolchain=1.$((($(date -v-$(sed 's/stable \([0-9]*\) \(.\).*/\1\2/' <<< $toolchain) +%s)/60/60/24-16569)/7/6))" >> $GITHUB_OUTPUT[0m
+2026-12-13T10:51:25.5345186Z [36;1m  else[0m
+2026-12-13T10:51:25.5346027Z [36;1m    echo "toolchain=1.$((($(date --date "${toolchain#stable }" +%s)/60/60/24-16569)/7/6))" >> $GITHUB_OUTPUT[0m
+2026-12-13T10:51:25.5346958Z [36;1m  fi[0m
+2026-12-13T10:51:25.5347636Z [36;1melif [[ $toolchain =~ ^stable' 'minus' '[0-9]+' 'releases?$ ]]; then[0m
+2026-12-13T10:51:25.5348672Z [36;1m  echo "toolchain=1.$((($(date +%s)/60/60/24-16569)/7/6-${toolchain//[^0-9]/}))" >> $GITHUB_OUTPUT[0m
+2026-12-13T10:51:25.5349605Z [36;1melif [[ $toolchain =~ ^1\.[0-9]+$ ]]; then[0m
+2026-12-13T10:51:25.5350863Z [36;1m  echo "toolchain=1.$((i=${toolchain#1.}, c=($(date +%s)/60/60/24-16569)/7/6, i+9*i*(10*i<=c)+90*i*(100*i<=c)))" >> $GITHUB_OUTPUT[0m
+2026-12-13T10:51:25.5351860Z [36;1melse[0m
+2026-12-13T10:51:25.5352379Z [36;1m  delimiter=EOF[0m
+2026-12-13T10:51:25.5353076Z [36;1m  while [[ $toolchain == *$delimiter* ]]; do delimiter+=_; done[0m
+2026-12-13T10:51:25.5354101Z [36;1m  printf 'toolchain<<%s\n%s\n%s\n' "$delimiter" "$toolchain" "$delimiter" >> $GITHUB_OUTPUT[0m
+2026-12-13T10:51:25.5355003Z [36;1mfi[0m
+2026-12-13T10:51:25.5384570Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-13T10:51:25.5385306Z env:
+2026-12-13T10:51:25.5385800Z   toolchain: stable
+2026-12-13T10:51:25.5386324Z ##[endgroup]
+2026-12-13T10:51:25.5473385Z ##[end-action id=__dtolnay_rust-toolchain.parse;outcome=success;conclusion=success;duration_ms=18]
+2026-12-13T10:51:25.5478281Z ##[start-action display=Set $CARGO_HOME;id=__dtolnay_rust-toolchain.__run]
+2026-12-13T10:51:25.5553452Z ##[group]Run echo CARGO_HOME=${CARGO_HOME:-"$HOME/.cargo"} >> $GITHUB_ENV
+2026-12-13T10:51:25.5554429Z [36;1mecho CARGO_HOME=${CARGO_HOME:-"$HOME/.cargo"} >> $GITHUB_ENV[0m
+2026-12-13T10:51:25.5577786Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-13T10:51:25.5578512Z ##[endgroup]
+2026-12-13T10:51:25.5630792Z ##[end-action id=__dtolnay_rust-toolchain.__run;outcome=success;conclusion=success;duration_ms=15]
+2026-12-13T10:51:25.5634451Z ##[start-action display=Install rustup if needed;id=__dtolnay_rust-toolchain.__run_2]
+2026-12-13T10:51:25.5667778Z ##[group]Run if ! command -v rustup &>/dev/null; then
+2026-12-13T10:51:25.5668545Z [36;1mif ! command -v rustup &>/dev/null; then[0m
+2026-12-13T10:51:25.5669897Z [36;1m  curl --proto '=https' --tlsv1.2 --retry 10 --retry-connrefused --location --silent --show-error --fail https://sh.rustup.rs | sh -s -- --default-toolchain none -y[0m
+2026-12-13T10:51:25.5671518Z [36;1m  echo "$CARGO_HOME/bin" >> $GITHUB_PATH[0m
+2026-12-13T10:51:25.5672166Z [36;1mfi[0m
+2026-12-13T10:51:25.5694749Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-13T10:51:25.5695459Z env:
+2026-12-13T10:51:25.5695966Z   CARGO_HOME: /home/runner/.cargo
+2026-12-13T10:51:25.5696552Z ##[endgroup]
+2026-12-13T10:51:25.5744657Z ##[end-action id=__dtolnay_rust-toolchain.__run_2;outcome=success;conclusion=success;duration_ms=10]
+2026-12-13T10:51:25.5748356Z ##[start-action display=Install rustup if needed on windows;id=__dtolnay_rust-toolchain.__run_3]
+2026-12-13T10:51:25.5757168Z ##[end-action id=__dtolnay_rust-toolchain.__run_3;outcome=skipped;conclusion=skipped;duration_ms=0]
+2026-12-13T10:51:25.5767950Z ##[start-action display=rustup toolchain install stable;id=__dtolnay_rust-toolchain.__run_4]
+2026-12-13T10:51:25.5795460Z ##[group]Run set -f  # split targets and components on commas and whitespace, without glob expansion
+2026-12-13T10:51:25.5796669Z [36;1mset -f  # split targets and components on commas and whitespace, without glob expansion[0m
+2026-12-13T10:51:25.5797544Z [36;1mflags=()[0m
+2026-12-13T10:51:25.5798174Z [36;1mfor t in ${targets//,/ }; do flags+=(--target "$t"); done[0m
+2026-12-13T10:51:25.5799017Z [36;1mfor c in ${components//,/ }; do flags+=(--component "$c"); done[0m
+2026-12-13T10:51:25.5799990Z [36;1mif [[ $toolchain == nightly && -n $components ]]; then flags+=(--allow-downgrade); fi[0m
+2026-12-13T10:51:25.5800959Z [36;1mlog=$(mktemp)[0m
+2026-12-13T10:51:25.5801529Z [36;1mtrap 'rm -f "$log"' EXIT[0m
+2026-12-13T10:51:25.5802144Z [36;1mfor attempt in 1 2 3 4 5; do[0m
+2026-12-13T10:51:25.5803229Z [36;1m  if rustup toolchain install "$toolchain" "${flags[@]}" --profile minimal --no-self-update --force-non-host 2>&1 | tee "$log"; then[0m
+2026-12-13T10:51:25.5804292Z [36;1m    break[0m
+2026-12-13T10:51:25.5804806Z [36;1m  else[0m
+2026-12-13T10:51:25.5805318Z [36;1m    status=$?[0m
+2026-12-13T10:51:25.5805851Z [36;1m  fi[0m
+2026-12-13T10:51:25.5806502Z [36;1m  if [[ $attempt == 5 ]] || ! grep -Fq 'checksum failed for ' "$log" \[0m
+2026-12-13T10:51:25.5807563Z [36;1m      || ! grep -Fq 'this is likely due to an ongoing update of the official release server' "$log"; then[0m
+2026-12-13T10:51:25.5808471Z [36;1m    exit "$status"[0m
+2026-12-13T10:51:25.5809018Z [36;1m  fi[0m
+2026-12-13T10:51:25.5809767Z [36;1m  echo "Retrying rustup toolchain install in 30 seconds (retry $attempt of 4)" >&2[0m
+2026-12-13T10:51:25.5810738Z [36;1m  sleep 30[0m
+2026-12-13T10:51:25.5811246Z [36;1mdone[0m
+2026-12-13T10:51:25.5834161Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-13T10:51:25.5834834Z env:
+2026-12-13T10:51:25.5835315Z   CARGO_HOME: /home/runner/.cargo
+2026-12-13T10:51:25.5835885Z   toolchain: stable
+2026-12-13T10:51:25.5836381Z   targets: 
+2026-12-13T10:51:25.5836842Z   components: 
+2026-12-13T10:51:25.5837344Z   RUSTUP_PERMIT_COPY_RENAME: 1
+2026-12-13T10:51:25.5837896Z ##[endgroup]
+2026-12-13T10:51:25.7997768Z info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+2026-12-13T10:51:25.8642781Z 
+2026-12-13T10:51:25.8707686Z   stable-x86_64-unknown-linux-gnu unchanged - rustc 1.100.1 (20ddd0171 2026-11-25)
+2026-12-13T10:51:25.8707957Z 
+2026-12-13T10:51:25.8750812Z ##[end-action id=__dtolnay_rust-toolchain.__run_4;outcome=success;conclusion=success;duration_ms=298]
+2026-12-13T10:51:25.8755733Z ##[start-action display=rustup default stable;id=__dtolnay_rust-toolchain.__run_5]
+2026-12-13T10:51:25.8773463Z ##[group]Run rustup default "$toolchain" --force-non-host
+2026-12-13T10:51:25.8773777Z [36;1mrustup default "$toolchain" --force-non-host[0m
+2026-12-13T10:51:25.8800684Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-13T10:51:25.8800926Z env:
+2026-12-13T10:51:25.8801107Z   CARGO_HOME: /home/runner/.cargo
+2026-12-13T10:51:25.8801310Z   toolchain: stable
+2026-12-13T10:51:25.8801488Z ##[endgroup]
+2026-12-13T10:51:25.8871658Z info: using existing install for stable-x86_64-unknown-linux-gnu
+2026-12-13T10:51:25.8880715Z info: default toolchain set to stable-x86_64-unknown-linux-gnu
+2026-12-13T10:51:25.8880912Z 
+2026-12-13T10:51:25.8939822Z   stable-x86_64-unknown-linux-gnu unchanged - rustc 1.100.1 (20ddd0171 2026-11-25)
+2026-12-13T10:51:25.8940056Z 
+2026-12-13T10:51:25.8952906Z ##[end-action id=__dtolnay_rust-toolchain.__run_5;outcome=success;conclusion=success;duration_ms=19]
+2026-12-13T10:51:25.8955436Z ##[start-action display=Create cachekey;id=__dtolnay_rust-toolchain.rustc-version]
+2026-12-13T10:51:25.8990064Z ##[group]Run DATE=$(rustc +"$toolchain" --version --verbose | sed -ne 's/^commit-date: \(20[0-9][0-9]\)-\([01][0-9]\)-\([0-3][0-9]\)$/\1\2\3/p')
+2026-12-13T10:51:25.8990834Z [36;1mDATE=$(rustc +"$toolchain" --version --verbose | sed -ne 's/^commit-date: \(20[0-9][0-9]\)-\([01][0-9]\)-\([0-3][0-9]\)$/\1\2\3/p')[0m
+2026-12-13T10:51:25.8991287Z [36;1mHASH=$(rustc +"$toolchain" --version --verbose | sed -ne 's/^commit-hash: //p')[0m
+2026-12-13T10:51:25.8991656Z [36;1mecho "cachekey=$(echo $DATE$HASH | head -c12)" >> $GITHUB_OUTPUT[0m
+2026-12-13T10:51:25.9014219Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-13T10:51:25.9014470Z env:
+2026-12-13T10:51:25.9014657Z   CARGO_HOME: /home/runner/.cargo
+2026-12-13T10:51:25.9014864Z   toolchain: stable
+2026-12-13T10:51:25.9015043Z ##[endgroup]
+2026-12-13T10:51:25.9520882Z ##[end-action id=__dtolnay_rust-toolchain.rustc-version;outcome=success;conclusion=success;duration_ms=56]
+2026-12-13T10:51:25.9523070Z ##[start-action display=Disable incremental compilation;id=__dtolnay_rust-toolchain.__run_6]
+2026-12-13T10:51:25.9541443Z ##[group]Run if [ -z "${CARGO_INCREMENTAL+set}" ]; then
+2026-12-13T10:51:25.9541749Z [36;1mif [ -z "${CARGO_INCREMENTAL+set}" ]; then[0m
+2026-12-13T10:51:25.9542011Z [36;1m  echo CARGO_INCREMENTAL=0 >> $GITHUB_ENV[0m
+2026-12-13T10:51:25.9542240Z [36;1mfi[0m
+2026-12-13T10:51:25.9566472Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-13T10:51:25.9566723Z env:
+2026-12-13T10:51:25.9566910Z   CARGO_HOME: /home/runner/.cargo
+2026-12-13T10:51:25.9567119Z ##[endgroup]
+2026-12-13T10:51:25.9608763Z ##[end-action id=__dtolnay_rust-toolchain.__run_6;outcome=success;conclusion=success;duration_ms=8]
+2026-12-13T10:51:25.9610573Z ##[start-action display=Enable colors in Cargo output;id=__dtolnay_rust-toolchain.__run_7]
+2026-12-13T10:51:25.9627336Z ##[group]Run if [ -z "${CARGO_TERM_COLOR+set}" ]; then
+2026-12-13T10:51:25.9627653Z [36;1mif [ -z "${CARGO_TERM_COLOR+set}" ]; then[0m
+2026-12-13T10:51:25.9627909Z [36;1m  echo CARGO_TERM_COLOR=always >> $GITHUB_ENV[0m
+2026-12-13T10:51:25.9628136Z [36;1mfi[0m
+2026-12-13T10:51:25.9650058Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-13T10:51:25.9650454Z env:
+2026-12-13T10:51:25.9650643Z   CARGO_HOME: /home/runner/.cargo
+2026-12-13T10:51:25.9650854Z   CARGO_INCREMENTAL: 0
+2026-12-13T10:51:25.9651042Z ##[endgroup]
+2026-12-13T10:51:25.9690892Z ##[end-action id=__dtolnay_rust-toolchain.__run_7;outcome=success;conclusion=success;duration_ms=7]
+2026-12-13T10:51:25.9693520Z ##[start-action display=Enable Cargo sparse registry;id=__dtolnay_rust-toolchain.__run_8]
+2026-12-13T10:51:25.9711300Z ##[group]Run # implemented in 1.66, stabilized in 1.68, made default in 1.70
+2026-12-13T10:51:25.9711669Z [36;1m# implemented in 1.66, stabilized in 1.68, made default in 1.70[0m
+2026-12-13T10:51:25.9712141Z [36;1mif [ -z "${CARGO_REGISTRIES_CRATES_IO_PROTOCOL+set}" -o -f "/home/runner/work/_temp"/.implicit_cargo_registries_crates_io_protocol ]; then[0m
+2026-12-13T10:51:25.9712632Z [36;1m  if rustc +"$toolchain" --version --verbose | grep -q '^release: 1\.6[89]\.'; then[0m
+2026-12-13T10:51:25.9713132Z [36;1m    touch "/home/runner/work/_temp"/.implicit_cargo_registries_crates_io_protocol || true[0m
+2026-12-13T10:51:25.9713504Z [36;1m    echo CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse >> $GITHUB_ENV[0m
+2026-12-13T10:51:25.9713859Z [36;1m  elif rustc +"$toolchain" --version --verbose | grep -q '^release: 1\.6[67]\.'; then[0m
+2026-12-13T10:51:25.9714250Z [36;1m    touch "/home/runner/work/_temp"/.implicit_cargo_registries_crates_io_protocol || true[0m
+2026-12-13T10:51:25.9714605Z [36;1m    echo CARGO_REGISTRIES_CRATES_IO_PROTOCOL=git >> $GITHUB_ENV[0m
+2026-12-13T10:51:25.9714869Z [36;1m  fi[0m
+2026-12-13T10:51:25.9715047Z [36;1mfi[0m
+2026-12-13T10:51:25.9737576Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-13T10:51:25.9737822Z env:
+2026-12-13T10:51:25.9738114Z   CARGO_HOME: /home/runner/.cargo
+2026-12-13T10:51:25.9738328Z   CARGO_INCREMENTAL: 0
+2026-12-13T10:51:25.9738526Z   CARGO_TERM_COLOR: always
+2026-12-13T10:51:25.9738716Z   toolchain: stable
+2026-12-13T10:51:25.9738900Z ##[endgroup]
+2026-12-13T10:51:25.9970015Z ##[end-action id=__dtolnay_rust-toolchain.__run_8;outcome=success;conclusion=success;duration_ms=27]
+2026-12-13T10:51:25.9973435Z ##[start-action display=Work around spurious network errors in curl 8.0;id=__dtolnay_rust-toolchain.__run_9]
+2026-12-13T10:51:25.9991311Z ##[group]Run # https://rust-lang.zulipchat.com/#narrow/stream/246057-t-cargo/topic/timeout.20investigation
+2026-12-13T10:51:25.9991792Z [36;1m# https://rust-lang.zulipchat.com/#narrow/stream/246057-t-cargo/topic/timeout.20investigation[0m
+2026-12-13T10:51:25.9992215Z [36;1mif rustc +"$toolchain" --version --verbose | grep -q '^release: 1\.7[01]\.'; then[0m
+2026-12-13T10:51:25.9992545Z [36;1m  echo CARGO_HTTP_MULTIPLEXING=false >> $GITHUB_ENV[0m
+2026-12-13T10:51:25.9992785Z [36;1mfi[0m
+2026-12-13T10:51:26.0017103Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-13T10:51:26.0017344Z env:
+2026-12-13T10:51:26.0017522Z   CARGO_HOME: /home/runner/.cargo
+2026-12-13T10:51:26.0017735Z   CARGO_INCREMENTAL: 0
+2026-12-13T10:51:26.0017925Z   CARGO_TERM_COLOR: always
+2026-12-13T10:51:26.0018115Z   toolchain: stable
+2026-12-13T10:51:26.0018288Z ##[endgroup]
+2026-12-13T10:51:26.0152533Z ##[end-action id=__dtolnay_rust-toolchain.__run_9;outcome=success;conclusion=success;duration_ms=17]
+2026-12-13T10:51:26.0155718Z ##[start-action display=rustc +stable --version --verbose;id=__dtolnay_rust-toolchain.__run_10]
+2026-12-13T10:51:26.0172136Z ##[group]Run rustc +"$toolchain" --version --verbose
+2026-12-13T10:51:26.0172405Z [36;1mrustc +"$toolchain" --version --verbose[0m
+2026-12-13T10:51:26.0194426Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-13T10:51:26.0194665Z env:
+2026-12-13T10:51:26.0194841Z   CARGO_HOME: /home/runner/.cargo
+2026-12-13T10:51:26.0195057Z   CARGO_INCREMENTAL: 0
+2026-12-13T10:51:26.0195253Z   CARGO_TERM_COLOR: always
+2026-12-13T10:51:26.0195442Z   toolchain: stable
+2026-12-13T10:51:26.0195613Z ##[endgroup]
+2026-12-13T10:51:26.0309610Z rustc 1.100.1 (20ddd0171 2026-11-25)
+2026-12-13T10:51:26.0309959Z binary: rustc
+2026-12-13T10:51:26.0310508Z commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+2026-12-13T10:51:26.0310840Z commit-date: 2026-11-25
+2026-12-13T10:51:26.0311058Z host: x86_64-unknown-linux-gnu
+2026-12-13T10:51:26.0311257Z release: 1.100.1
+2026-12-13T10:51:26.0311463Z LLVM version: 23.1.5
+2026-12-13T10:51:26.0327439Z ##[end-action id=__dtolnay_rust-toolchain.__run_10;outcome=success;conclusion=success;duration_ms=17]
+2026-12-13T10:51:26.0419517Z ##[group]Run Swatinem/rust-cache@v2
+2026-12-13T10:51:26.0419732Z with:
+2026-12-13T10:51:26.0419905Z   prefix-key: v0-rust
+2026-12-13T10:51:26.0420089Z   add-job-id-key: true
+2026-12-13T10:51:26.0420483Z   add-rust-environment-hash-key: true
+2026-12-13T10:51:26.0420693Z   cache-targets: true
+2026-12-13T10:51:26.0420880Z   cache-all-crates: false
+2026-12-13T10:51:26.0421077Z   cache-workspace-crates: false
+2026-12-13T10:51:26.0421271Z   save-if: true
+2026-12-13T10:51:26.0421454Z   cache-provider: github
+2026-12-13T10:51:26.0421776Z   cache-bin: true
+2026-12-13T10:51:26.0421946Z   lookup-only: false
+2026-12-13T10:51:26.0422119Z   cmd-format: {0}
+2026-12-13T10:51:26.0422285Z env:
+2026-12-13T10:51:26.0422456Z   CARGO_HOME: /home/runner/.cargo
+2026-12-13T10:51:26.0422657Z   CARGO_INCREMENTAL: 0
+2026-12-13T10:51:26.0422839Z   CARGO_TERM_COLOR: always
+2026-12-13T10:51:26.0423025Z ##[endgroup]
+2026-12-13T10:51:27.2003958Z ##[group]Cache Configuration
+2026-12-13T10:51:27.2004372Z Cache Provider:
+2026-12-13T10:51:27.2004561Z     github
+2026-12-13T10:51:27.2004883Z Workspaces:
+2026-12-13T10:51:27.2005090Z     /home/runner/work/MultiTunnel/MultiTunnel
+2026-12-13T10:51:27.2005340Z Cache Paths:
+2026-12-13T10:51:27.2005884Z     /home/runner/.cargo/bin
+2026-12-13T10:51:27.2006294Z     /home/runner/.cargo/.crates.toml
+2026-12-13T10:51:27.2006962Z     /home/runner/.cargo/.crates2.json
+2026-12-13T10:51:27.2007357Z     /home/runner/.cargo/registry
+2026-12-13T10:51:27.2007754Z     /home/runner/.cargo/git
+2026-12-13T10:51:27.2008196Z     /home/runner/work/MultiTunnel/MultiTunnel/target
+2026-12-13T10:51:27.2008733Z Restore Key:
+2026-12-13T10:51:27.2009095Z     v0-rust-test-Linux-x64-0c0b627b
+2026-12-13T10:51:27.2009503Z Cache Key:
+2026-12-13T10:51:27.2009895Z     v0-rust-test-Linux-x64-0c0b627b-3486ba17
+2026-12-13T10:51:27.2010441Z .. Prefix:
+2026-12-13T10:51:27.2010795Z   - v0-rust-test-Linux-x64
+2026-12-13T10:51:27.2011158Z .. Environment considered:
+2026-12-13T10:51:27.2011503Z   - Rust Versions:
+2026-12-13T10:51:27.2011946Z     - 1.100.1 x86_64-unknown-linux-gnu 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+2026-12-13T10:51:27.2012422Z   - CARGO_HOME
+2026-12-13T10:51:27.2012861Z   - CARGO_INCREMENTAL
+2026-12-13T10:51:27.2013330Z   - CARGO_TERM_COLOR
+2026-12-13T10:51:27.2013866Z .. Lockfiles considered:
+2026-12-13T10:51:27.2014380Z   - /home/runner/work/MultiTunnel/MultiTunnel/Cargo.lock
+2026-12-13T10:51:27.2014957Z   - /home/runner/work/MultiTunnel/MultiTunnel/Cargo.toml
+2026-12-13T10:51:27.2015901Z   - /home/runner/work/MultiTunnel/MultiTunnel/crates/mt-app/Cargo.toml
+2026-12-13T10:51:27.2016646Z   - /home/runner/work/MultiTunnel/MultiTunnel/crates/mt-bond/Cargo.toml
+2026-12-13T10:51:27.2017284Z   - /home/runner/work/MultiTunnel/MultiTunnel/crates/mt-engine/Cargo.toml
+2026-12-13T10:51:27.2017942Z   - /home/runner/work/MultiTunnel/MultiTunnel/crates/mt-links/Cargo.toml
+2026-12-13T10:51:27.2018440Z   - /home/runner/work/MultiTunnel/MultiTunnel/crates/mt-m3/Cargo.toml
+2026-12-13T10:51:27.2019256Z   - /home/runner/work/MultiTunnel/MultiTunnel/crates/mt-net/Cargo.toml
+2026-12-13T10:51:27.2019843Z   - /home/runner/work/MultiTunnel/MultiTunnel/crates/mt-platform/Cargo.toml
+2026-12-13T10:51:27.2020639Z   - /home/runner/work/MultiTunnel/MultiTunnel/crates/mt-service/Cargo.toml
+2026-12-13T10:51:27.2066257Z ##[endgroup]
+2026-12-13T10:51:27.2066561Z 
+2026-12-13T10:51:27.2066816Z ... Restoring cache ...
+2026-12-13T10:51:27.2975616Z Cache hit for: v0-rust-test-Linux-x64-0c0b627b-3486ba17
+2026-12-13T10:51:28.4156197Z Received 205520896 of 490539813 (41.9%), 196.0 MBs/sec
+2026-12-13T10:51:29.4163058Z Received 432013312 of 490539813 (88.1%), 206.0 MBs/sec
+2026-12-13T10:51:29.6961267Z Received 490539813 of 490539813 (100.0%), 205.3 MBs/sec
+2026-12-13T10:51:29.6976047Z Cache Size: ~468 MB (490539813 B)
+2026-12-13T10:51:29.7021271Z [command]/usr/bin/tar -xf /home/runner/work/_temp/1d75d07c-f616-47b4-9e0c-8210b409cf02/cache.tzst -P -C /home/runner/work/MultiTunnel/MultiTunnel --use-compress-program unzstd
+2026-12-13T10:51:32.9722460Z Cache restored successfully
+2026-12-13T10:51:33.0130297Z Restored from cache key "v0-rust-test-Linux-x64-0c0b627b-3486ba17" full match: true.
+2026-12-13T10:51:33.0692275Z ##[group]Run cargo test --workspace
+2026-12-13T10:51:33.0692473Z [36;1mcargo test --workspace[0m
+2026-12-13T10:51:33.0722027Z shell: /usr/bin/bash -e {0}
+2026-12-13T10:51:33.0722170Z env:
+2026-12-13T10:51:33.0722289Z   CARGO_HOME: /home/runner/.cargo
+2026-12-13T10:51:33.0722433Z   CARGO_INCREMENTAL: 0
+2026-12-13T10:51:33.0722560Z   CARGO_TERM_COLOR: always
+2026-12-13T10:51:33.0722930Z   CACHE_ON_FAILURE: false
+2026-12-13T10:51:33.0723062Z ##[endgroup]
+2026-12-13T10:51:33.6162688Z [1m[92m    Updating[0m crates.io index
+2026-12-13T10:51:35.6795974Z [1m[92m   Compiling[0m mt-net v0.1.0 (/home/runner/work/MultiTunnel/MultiTunnel/crates/mt-net)
+2026-12-13T10:51:35.6865761Z [1m[92m   Compiling[0m iced_graphics v0.13.0 (/home/runner/work/MultiTunnel/MultiTunnel/vendor/iced_graphics)
+2026-12-13T10:51:35.6918322Z [1m[92m   Compiling[0m mt-links v0.1.0 (/home/runner/work/MultiTunnel/MultiTunnel/crates/mt-links)
+2026-12-13T10:51:35.6918979Z [1m[92m   Compiling[0m mt-service v0.1.0 (/home/runner/work/MultiTunnel/MultiTunnel/crates/mt-service)
+2026-12-13T10:51:39.5013332Z [1m[92m   Compiling[0m iced_tiny_skia v0.13.0 (/home/runner/work/MultiTunnel/MultiTunnel/vendor/iced_tiny_skia)
+2026-12-13T10:51:39.7451698Z [1m[92m   Compiling[0m iced_winit v0.13.0
+2026-12-13T10:51:39.7820886Z [1m[92m   Compiling[0m mt-engine v0.1.0 (/home/runner/work/MultiTunnel/MultiTunnel/crates/mt-engine)
+2026-12-13T10:51:39.9369674Z [1m[92m   Compiling[0m iced_renderer v0.13.0
+2026-12-13T10:51:40.0303729Z [1m[92m   Compiling[0m iced_widget v0.13.4
+2026-12-13T10:51:40.1338807Z [1m[92m   Compiling[0m mt-bond v0.1.0 (/home/runner/work/MultiTunnel/MultiTunnel/crates/mt-bond)
+2026-12-13T10:51:40.4321742Z [1m[92m   Compiling[0m mt-platform v0.1.0 (/home/runner/work/MultiTunnel/MultiTunnel/crates/mt-platform)
+2026-12-13T10:51:41.2505356Z [1m[92m   Compiling[0m iced v0.13.1
+2026-12-13T10:51:41.4801941Z [1m[92m   Compiling[0m mt-m3 v0.1.0 (/home/runner/work/MultiTunnel/MultiTunnel/crates/mt-m3)
+2026-12-13T10:51:41.7223387Z [1m[92m   Compiling[0m mt-app v0.20.0 (/home/runner/work/MultiTunnel/MultiTunnel/crates/mt-app)
+2026-12-13T10:51:45.4616937Z [1m[92m   Compiling[0m multitunnel v0.20.0 (/home/runner/work/MultiTunnel/MultiTunnel)
+2026-12-13T10:51:56.1180731Z [1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 23.03s
+2026-12-13T10:51:56.1860386Z [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/mt-app/f14104ab8f7c9f8e/out/mt_app-f14104ab8f7c9f8e)
+2026-12-13T10:51:56.1937907Z 
+2026-12-13T10:51:56.1938420Z running 116 tests
+2026-12-13T10:51:56.2257960Z test app::tests::adapter_groups_all_and_search ... ok
+2026-12-13T10:51:56.2258414Z test app::tests::adapter_groups_by_type_and_wired_wireless ... ok
+2026-12-13T10:51:56.2271460Z test app::tests::adapter_groups_search_ipv6_and_switch_preserves_state ... ok
+2026-12-13T10:51:56.2271982Z test app::tests::adapter_groups_sort_by_name_ip_status ... ok
+2026-12-13T10:51:56.2272486Z test app::tests::app_version_is_release_triplet ... ok
+2026-12-13T10:51:56.2320722Z test app::tests::adapter_rate_sampling_deltas_and_resets ... ok
+2026-12-13T10:51:56.2328711Z test app::tests::apply_revalidates_against_a_fresh_scan_and_rejects_newly_excluded_ports ... ok
+2026-12-13T10:51:56.2401358Z test app::tests::always_on_top_menu_item_roundtrips ... ok
+2026-12-13T10:51:56.2420765Z test app::tests::close_action_decision ... ok
+2026-12-13T10:51:56.2450617Z test app::tests::close_to_tray_settings_roundtrip ... ok
+2026-12-13T10:51:56.2478470Z test app::tests::apply_with_failed_rescan_does_not_save ... ok
+2026-12-13T10:51:56.2479046Z test app::tests::begin_exit_is_idempotent_without_tray ... ok
+2026-12-13T10:51:56.2480594Z test app::tests::adapters_screen_toggle_move_apply_revert ... ok
+2026-12-13T10:51:56.2481208Z test app::tests::concurrent_apply_and_check_are_ignored_while_an_apply_is_in_flight ... ok
+2026-12-13T10:51:56.2580663Z test app::tests::e72_compression_controls_guard_and_draft ... ok
+2026-12-13T10:51:56.2596882Z test app::tests::edit_save_failure_is_logged ... ok
+2026-12-13T10:51:56.2620634Z test app::tests::edit_dialog_open_type_save_close ... ok
+2026-12-13T10:51:56.2634087Z test app::tests::escape_dismisses_one_overlay_per_press ... ok
+2026-12-13T10:51:56.2641151Z test app::tests::escape_cancels_edit_and_import_preview ... ok
+2026-12-13T10:51:56.2707432Z test app::tests::failed_exclusion_scan_is_distinct_from_no_exclusions ... ok
+2026-12-13T10:51:56.2709302Z test app::tests::fmt_helpers ... ok
+2026-12-13T10:51:56.2741223Z test app::tests::escape_keeps_edit_dialog_while_saving ... ok
+2026-12-13T10:51:56.2743890Z test app::tests::kill_switch_banner_gate ... ok
+2026-12-13T10:51:56.2744317Z test app::tests::link_matches_adapter_shapes ... ok
+2026-12-13T10:51:56.2744909Z test app::tests::escape_keeps_import_preview_while_apply_in_flight ... ok
+2026-12-13T10:51:56.2750482Z test app::tests::log_filter_matches ... ok
+2026-12-13T10:51:56.2821015Z test app::tests::logs_autoscroll_default_and_toggle ... ok
+2026-12-13T10:51:56.2841544Z test app::tests::grouped_adapter_actions_target_stable_ids ... ok
+2026-12-13T10:51:56.2842031Z test app::tests::logs_scroll_id_stable ... ok
+2026-12-13T10:51:56.2870152Z test app::tests::logs_autoscroll_gated_on_screen ... ok
+2026-12-13T10:51:56.2898890Z test app::tests::port_replacement_rejects_exclusions_and_listener_collisions ... ok
+2026-12-13T10:51:56.2900524Z test app::tests::port_replacement_suggestions_skip_excluded_and_in_use_ports ... ok
+2026-12-13T10:51:56.2911521Z test app::tests::failed_apply_terminal_paths_release_the_in_flight_guard ... ok
+2026-12-13T10:51:56.2923085Z test app::tests::replacement_persistence_probes_occupied_ports ... ok
+2026-12-13T10:51:56.2941020Z test app::tests::manual_scan_with_ranges_adopts_state_and_renders ... ok
+2026-12-13T10:51:56.2969446Z test app::tests::rule_editor_add_edit_remove ... ok
+2026-12-13T10:51:56.3012042Z test app::tests::replacement_validation_ignores_the_merge_daemon_port ... ok
+2026-12-13T10:51:56.3012872Z test app::tests::replacement_persistence_failure_keeps_the_previous_port ... ok
+2026-12-13T10:51:56.3061734Z test app::tests::logs_copy_and_export_feedback ... ok
+2026-12-13T10:51:56.3062053Z test app::tests::s21_qos_toggle_updates_draft ... ok
+2026-12-13T10:51:56.3062367Z test app::tests::s19_settings_toggles_and_modal_gating ... ok
+2026-12-13T10:51:56.3062666Z test app::tests::seed_parse ... ok
+2026-12-13T10:51:56.3096799Z test app::tests::s23_window_size_persistence ... ok
+2026-12-13T10:51:56.3097364Z test app::tests::settings_import_rolls_back_through_the_service ... ok
+2026-12-13T10:51:56.3118835Z test app::tests::s23_reset_settings_two_click_flow ... ok
+2026-12-13T10:51:56.3119293Z test app::tests::smoke_flag_parse ... ok
+2026-12-13T10:51:56.3132823Z test app::tests::session_totals_accumulate_and_reset ... ok
+2026-12-13T10:51:56.3133908Z test app::tests::sort_adapter_rows_selected_first_in_saved_order ... ok
+2026-12-13T10:51:56.3219513Z test app::tests::shell_open_module_is_wired ... ok
+2026-12-13T10:51:56.3265689Z test app::tests::settings_import_is_previewed_confirmed_and_rolls_back_on_error ... ok
+2026-12-13T10:51:56.3557382Z test app::tests::theme_reroutes_on_settings_messages ... ok
+2026-12-13T10:51:56.3610910Z test app::tests::title_menu_anchor_clamps ... ok
+2026-12-13T10:51:56.3611330Z test app::tests::titlebar_double_click_window ... ok
+2026-12-13T10:51:56.3869618Z test app::tests::smoke_run_drives_app_with_mock ... ok
+2026-12-13T10:51:56.4033498Z test app::tests::wheel_drag_updates_seed_live_and_persists_on_release ... ok
+2026-12-13T10:51:56.4034032Z test graph::tests::local_bounds_strips_widget_offset_regression ... ok
+2026-12-13T10:51:56.4034422Z test graph::tests::nice_ceiling_covers_and_rounds ... ok
+2026-12-13T10:51:56.4035512Z test graph::tests::points_stay_inside_bounds_and_right_align ... ok
+2026-12-13T10:51:56.4035828Z test graph::tests::rates_format_human ... ok
+2026-12-13T10:51:56.4036256Z test logs_io::tests::default_filename_is_filesystem_safe ... ok
+2026-12-13T10:51:56.4036893Z test logs_io::tests::empty_export_is_an_error_not_an_empty_file ... ok
+2026-12-13T10:51:56.4037527Z test logs_io::tests::export_preserves_severity_and_adds_diagnostic_context ... ok
+2026-12-13T10:51:56.4038279Z test logs_io::tests::export_redacts_secrets_and_url_userinfo ... ok
+2026-12-13T10:51:56.4084515Z test logs_io::tests::large_log_buffers_render_without_losing_lines ... ok
+2026-12-13T10:51:56.4085352Z test logs_io::tests::write_error_names_the_path ... ok
+2026-12-13T10:51:56.4085893Z test mock::tests::fmt_utc_known_values ... ok
+2026-12-13T10:51:57.1271970Z test app::tests::speed_test_message_flow ... ok
+2026-12-13T10:51:57.1324146Z test app::tests::speed_upload_test_message_flow ... ok
+2026-12-13T10:51:57.1326768Z test mock::tests::mock_profiles_import_remove ... ok
+2026-12-13T10:51:57.1328912Z test mock::tests::mock_settings_and_rules ... ok
+2026-12-13T10:51:57.1632694Z test screens::tests::status_empty_fixture_does_not_replace_default_or_nonempty_status ... ok
+2026-12-13T10:51:57.1734407Z test screens::tests::status_empty_fixture_shows_adapter_setup_instead_of_traffic_instructions ... ok
+2026-12-13T10:51:57.1885687Z test mock::tests::mock_latency_test ... ok
+2026-12-13T10:51:57.1888208Z test settings_io::tests::export_envelope_lists_included_and_excluded_fields ... ok
+2026-12-13T10:51:57.1893167Z test settings_io::tests::import_ignores_profiles_and_rules_without_duplicating_them ... ok
+2026-12-13T10:51:57.1897103Z test settings_io::tests::import_preview_rejects_future_schema_and_wrong_format ... ok
+2026-12-13T10:51:57.1903006Z test settings_io::tests::import_rejects_type_errors_and_non_objects ... ok
+2026-12-13T10:51:57.1907034Z test settings_io::tests::import_reports_unknown_and_missing_fields_and_ignores_unknown ... ok
+2026-12-13T10:51:57.1909234Z test settings_io::tests::legacy_raw_settings_files_still_preview_with_a_warning ... ok
+2026-12-13T10:51:57.1913567Z test settings_io::tests::reimporting_the_same_export_is_idempotent ... ok
+2026-12-13T10:51:57.1917147Z test settings_io::tests::roundtrip_imports_portable_fields_and_keeps_local_adapters ... ok
+2026-12-13T10:51:57.1917562Z test settings_io::tests::timestamp_formatter_handles_known_epoch_and_leap_day ... ok
+2026-12-13T10:51:57.1918579Z test settings_io::tests::validation_rejects_bad_allowed_values_ports_and_urls ... ok
+2026-12-13T10:51:57.1921866Z test settings_io::tests::write_error_names_the_destination ... ok
+2026-12-13T10:51:57.1922443Z test shell_open::tests::describe_spawn_failure_is_actionable ... ok
+2026-12-13T10:51:57.1922888Z test shell_open::tests::file_manager_command_targets_the_os_file_manager ... ok
+2026-12-13T10:51:57.1925526Z test shell_open::tests::open_folder_never_panics ... ok
+2026-12-13T10:51:57.1926134Z test shell_open::tests::shell_execute_error_table_is_documented ... ok
+2026-12-13T10:51:57.1961397Z test theme::tests::button_states_use_state_layers ... ok
+2026-12-13T10:51:57.1961872Z test theme::tests::hsv_conversions_roundtrip_primaries ... ok
+2026-12-13T10:51:57.1996345Z test theme::tests::switch_styles_differ_by_state ... ok
+2026-12-13T10:51:57.2000766Z test theme::tests::system_prefers_dark_env_override_wins ... ok
+2026-12-13T10:51:57.2031449Z test theme::tests::text_color_from_m3 ... ok
+2026-12-13T10:51:57.2165996Z test theme::tests::theme_derivation_seed_changes_scheme ... ok
+2026-12-13T10:51:57.2231992Z test theme::tests::theme_from_settings_and_rederive ... ok
+2026-12-13T10:51:57.2232404Z test theme::tests::wheel_asset_dimensions ... ok
+2026-12-13T10:51:57.2233087Z test theme::tests::wheel_marker_roundtrips_picked_points ... ok
+2026-12-13T10:51:57.2233900Z test theme::tests::wheel_seed_clamps_outside_points_to_the_rim ... ok
+2026-12-13T10:51:57.2234270Z test theme::tests::wheel_seed_matches_cardinal_hues ... ok
+2026-12-13T10:51:57.2234732Z test tray::tests::ico_embedded_asset_parses_with_32_entry ... ok
+2026-12-13T10:51:57.2235391Z test tray::tests::ico_embedded_mono_asset_parses_with_32_entry ... ok
+2026-12-13T10:51:57.2235755Z test tray::tests::ico_rejects_bad_directories ... ok
+2026-12-13T10:51:57.2236527Z test tray::tests::ids_roundtrip_and_skip_zero ... ok
+2026-12-13T10:51:57.2237214Z test tray::tests::menu_connected_shows_disconnect_and_servers ... ok
+2026-12-13T10:51:57.2237561Z test tray::tests::menu_disconnected_shows_connect ... ok
+2026-12-13T10:51:57.2237951Z test tray::tests::menu_failed_is_disconnected_shape_with_honest_header ... ok
+2026-12-13T10:51:57.2238412Z test tray::tests::menu_transition_disables_the_toggle ... ok
+2026-12-13T10:51:57.2238930Z test tray::tests::model_from_snapshot_states ... ok
+2026-12-13T10:51:57.2239500Z test tray::tests::tip_array_never_overruns_or_splits_surrogates ... ok
+2026-12-13T10:51:57.2239962Z test tray::tests::to_wide_is_nul_terminated ... ok
+2026-12-13T10:51:57.2240934Z test tray::tests::tooltip_live_formats_speeds_and_totals ... ok
+2026-12-13T10:51:57.2241379Z test tray::tests::tooltip_states ... ok
+2026-12-13T10:51:57.2241897Z test tray::tests::tray_icon_follows_connection_state ... ok
+2026-12-13T10:51:57.2725668Z test app::tests::update_loop_screens_and_rules ... ok
+2026-12-13T10:51:57.3099982Z test mock::tests::mock_connect_disconnect_lifecycle ... ok
+2026-12-13T10:51:57.4469201Z test settings_io::tests::atomic_write_replaces_existing_and_leaves_no_temp_file ... ok
+2026-12-13T10:51:57.4469487Z 
+2026-12-13T10:51:57.4469698Z test result: ok. 116 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.25s
+2026-12-13T10:51:57.4469922Z 
+2026-12-13T10:51:57.4481153Z [1m[92m     Running[0m unittests src/main.rs (target/debug/build/mt-app/ee1ece9e28ab3f68/out/mt_app-ee1ece9e28ab3f68)
+2026-12-13T10:51:57.4497496Z 
+2026-12-13T10:51:57.4497694Z running 3 tests
+2026-12-13T10:51:57.4499809Z test tests::fixture_cli_handles_invalid_and_conflicting_values ... ok
+2026-12-13T10:51:57.4607073Z test tests::fixture_flags_do_not_replace_supplied_backend ... ok
+2026-12-13T10:51:57.4806907Z test tests::fixture_cli_selects_service_and_app_starts_on_status ... ok
+2026-12-13T10:51:57.4807180Z 
+2026-12-13T10:51:57.4807382Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+2026-12-13T10:51:57.4807671Z 
+2026-12-13T10:51:57.4810684Z [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/mt-bond/ee4874d9327fa129/out/mt_bond-ee4874d9327fa129)
+2026-12-13T10:51:57.4819622Z 
+2026-12-13T10:51:57.4819704Z running 102 tests
+2026-12-13T10:51:57.4822470Z test compression::tests::adaptive_envelope_uses_aggregate_goodput_bands ... ok
+2026-12-13T10:51:57.4822870Z test compression::tests::adaptive_steps_down_up_and_stores ... ok
+2026-12-13T10:51:57.4825991Z test compression::tests::e73_discriminator_and_codec_gating_reject_hostile_bytes ... ok
+2026-12-13T10:51:57.4826451Z test compression::tests::decoder_rejects_unnegotiated_codec ... ok
+2026-12-13T10:51:57.4829346Z test compression::tests::e73_lz4_header_variants_fail_closed ... ok
+2026-12-13T10:51:57.4829915Z test compression::tests::e73_legacy_and_skippable_zstd_frames_fail_closed ... ok
+2026-12-13T10:51:57.4830749Z test compression::tests::e73_offer_ext_carries_aggregate_rate_on_wire ... ok
+2026-12-13T10:51:57.4831374Z test compression::tests::e74_next_offer_rate_unknown_measured_stale ... ok
+2026-12-13T10:51:57.4831958Z test compression::tests::e74_unknown_rate_starts_low_cost ... ok
+2026-12-13T10:51:57.4832587Z test compression::tests::incompressible_and_small_are_stored ... ok
+2026-12-13T10:51:57.4833599Z test compression::tests::decoder_caps_and_corruption_fail_closed ... ok
+2026-12-13T10:51:57.4839869Z test compression::tests::ladder_anchors_and_ceilings ... ok
+2026-12-13T10:51:57.4840499Z test compression::tests::lz4_cross_decode_with_prototype_flex_frames ... ok
+2026-12-13T10:51:57.4841083Z test compression::tests::envelope_by_rate_and_cpu_fails_closed ... ok
+2026-12-13T10:51:57.4849198Z test compression::tests::e73_near_max_blocks_roundtrip_and_caps ... ok
+2026-12-13T10:51:57.4849765Z test compression::tests::negotiation_matrix ... ok
+2026-12-13T10:51:57.4850423Z test compression::tests::open_bind_roundtrip_and_legacy_absence ... ok
+2026-12-13T10:51:57.4852381Z test compression::tests::rollback_recv_undoes_record ... ok
+2026-12-13T10:51:57.4853150Z test compression::tests::ping_ext_roundtrip_and_malformed_legacy ... ok
+2026-12-13T10:51:57.4853663Z test compression::tests::server_caps_parse ... ok
+2026-12-13T10:51:57.4854077Z test compression::tests::stats_count_once ... ok
+2026-12-13T10:51:57.4854550Z test compression::tests::trailing_garbage_rejected_both_codecs ... ok
+2026-12-13T10:51:57.4855075Z test compression::tests::ping_ext_and_open_bind_random_never_panics ... ok
+2026-12-13T10:51:57.4855756Z test compression::tests::roundtrip_all_codecs ... ok
+2026-12-13T10:51:57.4865243Z test daemon::ordering_probe::closed_channel_before_open_is_a_terminal_startup_failure ... ok
+2026-12-13T10:51:57.4870857Z test daemon::ordering_probe::a_failed_startup_does_not_block_an_independent_session ... ok
+2026-12-13T10:51:57.4874405Z test daemon::ordering_probe::data_before_open_is_a_terminal_startup_failure ... ok
+2026-12-13T10:51:57.4875146Z test daemon::ordering_probe::accepted_open_must_be_published_before_later_data ... ok
+2026-12-13T10:51:57.4875817Z test daemon::ordering_probe::half_close_before_the_pump_waits_is_not_lost ... ok
+2026-12-13T10:51:57.4891325Z test daemon::ordering_probe::normal_open_data_order_control ... ok
+2026-12-13T10:51:57.4894430Z test daemon::ordering_probe::malformed_open_is_a_terminal_startup_failure ... ok
+2026-12-13T10:51:57.4907877Z test daemon::ordering_probe::queued_open_must_be_first_when_pump_has_not_started ... ok
+2026-12-13T10:51:57.4915632Z test daemon::ordering_probe::stale_instance_cleanup_preserves_live_replacement ... ok
+2026-12-13T10:51:57.4974503Z test compression::tests::seeded_mutation_never_panics_or_overcaps ... ok
+2026-12-13T10:51:57.4981754Z test daemon::ordering_probe::truncated_forward_stream_resets_the_target ... ok
+2026-12-13T10:51:57.4984085Z test daemon::tests::abort_target_arms_zero_linger_on_a_live_socket ... ok
+2026-12-13T10:51:57.4984782Z test daemon::tests::compression_stats_line_aggregates_snapshots ... ok
+2026-12-13T10:51:57.4985243Z test daemon::tests::pump_debug_flag_parsing ... ok
+2026-12-13T10:51:57.6017349Z test daemon::ordering_probe::half_close_during_a_pending_target_write_is_not_lost ... ok
+2026-12-13T10:51:57.6019812Z test daemon::tests::tune_wan_stream_applies_to_a_live_stream ... ok
+2026-12-13T10:51:57.6550452Z test endpoint::close_flush_tests::blackout_then_restore_delivers_tail_and_clean_close ... ok
+2026-12-13T10:51:57.6935702Z test daemon::ordering_probe::termination_while_down_pump_blocked_in_target_read_ends_the_pump ... ok
+2026-12-13T10:51:57.6944014Z test daemon::ordering_probe::termination_while_up_pump_blocked_in_target_write_ends_the_pump ... ok
+2026-12-13T10:51:57.7001683Z test daemon::tests::serve_binds_and_shuts_down ... ok
+2026-12-13T10:51:57.7027170Z test endpoint::close_flush_tests::grace_expiry_with_unconfirmed_data_closes_with_error ... ok
+2026-12-13T10:51:57.7114107Z test endpoint::close_flush_tests::half_close_expiry_terminates_the_local_read_side ... ok
+2026-12-13T10:51:57.7115909Z test endpoint::close_flush_tests::pending_reservation_recovers_by_repiking_a_replaced_carrier ... ok
+2026-12-13T10:51:57.7117470Z test endpoint::close_flush_tests::pending_reservation_recovers_when_its_carrier_channel_closes ... ok
+2026-12-13T10:51:57.7118584Z test endpoint::close_flush_tests::slot_acceptance_charges_the_carrier_it_queues_on ... ok
+2026-12-13T10:51:57.7125385Z test endpoint::inbound_publish_tests::failed_data_is_neither_charged_nor_acknowledged ... ok
+2026-12-13T10:51:57.7130778Z test endpoint::inbound_publish_tests::failed_open_closes_with_error_without_ack ... ok
+2026-12-13T10:51:57.7216201Z test endpoint::close_flush_tests::parked_frame_cap_fails_the_session_instead_of_growing_unbounded ... ok
+2026-12-13T10:51:57.7216830Z test endpoint::scheduling_tests::balanced_blest_guard_never_bypasses_the_score_leader ... ok
+2026-12-13T10:51:57.7217654Z test endpoint::scheduling_tests::balanced_blest_guard_skips_slow_draining_tied_carrier ... ok
+2026-12-13T10:51:57.7218034Z test endpoint::scheduling_tests::balanced_capacity_aware_bypasses_the_saturated_adapter ... ok
+2026-12-13T10:51:57.7218858Z test endpoint::scheduling_tests::balanced_picks_the_least_backlogged_carrier ... ok
+2026-12-13T10:51:57.7219359Z test endpoint::scheduling_tests::balanced_spreads_proportionally_to_reported_capacity ... ok
+2026-12-13T10:51:57.7219778Z test endpoint::scheduling_tests::balanced_ties_rotate ... ok
+2026-12-13T10:51:57.7220087Z test endpoint::scheduling_tests::carrier_score_is_relative_load_with_probe_floor ... ok
+2026-12-13T10:51:57.7220724Z test endpoint::scheduling_tests::comp_offer_expiry_terminalizes_legacy_peer ... ok
+2026-12-13T10:51:57.7223186Z test endpoint::scheduling_tests::e73_legacy_echo_pong_never_installs_negotiation ... ok
+2026-12-13T10:51:57.7223657Z test endpoint::scheduling_tests::e73_session_snapshot_immutable_after_creation ... ok
+2026-12-13T10:51:57.7224106Z test endpoint::scheduling_tests::ecf_completion_is_rtt_plus_drain_time ... ok
+2026-12-13T10:51:57.7224551Z test endpoint::scheduling_tests::failover_takes_the_first_live_carrier ... ok
+2026-12-13T10:51:57.7224976Z test endpoint::scheduling_tests::lowest_latency_ecf_prefers_earliest_completion ... ok
+2026-12-13T10:51:57.7225502Z test endpoint::scheduling_tests::lowest_latency_prefers_sampled_rtt_then_known_over_unknown ... ok
+2026-12-13T10:51:57.7225927Z test endpoint::scheduling_tests::mixed_reports_probe_the_unreported_carrier ... ok
+2026-12-13T10:51:57.7713545Z test endpoint::scheduling_tests::pick_carrier_never_returns_none_while_a_usable_carrier_exists ... ok
+2026-12-13T10:51:57.7714111Z test endpoint::scheduling_tests::priority_fills_in_order_until_the_queue_backs_up ... ok
+2026-12-13T10:51:57.7714578Z test endpoint::scheduling_tests::priority_spills_when_relative_load_exceeds_ratio ... ok
+2026-12-13T10:51:57.7715009Z test endpoint::scheduling_tests::round_robin_cycles_the_cursor ... ok
+2026-12-13T10:51:57.7940810Z test endpoint::writer_accounting_tests::stale_writer_accounts_to_its_own_carrier_not_the_replacement ... ok
+2026-12-13T10:51:57.7941279Z test frame::tests::empty_and_max_payloads_roundtrip ... ok
+2026-12-13T10:51:57.7941623Z test frame::tests::encode_session_borrowed_is_wire_identical ... ok
+2026-12-13T10:51:57.7942141Z test frame::tests::header_rejects_bad_magic_version_kind_and_size ... ok
+2026-12-13T10:51:57.7943253Z test frame::tests::read_write_frame_over_duplex ... ok
+2026-12-13T10:51:57.7943564Z test frame::tests::roundtrip_all_kinds ... ok
+2026-12-13T10:51:57.7944038Z test frame::tests::target_rejects_truncated_and_garbage ... ok
+2026-12-13T10:51:57.7944465Z test frame::tests::target_rejects_truncated_domain_length_and_port ... ok
+2026-12-13T10:51:57.7944875Z test frame::tests::target_roundtrip_domain_ipv4_ipv6 ... ok
+2026-12-13T10:51:57.7953073Z test endpoint::inbound_publish_tests::partial_batch_charges_only_the_successful_prefix ... ok
+2026-12-13T10:51:57.7992332Z test endpoint::close_flush_tests::delayed_ack_after_close_still_drains_and_closes ... ok
+2026-12-13T10:51:57.8064249Z test outbound::tests::cancelled_write_then_flush_does_not_commit_it ... ok
+2026-12-13T10:51:57.8074791Z test outbound::tests::cancelled_write_then_shorter_buffer_writes_only_the_new_buffer ... ok
+2026-12-13T10:51:57.8111659Z test outbound::tests::cancelled_write_then_shutdown_seals_only_accepted_data ... ok
+2026-12-13T10:51:57.8112932Z test outbound::tests::ensure_carriers_fails_cleanly_with_no_links ... ok
+2026-12-13T10:51:57.8114665Z test outbound::tests::ensure_carriers_reports_all_dead_links ... ok
+2026-12-13T10:51:57.8187350Z test outbound::tests::e73_cancelled_compressed_write_never_transmitted ... ok
+2026-12-13T10:51:57.8197031Z test outbound::tests::e73_cancelled_compressed_write_then_flush_does_not_commit_it ... ok
+2026-12-13T10:51:57.8203809Z test outbound::tests::real_waker_completion_without_repolling ... ok
+2026-12-13T10:51:57.8230990Z test outbound::tests::partial_acceptance_reports_prefix_then_continues ... ok
+2026-12-13T10:51:57.8231390Z test reorder::tests::cap_zero_still_delivers_in_order ... ok
+2026-12-13T10:51:57.8231764Z test reorder::tests::duplicates_and_replays_are_idempotent ... ok
+2026-12-13T10:51:57.8232348Z test reorder::tests::gap_buffers_then_flushes ... ok
+2026-12-13T10:51:57.8232649Z test reorder::tests::in_order_delivery ... ok
+2026-12-13T10:51:57.8233329Z test reorder::tests::long_out_of_order_run_reorders_completely ... ok
+2026-12-13T10:51:57.8233662Z test reorder::tests::overflow_is_an_error ... ok
+2026-12-13T10:51:57.8234300Z test reorder::tests::would_overflow_mirrors_the_insert_boundary ... ok
+2026-12-13T10:51:57.8234717Z test tests::constants_are_coherent ... ok
+2026-12-13T10:51:57.8324806Z test outbound::tests::session_termination_while_pending_releases_the_reservation ... ok
+2026-12-13T10:51:57.8325882Z test outbound::tests::repeated_polling_accepts_a_write_exactly_once ... ok
+2026-12-13T10:51:57.9171605Z test endpoint::close_flush_tests::close_does_not_treat_a_replay_owned_tail_as_delivered ... ok
+2026-12-13T10:51:57.9171819Z 
+2026-12-13T10:51:57.9171965Z test result: ok. 102 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
+2026-12-13T10:51:57.9172147Z 
+2026-12-13T10:51:57.9178612Z [1m[92m     Running[0m unittests src/bin/mt_merge_server.rs (target/debug/build/mt-bond/49ee0f815490502d/out/mt_merge_server-49ee0f815490502d)
+2026-12-13T10:51:57.9187749Z 
+2026-12-13T10:51:57.9187835Z running 0 tests
+2026-12-13T10:51:57.9187950Z 
+2026-12-13T10:51:57.9188163Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:51:57.9188438Z 
+2026-12-13T10:51:57.9190308Z [1m[92m     Running[0m tests/integration.rs (target/debug/build/mt-bond/cccd7a57f786beaf/out/integration-cccd7a57f786beaf)
+2026-12-13T10:51:57.9199677Z 
+2026-12-13T10:51:57.9199756Z running 26 tests
+2026-12-13T10:51:59.0076766Z test carrier_death_mid_stream_fails_over_without_data_loss ... ok
+2026-12-13T10:51:59.0133505Z test compression_adaptive_auto_negotiates_zstd ... ok
+2026-12-13T10:51:59.0215579Z test compression_client_off_never_offers_even_when_server_allows ... ok
+2026-12-13T10:51:59.1664080Z test compression_incompressible_payloads_fall_back_to_stored ... ok
+2026-12-13T10:52:00.1011232Z test compression_declined_when_server_permission_off_still_carries_data ... ok
+2026-12-13T10:52:00.1137545Z test compression_lz4_manual_negotiates_and_carries_data ... ok
+2026-12-13T10:52:00.2037045Z test compression_zstd_manual_negotiates_and_carries_data ... ok
+2026-12-13T10:52:01.1177804Z test concurrent_sessions_multiplex_over_the_same_carriers ... ok
+2026-12-13T10:52:01.1504064Z test domain_targets_dial_through_the_daemon ... ok
+2026-12-13T10:52:01.3183746Z test e73_mitm_corrupt_data_fails_session_bond_survives ... ok
+2026-12-13T10:52:02.2447398Z test e73_mitm_open_bind_mismatch_never_reaches_target ... ok
+2026-12-13T10:52:02.5514915Z test close_is_delivered_when_carrier_recovery_outlives_the_close_budget ... ok
+2026-12-13T10:52:03.2374102Z test e73_mitm_encoded_replay_delivered_exactly_once ... ok
+2026-12-13T10:52:03.6706654Z test e74_mitm_error_close_prompt_despite_dropped_acks ... ok
+2026-12-13T10:52:04.2771393Z test e74_carrier_kill_recovers_bounded ... ok
+2026-12-13T10:52:04.3371455Z test echo_roundtrip_1mib_across_two_carriers ... ok
+2026-12-13T10:52:05.3475252Z test established_target_reset_after_request_eof_is_an_error ... ok
+2026-12-13T10:52:05.3540663Z test final_data_eof_ordering_is_preserved ... ok
+2026-12-13T10:52:06.3634133Z test healthy_close_completes_well_inside_the_grace_period ... ok
+2026-12-13T10:52:06.3942858Z test one_dead_link_still_yields_a_working_bond ... ok
+2026-12-13T10:52:06.4369793Z test refused_target_surfaces_as_connection_reset ... ok
+2026-12-13T10:52:07.2232568Z test empty_reorder_stream_never_sends_a_spurious_ack ... ok
+2026-12-13T10:52:07.4343328Z test response_after_observed_request_eof ... ok
+2026-12-13T10:52:07.4811960Z test simultaneous_carrier_death_recovers_in_flight_data ... ok
+2026-12-13T10:52:10.3258242Z test slow_verify_pong_is_not_a_carrier_death ... ok
+2026-12-13T10:52:12.3930592Z test e74_carrier_halfopen_fails_closed_bounded ... ok
+2026-12-13T10:52:12.3930808Z 
+2026-12-13T10:52:12.3931261Z test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.47s
+2026-12-13T10:52:12.3931549Z 
+2026-12-13T10:52:12.3952287Z [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/mt-engine/ff6380c35c6c26f9/out/mt_engine-ff6380c35c6c26f9)
+2026-12-13T10:52:12.3963453Z 
+2026-12-13T10:52:12.3963553Z running 20 tests
+2026-12-13T10:52:12.3965428Z test engine::tests::backoff_sequence_is_doubling_with_cap ... ok
+2026-12-13T10:52:12.3966262Z test engine::tests::default_policy_matches_contract ... ok
+2026-12-13T10:52:12.3966839Z test engine::tests::engine_stem_is_deterministic_for_the_same_spec ... ok
+2026-12-13T10:52:12.3967209Z test engine::tests::engine_stem_shape_is_tag_plus_eight_hex ... ok
+2026-12-13T10:52:12.3967570Z test engine::tests::engine_stem_send_through_is_part_of_the_identity ... ok
+2026-12-13T10:52:12.3967962Z test engine::tests::engine_stem_separates_same_tag_different_endpoints ... ok
+2026-12-13T10:52:12.3968662Z test engine::tests::pick_free_port_is_loopback_and_reusable ... ok
+2026-12-13T10:52:12.3975118Z test engine::tests::rotation_counts_preexisting_bytes_across_restart ... ok
+2026-12-13T10:52:12.3975746Z test engine::tests::rotation_normalize_defaults_and_clamps ... ok
+2026-12-13T10:52:12.3977033Z test engine::tests::rotation_never_follows_symlinks ... ok
+2026-12-13T10:52:12.3981345Z test engine::tests::rotation_oversized_chunk_to_empty_file_written_whole ... ok
+2026-12-13T10:52:12.3982370Z test engine::tests::rotation_never_touches_unrelated_files ... ok
+2026-12-13T10:52:12.3982923Z test engine::tests::rotation_at_threshold_shifts_backups ... ok
+2026-12-13T10:52:12.3983292Z test engine::tests::s24_ordinary_chatter_resets_the_streak ... ok
+2026-12-13T10:52:12.3983667Z test engine::tests::s24_signature_streak_trips_at_threshold ... ok
+2026-12-13T10:52:12.3984009Z test engine::tests::s24_spawn_reset_clears_the_flag ... ok
+2026-12-13T10:52:12.3984254Z test engine::tests::rotation_removes_stale_backups_above_lowered_cap ... ok
+2026-12-13T10:52:12.3984527Z test engine::tests::rotation_retained_one_keeps_only_latest_backup ... ok
+2026-12-13T10:52:12.3984766Z test engine::tests::sanitize_tag_maps_hostile_characters ... ok
+2026-12-13T10:52:12.3985021Z test engine::tests::rotation_retained_zero_truncates_in_place ... ok
+2026-12-13T10:52:12.3985166Z 
+2026-12-13T10:52:12.3985293Z test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:52:12.3985512Z 
+2026-12-13T10:52:12.3986526Z [1m[92m     Running[0m tests/config_golden.rs (target/debug/build/mt-engine/7fcb52624ecf266d/out/config_golden-7fcb52624ecf266d)
+2026-12-13T10:52:12.3994327Z 
+2026-12-13T10:52:12.3994615Z running 4 tests
+2026-12-13T10:52:12.3998008Z test log_level_passes_through_or_falls_back ... ok
+2026-12-13T10:52:12.3998324Z test golden_config_matches_contract ... ok
+2026-12-13T10:52:12.3998643Z test send_through_binds_the_outbound_to_a_local_address ... ok
+2026-12-13T10:52:12.3998968Z test spider_x_override_and_listen_are_honored ... ok
+2026-12-13T10:52:12.3999160Z 
+2026-12-13T10:52:12.3999377Z test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:52:12.3999648Z 
+2026-12-13T10:52:12.4000083Z [1m[92m     Running[0m tests/lifecycle.rs (target/debug/build/mt-engine/b7ff3518cf7c141e/out/lifecycle-b7ff3518cf7c141e)
+2026-12-13T10:52:12.4008809Z 
+2026-12-13T10:52:12.4008905Z running 6 tests
+2026-12-13T10:52:12.5177243Z test config_is_0600_and_never_appears_in_logs ... ok
+2026-12-13T10:52:12.6169923Z test kill_on_drop_terminates_child ... ok
+2026-12-13T10:52:13.1371297Z test s24_bind_source_refresh_rewrites_config_at_respawn ... ok
+2026-12-13T10:52:13.2376101Z test lifecycle_spawn_connect_kill_respawn_budget ... ok
+2026-12-13T10:52:13.3237271Z test s24_bind_signature_trips_forced_respawn ... ok
+2026-12-13T10:52:14.7287766Z test s24_payload_probe_rejects_handshake_only_engine ... ok
+2026-12-13T10:52:14.7287997Z 
+2026-12-13T10:52:14.7288211Z test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.33s
+2026-12-13T10:52:14.7288771Z 
+2026-12-13T10:52:14.7293771Z [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/mt-links/153fadcbde2dddd4/out/mt_links-153fadcbde2dddd4)
+2026-12-13T10:52:14.7306184Z 
+2026-12-13T10:52:14.7306313Z running 66 tests
+2026-12-13T10:52:14.7310913Z test b64::tests::rejects_empty_and_invalid ... ok
+2026-12-13T10:52:14.7312240Z test b64::tests::decodes_all_four_shapes ... ok
+2026-12-13T10:52:14.7312991Z test b64::tests::urlsafe_encode_is_nopad_and_round_trips ... ok
+2026-12-13T10:52:14.7313316Z test link::tests::parses_ss_contract_vector ... ok
+2026-12-13T10:52:14.7313618Z test link::tests::parses_trojan_contract_vector ... ok
+2026-12-13T10:52:14.7314006Z test link::tests::parses_vless_contract_vector ... ok
+2026-12-13T10:52:14.7314364Z test link::tests::empty_remark_derives_tag_and_renders_without_fragment ... ok
+2026-12-13T10:52:14.7314738Z test link::tests::rejects_bad_pbk_with_length_only ... ok
+2026-12-13T10:52:14.7315052Z test link::tests::parses_vmess_contract_vector ... ok
+2026-12-13T10:52:14.7320914Z test link::tests::rejects_bad_ports_and_empty_host ... ok
+2026-12-13T10:52:14.7321329Z test link::tests::rejects_bad_sid_with_length_only ... ok
+2026-12-13T10:52:14.7321834Z test link::tests::rejects_bad_uuid_with_length_only ... ok
+2026-12-13T10:52:14.7322296Z test link::tests::rejects_unsupported_transport_and_security_values ... ok
+2026-12-13T10:52:14.7322659Z test link::tests::rejects_missing_userinfo ... ok
+2026-12-13T10:52:14.7322986Z test link::tests::rejects_unsupported_scheme_without_echo ... ok
+2026-12-13T10:52:14.7323245Z test link::tests::render_rejects_reality_with_bad_public_key ... ok
+2026-12-13T10:52:14.7323487Z test link::tests::render_rejects_ss_identity_without_pair ... ok
+2026-12-13T10:52:14.7323796Z test link::tests::render_rejects_bad_uuid_and_port_zero ... ok
+2026-12-13T10:52:14.7324134Z test link::tests::render_rejects_ss_with_transport_layer ... ok
+2026-12-13T10:52:14.7324460Z test link::tests::ss_legacy_full_base64_parses ... ok
+2026-12-13T10:52:14.7324687Z test link::tests::ss_raw_userinfo_parses ... ok
+2026-12-13T10:52:14.7324863Z test link::tests::ss_requires_a_port ... ok
+2026-12-13T10:52:14.7325043Z test link::tests::ss_round_trips_through_render ... ok
+2026-12-13T10:52:14.7325327Z test link::tests::trojan_password_with_url_specials_round_trips ... ok
+2026-12-13T10:52:14.7325727Z test link::tests::ss_rejects_userinfo_without_method_password_pair ... ok
+2026-12-13T10:52:14.7326070Z test link::tests::trojan_round_trips_through_render ... ok
+2026-12-13T10:52:14.7326407Z test link::tests::trojan_security_none_and_reality_round_trip ... ok
+2026-12-13T10:52:14.7326773Z test link::tests::unknown_params_are_ignored_and_parse_succeeds ... ok
+2026-12-13T10:52:14.7327123Z test link::tests::unicode_remark_round_trips ... ok
+2026-12-13T10:52:14.7327457Z test link::tests::uppercase_scheme_and_bracketed_ipv6_parse ... ok
+2026-12-13T10:52:14.7327802Z test link::tests::vless_grpc_and_httpupgrade_round_trip ... ok
+2026-12-13T10:52:14.7328149Z test link::tests::vless_reality_round_trips_through_render ... ok
+2026-12-13T10:52:14.7328529Z test link::tests::vless_ws_tls_round_trip_with_percent_encoded_path ... ok
+2026-12-13T10:52:14.7328893Z test link::tests::vmess_double_encoded_payload_still_parses ... ok
+2026-12-13T10:52:14.7329204Z test link::tests::vmess_parses_ws_transport ... ok
+2026-12-13T10:52:14.7329541Z test link::tests::vmess_accepts_padded_and_unpadded_base64 ... ok
+2026-12-13T10:52:14.7329879Z test link::tests::vmess_accepts_port_as_json_number ... ok
+2026-12-13T10:52:14.7330373Z test link::tests::vmess_rejects_bad_base64_without_echo ... ok
+2026-12-13T10:52:14.7330712Z test link::tests::vmess_render_is_unsupported ... ok
+2026-12-13T10:52:14.7331053Z test link::tests::vmess_rejects_missing_or_bad_json_fields ... ok
+2026-12-13T10:52:14.7331397Z test migrate::tests::migration_accepts_the_whole_config_object ... ok
+2026-12-13T10:52:14.7331714Z test migrate::tests::migration_golden ... ok
+2026-12-13T10:52:14.7332013Z test percent::tests::delimiters_are_escaped_in_the_right_sets ... ok
+2026-12-13T10:52:14.7340349Z test percent::tests::invalid_escapes_survive_lossy ... ok
+2026-12-13T10:52:14.7340741Z test migrate::tests::migration_rejects_bad_fields_without_echo ... ok
+2026-12-13T10:52:14.7341083Z test percent::tests::decode_encode_is_a_fixed_point ... ok
+2026-12-13T10:52:14.7341310Z test store::tests::missing_file_yields_empty_store_version_1 ... ok
+2026-12-13T10:52:14.7342862Z test store::tests::failed_save_leaves_the_existing_file_untouched ... ok
+2026-12-13T10:52:14.7343087Z test store::tests::remove_clears_active_and_reports ... ok
+2026-12-13T10:52:14.7348790Z test store::tests::atomic_save_overwrites_and_leaves_no_temp ... ok
+2026-12-13T10:52:14.7352948Z test store::tests::set_active_unknown_id_is_rejected_without_change ... ok
+2026-12-13T10:52:14.7353320Z test store::tests::rename_failure_cleans_the_temp_up ... ok
+2026-12-13T10:52:14.7353675Z test store::tests::save_load_roundtrip_preserves_profiles_and_active ... ok
+2026-12-13T10:52:14.7353989Z test store::tests::saved_json_has_the_exact_frozen_shape ... ok
+2026-12-13T10:52:14.7354386Z test store::tests::update_colliding_with_another_profile_is_kept ... ok
+2026-12-13T10:52:14.7354787Z test store::tests::update_replaces_in_place_keeping_id_position_and_active ... ok
+2026-12-13T10:52:14.7355179Z test subscription::tests::empty_body_reports_one_failure ... ok
+2026-12-13T10:52:14.7355534Z test subscription::tests::failure_lines_never_echo_credentials ... ok
+2026-12-13T10:52:14.7355931Z test store::tests::upsert_dedupes_by_protocol_address_port_identity ... ok
+2026-12-13T10:52:14.7356321Z test subscription::tests::garbage_body_fails_visibly_without_echo ... ok
+2026-12-13T10:52:14.7357165Z test subscription::tests::parses_hard_wrapped_base64_with_whitespace ... ok
+2026-12-13T10:52:14.7358396Z test subscription::tests::parses_plain_lines_with_failures_numbered ... ok
+2026-12-13T10:52:14.7359105Z test subscription::tests::fetch_invalid_url_fails_offline_without_echo ... ok
+2026-12-13T10:52:14.7360296Z test subscription::tests::parses_whole_body_base64 ... ok
+2026-12-13T10:52:14.7363342Z test store::tests::unix_mode_is_0600 ... ok
+2026-12-13T10:52:14.7363689Z test store::tests::stale_temp_from_a_crashed_run_is_removed_and_retried ... ok
+2026-12-13T10:52:14.7363939Z 
+2026-12-13T10:52:14.7364099Z test result: ok. 66 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+2026-12-13T10:52:14.7364285Z 
+2026-12-13T10:52:14.7366742Z [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/mt-m3/ffc83a8021949dcd/out/mt_m3-ffc83a8021949dcd)
+2026-12-13T10:52:14.7379494Z 
+2026-12-13T10:52:14.7379582Z running 13 tests
+2026-12-13T10:52:14.7410592Z test tests::color_from_argb_ignores_alpha ... ok
+2026-12-13T10:52:14.7430656Z test tests::iced_theme_maps_the_scheme ... ok
+2026-12-13T10:52:14.7510592Z test tests::different_seeds_produce_different_schemes ... ok
+2026-12-13T10:52:14.7660500Z test tests::all_36_tokens_present_with_unique_names ... ok
+2026-12-13T10:52:14.7700692Z test tests::light_and_dark_differ_meaningfully ... ok
+2026-12-13T10:52:14.7720572Z test tests::on_off_pairs_meet_contrast_3 ... ok
+2026-12-13T10:52:14.7720880Z test tests::shape_scale_has_frozen_values ... ok
+2026-12-13T10:52:14.7721172Z test tests::state_layers_change_the_color ... ok
+2026-12-13T10:52:14.7721453Z test tests::type_scale_is_monotonic ... ok
+2026-12-13T10:52:14.7721743Z test tests::type_scale_matches_official_spec ... ok
+2026-12-13T10:52:14.7789984Z test tests::seed_alpha_is_ignored ... ok
+2026-12-13T10:52:14.7893080Z test tests::scheme_ground_roles_are_sane ... ok
+2026-12-13T10:52:14.8012352Z test tests::palette_is_deterministic ... ok
+2026-12-13T10:52:14.8012525Z 
+2026-12-13T10:52:14.8012730Z test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+2026-12-13T10:52:14.8013003Z 
+2026-12-13T10:52:14.8014895Z [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/mt-net/810239b39555a1f9/out/mt_net-810239b39555a1f9)
+2026-12-13T10:52:14.8023824Z 
+2026-12-13T10:52:14.8023916Z running 67 tests
+2026-12-13T10:52:14.8026495Z test http::tests::parse_absolute_form_rewrites_and_strips_proxy_headers ... ok
+2026-12-13T10:52:14.8026863Z test http::tests::parse_authority_matrix ... ok
+2026-12-13T10:52:14.8027183Z test http::tests::parse_connect_request_authority_form ... ok
+2026-12-13T10:52:14.8027511Z test http::tests::parse_origin_form_uses_host_header ... ok
+2026-12-13T10:52:14.8027963Z test http::tests::parse_rejects_https_absolute_and_garbage ... ok
+2026-12-13T10:52:14.8028317Z test merge::tests::balanced_counts_the_connection_reserve_for_bursts ... ok
+2026-12-13T10:52:14.8030118Z test merge::tests::balanced_picks_the_least_loaded_link ... ok
+2026-12-13T10:52:14.8030790Z test merge::tests::aggregator_tick_loads_and_conn_accounting ... ok
+2026-12-13T10:52:14.8031303Z test merge::tests::balanced_skips_quarantined_and_down_links ... ok
+2026-12-13T10:52:14.8031792Z test merge::tests::balanced_ties_rotate_like_round_robin ... ok
+2026-12-13T10:52:14.8032322Z test merge::tests::failover_prefers_healthy_then_falls_back_to_live ... ok
+2026-12-13T10:52:14.8032836Z test merge::tests::failover_retry_excludes_the_failed_link ... ok
+2026-12-13T10:52:14.8033298Z test merge::tests::failover_skips_quarantined_links ... ok
+2026-12-13T10:52:14.8033757Z test merge::tests::pick_expires_expired_quarantines_in_place ... ok
+2026-12-13T10:52:14.8034203Z test merge::tests::priority_all_saturated_spills_to_least_relative_load ... ok
+2026-12-13T10:52:14.8034742Z test merge::tests::priority_fills_the_first_unsaturated_link_in_order ... ok
+2026-12-13T10:52:14.8035266Z test merge::tests::priority_honors_quarantine_and_exclusion ... ok
+2026-12-13T10:52:14.8035737Z test merge::tests::lowest_latency_prefers_known_fast_and_ranks_unknown_last ... ok
+2026-12-13T10:52:14.8036169Z test merge::tests::quarantined_sole_link_is_a_last_resort_never_a_blackout ... ok
+2026-12-13T10:52:14.8036563Z test merge::tests::round_robin_cursor_persists_across_picks ... ok
+2026-12-13T10:52:14.8036874Z test merge::tests::record_success_resets_failures_and_blends_ewma ... ok
+2026-12-13T10:52:14.8037109Z test merge::tests::round_robin_cycles_over_healthy_links ... ok
+2026-12-13T10:52:14.8037329Z test merge::tests::update_load_ignores_tiny_flows_and_zero_dt ... ok
+2026-12-13T10:52:14.8037571Z test merge::tests::update_load_ramps_then_saturates_then_recovers ... ok
+2026-12-13T10:52:14.8037794Z test qos::tests::disabled_scheduler_never_blocks ... ok
+2026-12-13T10:52:14.8037987Z test qos::tests::idle_flow_groups_expire ... ok
+2026-12-13T10:52:14.8145995Z test merge::tests::prober_task_updates_health_and_emits_events ... ok
+2026-12-13T10:52:14.8146956Z test qos::tests::single_group_is_never_shaped ... ok
+2026-12-13T10:52:14.8147854Z test router::tests::cidr_matches_v4_v6_and_never_domains ... ok
+2026-12-13T10:52:14.8148218Z test router::tests::default_action_is_configurable ... ok
+2026-12-13T10:52:14.8148656Z test router::tests::first_match_wins_in_order ... ok
+2026-12-13T10:52:14.8149313Z test router::tests::keyword_matches_substring_case_insensitively ... ok
+2026-12-13T10:52:14.8150494Z test router::tests::serde_camelcase_roundtrip ... ok
+2026-12-13T10:52:14.8151340Z test router::tests::suffix_is_case_insensitive_and_normalizes_leading_dot ... ok
+2026-12-13T10:52:14.8151723Z test router::tests::suffix_matches_at_label_boundaries_only ... ok
+2026-12-13T10:52:14.8152094Z test router::tests::unparseable_cidr_matches_nothing_and_never_panics ... ok
+2026-12-13T10:52:14.8272173Z test server::tests::all_links_down_connections_error_but_listeners_keep_serving ... ok
+2026-12-13T10:52:14.8648564Z test qos::tests::contended_groups_get_a_fair_quantum ... ok
+2026-12-13T10:52:14.8671549Z test qos::tests::set_enabled_false_unblocks_waiters ... ok
+2026-12-13T10:52:14.8768498Z test server::tests::direct_action_works_even_with_only_dead_links ... ok
+2026-12-13T10:52:14.8789528Z test server::tests::graceful_shutdown_closes_listeners_promptly ... ok
+2026-12-13T10:52:14.8886543Z test server::tests::http_absolute_form_reaches_origin_and_rewrites_head ... ok
+2026-12-13T10:52:14.8909118Z test server::tests::http_connect_tunnel_e2e_echo ... ok
+2026-12-13T10:52:14.9003286Z test server::tests::http_malformed_request_gets_400 ... ok
+2026-12-13T10:52:14.9035843Z test server::tests::http_oversized_head_gets_431 ... ok
+2026-12-13T10:52:14.9037452Z test server::tests::max_conns_defaults_to_unlimited_and_clamps ... ok
+2026-12-13T10:52:14.9130782Z test server::tests::http_upstream_failure_returns_502 ... ok
+2026-12-13T10:52:14.9265689Z test server::tests::max_conns_excess_http_closed ... ok
+2026-12-13T10:52:14.9496040Z test server::tests::max_conns_limit_is_per_listener ... ok
+2026-12-13T10:52:14.9654848Z test server::tests::max_conns_excess_socks_closed_then_recovers ... ok
+2026-12-13T10:52:14.9773064Z test server::tests::reject_rule_answers_socks_02_and_http_403 ... ok
+2026-12-13T10:52:14.9892503Z test server::tests::retry_on_fresh_connect_lands_on_a_different_link ... ok
+2026-12-13T10:52:15.0042990Z test merge::tests::aggregator_quarantines_after_three_failures_then_recovers ... ok
+2026-12-13T10:52:15.2556894Z test server::tests::socks_link_e2e_emits_lifecycle_events ... ok
+2026-12-13T10:52:16.2577753Z test server::tests::tick_reports_live_throughput ... ok
+2026-12-13T10:52:16.2697440Z test socks5::tests::client_server_loopback_e2e_domain_target ... ok
+2026-12-13T10:52:16.2816242Z test socks5::tests::client_server_loopback_e2e_ip_target ... ok
+2026-12-13T10:52:16.2819219Z test socks5::tests::client_surfaces_greeting_refusal ... ok
+2026-12-13T10:52:16.2822531Z test socks5::tests::client_surfaces_proxy_status_code ... ok
+2026-12-13T10:52:16.2823036Z test socks5::tests::connect_request_rejects_out_of_wire_domains ... ok
+2026-12-13T10:52:16.2823489Z test socks5::tests::connect_request_uses_atyp_matching_host_kind ... ok
+2026-12-13T10:52:16.2941155Z test socks5::tests::server_replies_07_to_bind_command ... ok
+2026-12-13T10:52:16.3058292Z test socks5::tests::server_replies_08_to_unknown_atyp ... ok
+2026-12-13T10:52:16.3174751Z test socks5::tests::server_replies_ff_when_noauth_not_offered ... ok
+2026-12-13T10:52:17.5759993Z test server::tests::balanced_and_priority_route_by_live_load_e2e ... ok
+2026-12-13T10:52:17.9734416Z test server::tests::max_conns_shutdown_with_held_permit_returns ... ok
+2026-12-13T10:52:18.0023082Z test server::tests::shutdown_force_closes_lingering_connections_and_frees_the_port ... ok
+2026-12-13T10:52:18.0023384Z 
+2026-12-13T10:52:18.0023593Z test result: ok. 67 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.20s
+2026-12-13T10:52:18.0023880Z 
+2026-12-13T10:52:18.0027070Z [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/mt-platform/adb9f11aa45ed0cd/out/mt_platform-adb9f11aa45ed0cd)
+2026-12-13T10:52:18.0039542Z 
+2026-12-13T10:52:18.0039625Z running 34 tests
+2026-12-13T10:52:18.0042050Z test adapters::tests::ipv6_ordering_puts_link_local_last ... ok
+2026-12-13T10:52:18.0042506Z test adapters::tests::ipv4_ordering_puts_link_local_last ... ok
+2026-12-13T10:52:18.0043022Z test adapters::tests::linux_parsers::dev_parser_tolerates_malformed_input ... ok
+2026-12-13T10:52:18.0043566Z test adapters::tests::linux_parsers::dev_parser_lists_ifaces_and_skips_loopback ... ok
+2026-12-13T10:52:18.0044036Z test adapters::tests::linux_parsers::fib_trie_fixture_attributes_local_addresses ... ok
+2026-12-13T10:52:18.0044811Z test adapters::tests::linux_parsers::fib_trie_real_kernel_shape_yields_no_attribution ... ok
+2026-12-13T10:52:18.0045304Z test adapters::tests::linux_parsers::if_inet6_parser_groups_addresses_and_skips_loopback ... ok
+2026-12-13T10:52:18.0047982Z test autostart::tests::desktop_entry_content_is_valid ... ok
+2026-12-13T10:52:18.0048378Z test adapters::tests::linux_parsers::enumerate_is_fail_safe_and_excludes_loopback ... ok
+2026-12-13T10:52:18.0048842Z test adapters::tests::linux_parsers::fib_trie_dedups_and_skips_loopback_addresses ... ok
+2026-12-13T10:52:18.0049263Z test autostart::tests::enable_disable_roundtrip_under_xdg_home ... ok
+2026-12-13T10:52:18.0049620Z test autostart::tests::run_key_value_quotes_the_path ... ok
+2026-12-13T10:52:18.0050965Z test dirs::tests::override_survives_repeated_calls ... ok
+2026-12-13T10:52:18.0051449Z test dirs::tests::overrides_win_and_dirs_are_created ... ok
+2026-12-13T10:52:18.0051960Z test dirs::tests::empty_override_is_ignored ... ok
+2026-12-13T10:52:18.0052984Z test dirs::tests::log_and_state_default_under_config ... ok
+2026-12-13T10:52:18.0063570Z test engine::tests::embedded_extraction_from_fixture_zip ... ok
+2026-12-13T10:52:18.0073600Z test engine::tests::ensure_downloads_release_zip_via_fixture ... ok
+2026-12-13T10:52:18.0073974Z test engine::tests::installable_name_rejects_traversal ... ok
+2026-12-13T10:52:18.0076682Z test dirs::tests::xdg_defaults_on_linux ... ok
+2026-12-13T10:52:18.0077018Z test engine::tests::locator_env_override_wins ... ok
+2026-12-13T10:52:18.0078993Z test engine::tests::ensure_returns_located_engine_without_http ... ok
+2026-12-13T10:52:18.0079595Z test engine::tests::parse_sums_line_accepts_coreutils_shapes ... ok
+2026-12-13T10:52:18.0086230Z test engine::tests::ensure_honors_engine_url_override ... ok
+2026-12-13T10:52:18.0087736Z test engine::tests::locator_finds_verified_cache_and_locate_never_downloads ... ok
+2026-12-13T10:52:18.0091175Z test engine::tests::locator_none_when_nothing_installed ... ok
+2026-12-13T10:52:18.0091579Z test engine::tests::strict_mode_refuses_tampered_cache ... ok
+2026-12-13T10:52:18.0093570Z test update::tests::latest_release_reports_newer_tag_via_fixture ... ok
+2026-12-13T10:52:18.0094739Z test update::tests::latest_xray_release_picks_os_asset ... ok
+2026-12-13T10:52:18.0096673Z test engine::tests::zip_without_binary_is_rejected_and_leaves_nothing ... ok
+2026-12-13T10:52:18.0098467Z test update::tests::missing_asset_is_a_structured_error ... ok
+2026-12-13T10:52:18.0098828Z test update::tests::tag_compare_pure_logic ... ok
+2026-12-13T10:52:18.0099130Z test engine::tests::sums_verify_happy_and_mismatch ... ok
+2026-12-13T10:52:18.0099344Z test engine::tests::zip_extract_installs_engine_and_sums ... ok
+2026-12-13T10:52:18.0099514Z 
+2026-12-13T10:52:18.0099865Z test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+2026-12-13T10:52:18.0100143Z 
+2026-12-13T10:52:18.0103632Z [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/mt-service/bd421be47e91cc09/out/mt_service-bd421be47e91cc09)
+2026-12-13T10:52:18.0112347Z 
+2026-12-13T10:52:18.0112485Z running 46 tests
+2026-12-13T10:52:18.0114843Z test adapter_classification_tests::adapter_id_for_link_matches_by_name ... ok
+2026-12-13T10:52:18.0115384Z test adapter_classification_tests::adapter_type_and_group_labels ... ok
+2026-12-13T10:52:18.0115874Z test adapter_classification_tests::adapter_search_matches_name_description_and_both_ip_families ... ok
+2026-12-13T10:52:18.0116477Z test adapter_classification_tests::adapter_type_classifies_bluetooth_usb_and_other ... ok
+2026-12-13T10:52:18.0117002Z test adapter_classification_tests::adapter_type_classifies_ethernet ... ok
+2026-12-13T10:52:18.0117576Z test adapter_classification_tests::adapter_type_is_case_insensitive ... ok
+2026-12-13T10:52:18.0118187Z test adapter_classification_tests::adapter_type_classifies_wifi ... ok
+2026-12-13T10:52:18.0118694Z test adapter_classification_tests::adapter_type_prefers_os_metadata_and_keeps_one_group ... ok
+2026-12-13T10:52:18.0119138Z test adapter_classification_tests::adapter_view_has_apipa ... ok
+2026-12-13T10:52:18.0119530Z test adapter_classification_tests::group_adapters_all_together_and_empty ... ok
+2026-12-13T10:52:18.0119928Z test adapter_classification_tests::adapter_view_bind_ipv4 ... ok
+2026-12-13T10:52:18.0120403Z test adapter_classification_tests::adapter_view_bind_is_apipa ... ok
+2026-12-13T10:52:18.0120848Z test adapter_classification_tests::group_adapters_by_type_uses_canonical_order_and_hides_empty ... ok
+2026-12-13T10:52:18.0121325Z test adapter_classification_tests::group_adapters_by_wired_wireless_is_stable ... ok
+2026-12-13T10:52:18.0121796Z test adapter_classification_tests::group_adapters_usb_ethernet_lands_in_exactly_one_wired_group ... ok
+2026-12-13T10:52:18.0122423Z test adapter_classification_tests::parse_ip_addr_parses_v4_and_v6 ... ok
+2026-12-13T10:52:18.0122869Z test adapter_classification_tests::sort_adapters_by_ip_numeric_and_ipv6 ... ok
+2026-12-13T10:52:18.0123335Z test adapter_classification_tests::sort_adapters_by_ip_missing_is_last_in_both_directions ... ok
+2026-12-13T10:52:18.0123865Z test adapter_classification_tests::sort_adapters_by_name_is_case_insensitive_and_deterministic ... ok
+2026-12-13T10:52:18.0124475Z test adapter_classification_tests::sort_adapters_by_status_up_then_unknown_then_down ... ok
+2026-12-13T10:52:18.0124929Z test adapter_classification_tests::sort_criteria_and_direction_labels ... ok
+2026-12-13T10:52:18.0125365Z test always_on_top_migration_tests::old_settings_without_always_on_top_default_off ... ok
+2026-12-13T10:52:18.0125816Z test adapter_classification_tests::wired_wireless_maps_every_category ... ok
+2026-12-13T10:52:18.0126218Z test always_on_top_migration_tests::always_on_top_roundtrips ... ok
+2026-12-13T10:52:18.0126576Z test close_to_tray_migration_tests::close_to_tray_roundtrips ... ok
+2026-12-13T10:52:18.0126979Z test close_to_tray_migration_tests::old_settings_without_close_to_tray_default_off ... ok
+2026-12-13T10:52:18.0127393Z test exclusion_tests::plain_list_domains_ips_and_comments ... ok
+2026-12-13T10:52:18.0127699Z test exclusion_tests::summary_counts ... ok
+2026-12-13T10:52:18.0127981Z test exclusion_tests::plain_list_ipv6_and_garbage ... ok
+2026-12-13T10:52:18.0128303Z test exclusion_tests::plain_list_rejects_bad_cidr_prefix ... ok
+2026-12-13T10:52:18.0128670Z test exclusion_tests::v2rayn_bare_rules_array_and_invalid_json ... ok
+2026-12-13T10:52:18.0129123Z test log_redaction_tests::export_redaction_covers_userinfo_fields_payloads_and_uuids ... ok
+2026-12-13T10:52:18.0129546Z test exclusion_tests::v2rayn_routing_json_full_shape ... ok
+2026-12-13T10:52:18.0129917Z test log_redaction_tests::export_redaction_leaves_plain_lines_untouched ... ok
+2026-12-13T10:52:18.0130467Z test s19_migration_tests::e69_rotation_and_max_conns_defaults_and_roundtrip ... ok
+2026-12-13T10:52:18.0130874Z test s19_migration_tests::e72_compression_defaults_and_roundtrip ... ok
+2026-12-13T10:52:18.0131245Z test s19_migration_tests::e72_pending_reconnect_derivation ... ok
+2026-12-13T10:52:18.0131638Z test s19_migration_tests::old_settings_without_s19_keys_load_with_defaults ... ok
+2026-12-13T10:52:18.0132034Z test s19_migration_tests::s21_qos_fair_defaults_and_roundtrip ... ok
+2026-12-13T10:52:18.0132417Z test stock_defaults_tests::settings_defaults_match_serde_defaults ... ok
+2026-12-13T10:52:18.0132780Z test s19_migration_tests::s19_fields_roundtrip ... ok
+2026-12-13T10:52:18.0133166Z test theme_mode_migration_tests::adapter_of_link_name_parses_the_engine_grammar ... ok
+2026-12-13T10:52:18.0133557Z test stock_defaults_tests::stock_settings_roundtrip ... ok
+2026-12-13T10:52:18.0133931Z test theme_mode_migration_tests::invalid_theme_mode_falls_back_to_legacy_bool ... ok
+2026-12-13T10:52:18.0134381Z test theme_mode_migration_tests::old_settings_derive_mode_from_legacy_dark_mode ... ok
+2026-12-13T10:52:18.0135071Z [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/multitunnel/669513d9e3e9b674/out/multitunnel-669513d9e3e9b674)
+2026-12-13T10:52:18.0135627Z test theme_mode_migration_tests::theme_mode_strings_roundtrip_and_resolve ... ok
+2026-12-13T10:52:18.0135884Z 
+2026-12-13T10:52:18.0136078Z test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:52:18.0136354Z 
+2026-12-13T10:52:18.0145835Z 
+2026-12-13T10:52:18.0145908Z running 209 tests
+2026-12-13T10:52:18.0149662Z test config::tests::config_example_json_matches_defaults ... ok
+2026-12-13T10:52:18.0150530Z test config::tests::load_resolves_relative_paths_against_exe_dir ... ok
+2026-12-13T10:52:18.0151113Z test config::tests::load_applies_fallback_defaults_and_keeps_explicit_values ... ok
+2026-12-13T10:52:18.0151874Z test config::tests::defaults_are_documented ... ok
+2026-12-13T10:52:18.0153632Z test config::tests::proxy_override_default_is_the_full_documented_string ... ok
+2026-12-13T10:52:18.0154086Z test config::tests::proxy_override_absent_field_applies_default_bypass_list ... ok
+2026-12-13T10:52:18.0154360Z test config::tests::proxy_override_empty_string_means_no_local_exceptions ... ok
+2026-12-13T10:52:18.0154775Z test config::tests::validate_accepts_loopback_listen_values ... ok
+2026-12-13T10:52:18.0155151Z test config::tests::proxy_override_set_value_is_used_verbatim ... ok
+2026-12-13T10:52:18.0155691Z test config::tests::validate_names_missing_camelcase_fields_and_setup_script ... ok
+2026-12-13T10:52:18.0156125Z test config::tests::validate_rejects_listen_that_is_not_an_ip ... ok
+2026-12-13T10:52:18.0158339Z test config::tests::serialized_schema_is_camel_case ... ok
+2026-12-13T10:52:18.0158678Z test config::tests::validate_rejects_non_loopback_listen ... ok
+2026-12-13T10:52:18.0159100Z test core_proc::tests::connect_request_bytes_per_atyp ... ok
+2026-12-13T10:52:18.0159612Z test config::tests::validate_rejects_equal_socks_and_http_ports ... ok
+2026-12-13T10:52:18.0160332Z test config::tests::save_template_then_load_roundtrip ... ok
+2026-12-13T10:52:18.0160980Z test core_proc::tests::socks_probe_dead_port_fails_fast ... ok
+2026-12-13T10:52:18.0164126Z test core_proc::tests::socks_probe_refusal_names_status ... ok
+2026-12-13T10:52:18.0170735Z test core_proc::tests::manual_stop_is_not_an_unexpected_exit ... ok
+2026-12-13T10:52:18.0171276Z test core_proc::tests::shared_log_handle_keeps_lines_unsplit ... ok
+2026-12-13T10:52:18.0175765Z test core_proc::tests::socks_probe_success ... ok
+2026-12-13T10:52:18.0177704Z test core_proc::tests::start_failure_creates_log_dir_and_logs_command ... ok
+2026-12-13T10:52:18.0182451Z test core_proc::tests::start_while_running_errors_promptly ... ok
+2026-12-13T10:52:18.0275075Z test core_proc::tests::socks_probe_sends_atyp_matching_host_kind ... ok
+2026-12-13T10:52:18.0277693Z test diagnostics::sweep_tests::missing_dir_and_subdirs_are_not_errors ... ok
+2026-12-13T10:52:18.0279872Z test diagnostics::sweep_tests::old_files_pruned_new_and_protected_kept ... ok
+2026-12-13T10:52:18.0282124Z test diagnostics::sweep_tests::the_newest_n_always_survive_regardless_of_age ... ok
+2026-12-13T10:52:18.0286073Z test diagnostics::tests::enable_writes_header_and_lines_disable_keeps_file ... ok
+2026-12-13T10:52:18.0286660Z test diagnostics::tests::filename_is_sortable_utc ... ok
+2026-12-13T10:52:18.0287455Z test elevate::tests::join_args_escapes_embedded_quotes_and_backslashes ... ok
+2026-12-13T10:52:18.0287938Z test elevate::tests::join_args_plain_and_quoted ... ok
+2026-12-13T10:52:18.0288539Z test elevate::tests::to_wide_handles_utf16_surrogate_pair ... ok
+2026-12-13T10:52:18.0288990Z test elevate::tests::to_wide_null_terminates ... ok
+2026-12-13T10:52:18.0290695Z test fsutil::tests::missing_parent_is_an_error_and_touches_nothing ... ok
+2026-12-13T10:52:18.0301418Z test fsutil::tests::overwrites_existing_file_atomically ... ok
+2026-12-13T10:52:18.0308456Z test fsutil::tests::rename_failure_cleans_up_temp_and_keeps_original ... ok
+2026-12-13T10:52:18.0314463Z test fsutil::tests::unix_mode_is_0600 ... ok
+2026-12-13T10:52:18.0320398Z test fsutil::tests::writes_exact_contents_and_leaves_no_temp ... ok
+2026-12-13T10:52:18.0364500Z test netmerge::tests::bullets_are_stripped_from_link_names ... ok
+2026-12-13T10:52:18.0367395Z test netmerge::tests::ensure_running_missing_binary_is_err ... ok
+2026-12-13T10:52:18.0373545Z test netmerge::tests::fixture_a_parses_merging_and_two_links ... ok
+2026-12-13T10:52:18.0377727Z test netmerge::tests::fixture_b_uses_fallback_and_stays_not_merging ... ok
+2026-12-13T10:52:18.0381004Z test netmerge::tests::garbage_never_panics_and_preserves_raw ... ok
+2026-12-13T10:52:18.0387004Z test netmerge::tests::merging_flag_variants ... ok
+2026-12-13T10:52:18.0388551Z test netmerge::tests::on_missing_binary_is_err ... ok
+2026-12-13T10:52:18.0772016Z test core_proc::tests::self_exit_flips_the_consumed_once_flag ... ok
+2026-12-13T10:52:18.0892033Z test netmerge::tests::run_captures_stderr_too ... ok
+2026-12-13T10:52:18.1275553Z test netmerge::tests::run_echo_returns_trimmed_output ... ok
+2026-12-13T10:52:18.1395016Z test netmerge::tests::run_failure_with_output_beats_error ... ok
+2026-12-13T10:52:18.1778525Z test netmerge::tests::run_failure_without_output_is_err_with_status ... ok
+2026-12-13T10:52:18.2283436Z test netmerge::tests::run_large_output_does_not_deadlock ... ok
+2026-12-13T10:52:18.2285007Z test netmerge::tests::run_missing_binary_is_err ... ok
+2026-12-13T10:52:18.2286653Z test netmerge::tests::run_strict_missing_binary_is_err ... ok
+2026-12-13T10:52:18.2402054Z test netmerge::tests::run_kills_child_on_timeout ... ok
+2026-12-13T10:52:18.2402855Z test port_exclusions::tests::a_single_number_is_never_a_range ... ok
+2026-12-13T10:52:18.2403570Z test port_exclusions::tests::arbitrary_text_above_a_separator_is_not_a_table ... ok
+2026-12-13T10:52:18.2407191Z test port_exclusions::tests::duplicates_are_removed_and_overlaps_are_both_kept ... ok
+2026-12-13T10:52:18.2407632Z test port_exclusions::tests::empty_output_is_unrecognized ... ok
+2026-12-13T10:52:18.2408035Z test port_exclusions::tests::invalid_rows_without_valid_ones_are_unrecognized ... ok
+2026-12-13T10:52:18.2408488Z test port_exclusions::tests::localized_style_headers_still_anchor_their_tables ... ok
+2026-12-13T10:52:18.2408941Z test port_exclusions::tests::malformed_lines_are_skipped_but_valid_rows_survive ... ok
+2026-12-13T10:52:18.2409379Z test port_exclusions::tests::netsh_pipeline_accepts_formatting_variations ... ok
+2026-12-13T10:52:18.2409854Z test port_exclusions::tests::netsh_pipeline_distinguishes_no_exclusions_from_failures ... ok
+2026-12-13T10:52:18.2410449Z test port_exclusions::tests::netsh_pipeline_empty_output_is_unknown_not_empty ... ok
+2026-12-13T10:52:18.2410887Z test port_exclusions::tests::netsh_pipeline_maps_pinned_and_multiple_ranges ... ok
+2026-12-13T10:52:18.2411306Z test port_exclusions::tests::netsh_pipeline_nonzero_exit_is_an_error ... ok
+2026-12-13T10:52:18.2411727Z test port_exclusions::tests::netsh_pipeline_rejects_ranges_without_a_table ... ok
+2026-12-13T10:52:18.2412179Z test port_exclusions::tests::netsh_pipeline_timeout_and_spawn_failure_are_errors ... ok
+2026-12-13T10:52:18.2412673Z test port_exclusions::tests::netsh_pipeline_unrecognized_and_malformed_output_are_errors ... ok
+2026-12-13T10:52:18.2413143Z test port_exclusions::tests::no_excluded_ranges_is_a_successful_empty_scan ... ok
+2026-12-13T10:52:18.2413578Z test port_exclusions::tests::numeric_pairs_above_the_separator_are_not_ranges ... ok
+2026-12-13T10:52:18.2414028Z test port_exclusions::tests::numeric_pairs_without_a_header_never_anchor_a_table ... ok
+2026-12-13T10:52:18.2414474Z test port_exclusions::tests::numeric_pairs_without_a_separator_are_not_ranges ... ok
+2026-12-13T10:52:18.2414909Z test port_exclusions::tests::parses_and_normalizes_netsh_port_ranges ... ok
+2026-12-13T10:52:18.2415295Z test port_exclusions::tests::range_boundaries_are_inclusive ... ok
+2026-12-13T10:52:18.2415670Z test port_exclusions::tests::real_header_layouts_anchor_their_tables ... ok
+2026-12-13T10:52:18.2416069Z test port_exclusions::tests::separator_only_output_is_not_a_table ... ok
+2026-12-13T10:52:18.2416474Z test port_exclusions::tests::unexpected_output_format_is_unrecognized ... ok
+2026-12-13T10:52:18.2416874Z test port_exclusions::tests::whitespace_and_marker_variations_parse ... ok
+2026-12-13T10:52:18.2427015Z test profiles::tests::add_dedupes_by_endpoint_and_identity ... ok
+2026-12-13T10:52:18.2442897Z test profiles::tests::add_use_export_remove_roundtrip ... ok
+2026-12-13T10:52:18.2453834Z test profiles::tests::errors_are_helpful_and_credential_free ... ok
+2026-12-13T10:52:18.2462813Z test real_service::tests::blackhole_listener_owns_and_releases_the_port ... ok
+2026-12-13T10:52:18.2595094Z test real_service::tests::connect_reaches_connected_and_serves_socks ... ok
+2026-12-13T10:52:18.2722061Z test real_service::tests::connect_selfheal_clears_stale_proxy_ownership ... ok
+2026-12-13T10:52:18.2729702Z test real_service::tests::diag_header_redacts_url_credentials ... ok
+2026-12-13T10:52:18.2749260Z test real_service::tests::diagnostics_enable_failure_reverts_the_toggle ... ok
+2026-12-13T10:52:18.3008851Z test real_service::tests::diagnostics_enable_while_connected_reconnects ... ok
+2026-12-13T10:52:18.3292780Z test netmerge::tests::run_strict_nonzero_with_output_is_err ... ok
+2026-12-13T10:52:18.3307524Z test real_service::tests::diagnostics_persisted_on_starts_at_construction ... ok
+2026-12-13T10:52:18.3314676Z test real_service::tests::disconnect_releases_owned_proxy_state_without_a_session ... ok
+2026-12-13T10:52:18.3406480Z test real_service::tests::e72_compression_validation_derivation_and_status_mapping ... ok
+2026-12-13T10:52:18.3406939Z test real_service::tests::e73_master_off_gate_keys_off_live_state ... ok
+2026-12-13T10:52:18.3407646Z test real_service::tests::endpoint_from_profile_maps_reality_tcp ... ok
+2026-12-13T10:52:18.3408568Z test real_service::tests::endpoint_from_profile_rejects_unwired_shapes_without_credential_echo ... ok
+2026-12-13T10:52:18.3409262Z test real_service::tests::engine_specs_for_binds_one_engine_per_adapter ... ok
+2026-12-13T10:52:18.3555469Z test real_service::tests::exit_probe_direct_exit_matches_loopback_profile ... ok
+2026-12-13T10:52:18.3669152Z test real_service::tests::diagnostics_mode_creates_file_and_forces_engine_debug ... ok
+2026-12-13T10:52:18.3691895Z test real_service::tests::exit_probe_without_active_profile_errors ... ok
+2026-12-13T10:52:18.3697522Z test real_service::tests::exit_probe_reports_identity_and_verdict ... ok
+2026-12-13T10:52:18.3698333Z test real_service::tests::fmt_utc_formats_the_epoch_and_a_known_date ... ok
+2026-12-13T10:52:18.3698895Z test real_service::tests::hyphenated_merge_policy_names_parse ... ok
+2026-12-13T10:52:18.3699381Z test real_service::tests::factory_failure_reports_failed_with_no_leftover_server ... ok
+2026-12-13T10:52:18.3701905Z test real_service::tests::log_dir_is_always_resolvable ... ok
+2026-12-13T10:52:18.3702586Z test real_service::tests::parse_http_url_accepts_and_rejects ... ok
+2026-12-13T10:52:18.3908283Z test real_service::tests::newest_full_settings_revision_wins_regardless_of_lock_order ... ok
+2026-12-13T10:52:18.4188576Z test real_service::tests::probes_fall_back_when_active_profile_switched ... ok
+2026-12-13T10:52:18.4332236Z test real_service::tests::qos_toggle_flips_live_without_reconnect_and_persists ... ok
+2026-12-13T10:52:18.4332710Z test real_service::tests::resolve_bonded_keeps_order_skips_unknown_and_ipless ... ok
+2026-12-13T10:52:18.4347634Z test real_service::tests::s23_construction_sweeps_stale_logs ... ok
+2026-12-13T10:52:18.4396304Z test real_service::tests::s23_reset_round_trip_persists ... ok
+2026-12-13T10:52:18.4411244Z test real_service::tests::s23_window_size_round_trip ... ok
+2026-12-13T10:52:18.4806439Z test real_service::tests::set_bonded_adapters_validates_persists_and_reconnects ... ok
+2026-12-13T10:52:18.4839611Z test real_service::tests::settings_migration_failover_to_round_robin ... ok
+2026-12-13T10:52:18.4854985Z test real_service::tests::settings_round_trip_persists_across_instances ... ok
+2026-12-13T10:52:18.4927336Z test real_service::tests::speed_test_measures_through_temp_tunnel_when_disconnected ... ok
+2026-12-13T10:52:18.4975969Z test real_service::tests::speed_test_rejects_a_header_flood ... ok
+2026-12-13T10:52:18.5129655Z test real_service::tests::speed_test_rides_live_session_for_active_profile ... ok
+2026-12-13T10:52:18.5183698Z test core_proc::tests::socks_probe_total_deadline_bounds_byte_dripping_proxy ... ok
+2026-12-13T10:52:18.5184634Z test core_proc::tests::wait_for_port_ok_then_closed_timeout ... ok
+2026-12-13T10:52:18.5259595Z test real_service::tests::speed_test_upload_measures_through_temp_tunnel_when_disconnected ... ok
+2026-12-13T10:52:18.5317595Z test real_service::tests::speed_test_upload_rejects_server_errors ... ok
+2026-12-13T10:52:18.5456403Z test real_service::tests::system_proxy_disabled_is_a_no_op_path ... ok
+2026-12-13T10:52:18.5473498Z test real_service::tests::temp_link_uses_the_top_priority_first_link ... ok
+2026-12-13T10:52:18.5474479Z test real_service::tests::unknown_merge_policy_falls_back_to_round_robin ... ok
+2026-12-13T10:52:18.5502559Z test real_service::tests::update_profile_edits_fields_and_keeps_id_and_active ... ok
+2026-12-13T10:52:18.5521053Z test real_service::tests::update_profile_rejects_invalid_edits ... ok
+2026-12-13T10:52:18.5545179Z test real_service::tests::update_profile_rejects_port_zero_and_invalid_reality ... ok
+2026-12-13T10:52:18.5545799Z test supervisor::tests::backoff_sequence_doubles_then_caps_at_thirty ... ok
+2026-12-13T10:52:18.6138858Z test real_service::tests::stream_bond_mode_connects_and_carries_traffic ... ok
+2026-12-13T10:52:18.6749176Z test supervisor::tests::connect_aborts_before_net_merge_when_stop_set_at_boundary ... ok
+2026-12-13T10:52:18.7061159Z test supervisor::tests::bonding_failure_is_non_fatal ... ok
+2026-12-13T10:52:18.7359100Z test supervisor::tests::connect_aborts_before_sysproxy_when_stop_set_at_boundary ... ok
+2026-12-13T10:52:18.8471747Z test supervisor::tests::connect_fails_cleanly_when_probe_is_refused ... ok
+2026-12-13T10:52:19.0187085Z test supervisor::tests::connect_after_disconnect_is_not_poisoned_by_stale_stop ... ok
+2026-12-13T10:52:19.1803146Z test supervisor::tests::connect_succeeds_reconnect_is_noop_disconnect_joins_loop ... ok
+2026-12-13T10:52:19.5431299Z test supervisor::tests::connect_waits_for_op_lock_of_in_flight_operation ... ok
+2026-12-13T10:52:20.3679895Z test supervisor::tests::connect_fails_when_a_foreign_process_owns_the_socks_port ... ok
+2026-12-13T10:52:21.3979922Z test real_service::tests::picker_switch_with_lingering_client_reconnects ... ok
+2026-12-13T10:52:21.3981508Z test supervisor::tests::disconnect_when_disconnected_is_a_noop ... ok
+2026-12-13T10:52:21.4590801Z test supervisor::tests::emergency_stop_works_while_op_lock_is_held ... ok
+2026-12-13T10:52:21.4591318Z test supervisor::tests::loopback_listen_is_enforced ... ok
+2026-12-13T10:52:21.4591788Z test supervisor::tests::probe_target_parsing ... ok
+2026-12-13T10:52:21.4592410Z test supervisor::tests::probe_target_parsing_ipv6 ... ok
+2026-12-13T10:52:23.5363238Z test real_service::tests::stream_bond_falls_back_when_daemon_unreachable ... ok
+2026-12-13T10:52:23.5364455Z test supervisor::tests::snapshot_round_trips_through_json ... ok
+2026-12-13T10:52:23.5468536Z test supervisor::tests::undo_if_stopped_reverts_effects_and_errors ... ok
+2026-12-13T10:52:23.5476096Z test supervisor::tests::write_private_is_atomic_and_private ... ok
+2026-12-13T10:52:23.5484070Z test sysproxy::tests::all_opaque_snapshot_never_deletes_or_overwrites ... ok
+2026-12-13T10:52:23.5485818Z test sysproxy::tests::corrupt_snapshot_is_err ... ok
+2026-12-13T10:52:23.5493896Z test sysproxy::tests::corrupt_snapshot_maps_to_the_fail_open_restore_plan ... ok
+2026-12-13T10:52:23.5494468Z test sysproxy::tests::restore_actions_per_tri_state ... ok
+2026-12-13T10:52:23.5501410Z test sysproxy::tests::save_snapshot_leaves_no_temp_residue ... ok
+2026-12-13T10:52:23.5502220Z test sysproxy::tests::set_plan_writes_override_verbatim_even_when_empty ... ok
+2026-12-13T10:52:23.5502692Z test sysproxy::tests::set_refusal_only_triggers_for_overwritten_opaque_values ... ok
+2026-12-13T10:52:23.5503519Z test sysproxy::tests::snapshot_absent_vs_empty_distinct ... ok
+2026-12-13T10:52:23.5510745Z test sysproxy::tests::snapshot_file_save_load_remove_roundtrip ... ok
+2026-12-13T10:52:23.5517192Z test sysproxy::tests::snapshot_file_save_never_overwrites ... ok
+2026-12-13T10:52:23.5517736Z test sysproxy::tests::snapshot_missing_fields_default ... ok
+2026-12-13T10:52:23.5518633Z test sysproxy::tests::snapshot_serde_roundtrip_incl_autoconfigurl_casing ... ok
+2026-12-13T10:52:23.5519455Z test sysproxy::tests::snapvalue_serde_tri_state_and_legacy_format ... ok
+2026-12-13T10:52:23.5520135Z test sysproxy::tests::string_write_plan_maps_each_tri_state_independently ... ok
+2026-12-13T10:52:23.5520623Z test tray::tests::cmd_ids_roundtrip ... ok
+2026-12-13T10:52:23.5521150Z test tray::tests::exit_tip_fits_nif_tip_cap ... ok
+2026-12-13T10:52:23.5521737Z test tray::tests::ico_embedded_asset_parses_with_32_entry ... ok
+2026-12-13T10:52:23.5522705Z test tray::tests::ico_prefers_exact_then_fit_then_largest ... ok
+2026-12-13T10:52:23.5523033Z test tray::tests::ico_rejects_bad_directories ... ok
+2026-12-13T10:52:23.5523432Z test tray::tests::ico_rejects_empty_and_out_of_bounds_entries ... ok
+2026-12-13T10:52:23.5523794Z test tray::tests::links_line_three_modes ... ok
+2026-12-13T10:52:23.5524455Z test tray::tests::menu_enables_connect_disconnect_by_state ... ok
+2026-12-13T10:52:23.5524996Z test tray::tests::menu_links_line_follows_config_and_snapshot ... ok
+2026-12-13T10:52:23.5525397Z test tray::tests::menu_structure_is_stable ... ok
+2026-12-13T10:52:23.5525821Z test tray::tests::state_word_and_line_cover_all_states ... ok
+2026-12-13T10:52:23.5526666Z test tray::tests::status_dump_contains_snapshot_and_raw ... ok
+2026-12-13T10:52:23.5527464Z test tray::tests::status_dump_placeholder_when_no_raw_status ... ok
+2026-12-13T10:52:23.5527815Z test tray::tests::tip_array_caps_at_127_units ... ok
+2026-12-13T10:52:23.5528424Z test tray::tests::tip_array_never_splits_a_surrogate_pair ... ok
+2026-12-13T10:52:23.5528807Z test tray::tests::tip_array_short_string_is_nul_terminated ... ok
+2026-12-13T10:52:23.5529299Z test tray::tests::tooltip_clean_is_just_the_state_line ... ok
+2026-12-13T10:52:23.5529976Z test tray::tests::tooltip_includes_error_bond_probe_snippets ... ok
+2026-12-13T10:52:23.5530412Z test tray::tests::tooltip_skips_blank_errors ... ok
+2026-12-13T10:52:23.5531170Z test tray::tests::tooltip_snippet_is_first_line_capped ... ok
+2026-12-13T10:52:23.5536681Z test tray::tests::write_status_dump_creates_dirs_and_overwrites ... ok
+2026-12-13T10:52:23.5537245Z test vless::tests::accepts_missing_flow_and_ignores_unknown_params ... ok
+2026-12-13T10:52:23.5537692Z test vless::tests::accepts_uppercase_uuid_and_sid ... ok
+2026-12-13T10:52:23.5538112Z test vless::tests::default_port_is_443_when_link_has_none ... ok
+2026-12-13T10:52:23.5538550Z test vless::tests::error_messages_do_not_echo_credentials ... ok
+2026-12-13T10:52:23.5538964Z test vless::tests::parses_bracketed_ipv6_and_custom_port ... ok
+2026-12-13T10:52:23.5539364Z test vless::tests::parses_full_reality_link ... ok
+2026-12-13T10:52:23.5540165Z test vless::tests::rejects_bad_pbk ... ok
+2026-12-13T10:52:23.5541223Z test vless::tests::rejects_bad_ports_and_empty_host ... ok
+2026-12-13T10:52:23.5541754Z test vless::tests::rejects_bad_sid ... ok
+2026-12-13T10:52:23.5542192Z test vless::tests::rejects_bad_uuid_shape ... ok
+2026-12-13T10:52:23.5542965Z test vless::tests::rejects_missing_or_non_tcp_type ... ok
+2026-12-13T10:52:23.5543453Z test vless::tests::rejects_missing_or_wrong_security ... ok
+2026-12-13T10:52:23.5543866Z test vless::tests::rejects_missing_sni ... ok
+2026-12-13T10:52:23.5544440Z test vless::tests::rejects_missing_userinfo ... ok
+2026-12-13T10:52:23.5544825Z test vless::tests::rejects_non_vless_scheme ... ok
+2026-12-13T10:52:23.5545323Z test vless::tests::rejects_unterminated_ipv6 ... ok
+2026-12-13T10:52:23.5545892Z test vless::tests::rejects_wrong_flow ... ok
+2026-12-13T10:52:23.5547308Z test vless::tests::server_block_roundtrips_camel_case_into_config ... ok
+2026-12-13T10:52:23.5548397Z test xrayconf::tests::inbounds_are_two_loopback_listeners_from_config ... ok
+2026-12-13T10:52:23.5549569Z test xrayconf::tests::outbounds_are_proxy_direct_block ... ok
+2026-12-13T10:52:23.5550672Z test xrayconf::tests::proxy_outbound_is_vless_reality_with_mux_off ... ok
+2026-12-13T10:52:23.5552963Z test xrayconf::tests::render_output_is_valid_json_matching_generate ... ok
+2026-12-13T10:52:23.5553680Z test xrayconf::tests::routing_sends_private_ips_direct_with_asis_strategy ... ok
+2026-12-13T10:52:25.3805576Z test supervisor::tests::core_death_with_restart_max_zero_fails_fast ... ok
+2026-12-13T10:52:29.4731917Z test supervisor::tests::restart_attempts_fail_spawn_and_exhaust_the_budget ... ok
+2026-12-13T10:52:31.6630622Z test supervisor::tests::core_death_with_restart_budget_recovers_exactly_once ... ok
+2026-12-13T10:52:31.6630852Z 
+2026-12-13T10:52:31.6631272Z test result: ok. 209 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.65s
+2026-12-13T10:52:31.6631453Z 
+2026-12-13T10:52:31.6640313Z [1m[92m     Running[0m unittests src/main.rs (target/debug/build/multitunnel/626195acd0de2d2f/out/multitunnel-626195acd0de2d2f)
+2026-12-13T10:52:31.6654193Z 
+2026-12-13T10:52:31.6654272Z running 10 tests
+2026-12-13T10:52:31.6656311Z test tests::args_without_config_flag_pass_through ... ok
+2026-12-13T10:52:31.6656854Z test tests::bare_launch_defaults_to_gui ... ok
+2026-12-13T10:52:31.6657197Z test tests::config_flag_equals_form_parses ... ok
+2026-12-13T10:52:31.6657590Z test tests::last_config_flag_wins_and_position_is_free ... ok
+2026-12-13T10:52:31.6657945Z test tests::config_flag_space_form_is_unchanged ... ok
+2026-12-13T10:52:31.6658239Z test tests::config_flag_without_a_path_is_an_error ... ok
+2026-12-13T10:52:31.6659382Z test tests::gui_args_never_panic ... ok
+2026-12-13T10:52:31.6674015Z test tests::write_private_writes_contents_and_leaves_no_temp_file ... ok
+2026-12-13T10:52:31.7162478Z test tests::run_bounded_returns_output_for_a_fast_child ... ok
+2026-12-13T10:52:31.9169610Z test tests::run_bounded_kills_a_slow_child_at_the_deadline ... ok
+2026-12-13T10:52:31.9169768Z 
+2026-12-13T10:52:31.9169912Z test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+2026-12-13T10:52:31.9170092Z 
+2026-12-13T10:52:31.9172455Z [1m[92m     Running[0m unittests src/bin/tray.rs (target/debug/build/multitunnel/3edfc4fe9d2fe725/out/multitunnel_tray-3edfc4fe9d2fe725)
+2026-12-13T10:52:31.9180030Z 
+2026-12-13T10:52:31.9180105Z running 0 tests
+2026-12-13T10:52:31.9180429Z 
+2026-12-13T10:52:31.9180713Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:52:31.9181006Z 
+2026-12-13T10:52:31.9182413Z [1m[92m     Running[0m tests/e2e_real_xray.rs (target/debug/build/multitunnel/4fe93162b6455bbd/out/e2e_real_xray-4fe93162b6455bbd)
+2026-12-13T10:52:31.9194036Z 
+2026-12-13T10:52:31.9194126Z running 2 tests
+2026-12-13T10:52:31.9202627Z test stream_bonding_survives_real_xray ... ok
+2026-12-13T10:52:31.9202967Z test stream_bonding_falls_back_when_daemon_absent_over_real_xray ... ok
+2026-12-13T10:52:31.9203207Z 
+2026-12-13T10:52:31.9203410Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:52:31.9203672Z 
+2026-12-13T10:52:31.9205455Z [1m[92m   Doc-tests[0m mt_app
+2026-12-13T10:52:32.5226757Z 
+2026-12-13T10:52:32.5227270Z running 0 tests
+2026-12-13T10:52:32.5228285Z 
+2026-12-13T10:52:32.5289536Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+2026-12-13T10:52:32.5289816Z 
+2026-12-13T10:52:32.5455028Z [1m[92m   Doc-tests[0m mt_bond
+2026-12-13T10:52:32.6269615Z 
+2026-12-13T10:52:32.6270116Z running 0 tests
+2026-12-13T10:52:32.6270428Z 
+2026-12-13T10:52:32.6270614Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:52:32.6270799Z 
+2026-12-13T10:52:32.6298937Z [1m[92m   Doc-tests[0m mt_engine
+2026-12-13T10:52:32.6787056Z 
+2026-12-13T10:52:32.6787433Z running 0 tests
+2026-12-13T10:52:32.6787592Z 
+2026-12-13T10:52:32.6787823Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:52:32.6788011Z 
+2026-12-13T10:52:32.6814536Z [1m[92m   Doc-tests[0m mt_links
+2026-12-13T10:52:32.7289423Z 
+2026-12-13T10:52:32.7289869Z running 0 tests
+2026-12-13T10:52:32.7290036Z 
+2026-12-13T10:52:32.7290395Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:52:32.7290585Z 
+2026-12-13T10:52:32.7317658Z [1m[92m   Doc-tests[0m mt_m3
+2026-12-13T10:52:32.7777304Z 
+2026-12-13T10:52:32.7777629Z running 0 tests
+2026-12-13T10:52:32.7779110Z 
+2026-12-13T10:52:32.7779359Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:52:32.7779631Z 
+2026-12-13T10:52:32.7804039Z [1m[92m   Doc-tests[0m mt_net
+2026-12-13T10:52:32.8495707Z 
+2026-12-13T10:52:32.8496809Z running 0 tests
+2026-12-13T10:52:32.8496944Z 
+2026-12-13T10:52:32.8497111Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:52:32.8497303Z 
+2026-12-13T10:52:32.8525295Z [1m[92m   Doc-tests[0m mt_platform
+2026-12-13T10:52:32.9044132Z 
+2026-12-13T10:52:32.9044756Z running 0 tests
+2026-12-13T10:52:32.9044913Z 
+2026-12-13T10:52:32.9045399Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:52:32.9045590Z 
+2026-12-13T10:52:32.9072053Z [1m[92m   Doc-tests[0m mt_service
+2026-12-13T10:52:32.9728315Z 
+2026-12-13T10:52:32.9728766Z running 0 tests
+2026-12-13T10:52:32.9728924Z 
+2026-12-13T10:52:32.9729172Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:52:32.9729373Z 
+2026-12-13T10:52:32.9754303Z [1m[92m   Doc-tests[0m multitunnel
+2026-12-13T10:52:33.1029303Z 
+2026-12-13T10:52:33.1029817Z running 0 tests
+2026-12-13T10:52:33.1029993Z 
+2026-12-13T10:52:33.1030471Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:52:33.1030662Z 
+2026-12-13T10:52:33.1167114Z ##[group]Run cargo test -p iced_graphics -p iced_tiny_skia --lib
+2026-12-13T10:52:33.1167399Z [36;1mcargo test -p iced_graphics -p iced_tiny_skia --lib[0m
+2026-12-13T10:52:33.1193943Z shell: /usr/bin/bash -e {0}
+2026-12-13T10:52:33.1194092Z env:
+2026-12-13T10:52:33.1194212Z   CARGO_HOME: /home/runner/.cargo
+2026-12-13T10:52:33.1194357Z   CARGO_INCREMENTAL: 0
+2026-12-13T10:52:33.1194488Z   CARGO_TERM_COLOR: always
+2026-12-13T10:52:33.1194620Z   CACHE_ON_FAILURE: false
+2026-12-13T10:52:33.1194749Z ##[endgroup]
+2026-12-13T10:52:33.2305124Z [1m[92m   Compiling[0m iced_graphics v0.13.0 (/home/runner/work/MultiTunnel/MultiTunnel/vendor/iced_graphics)
+2026-12-13T10:52:33.2305586Z [1m[92m   Compiling[0m iced_tiny_skia v0.13.0 (/home/runner/work/MultiTunnel/MultiTunnel/vendor/iced_tiny_skia)
+2026-12-13T10:52:33.7584998Z [1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 0.62s
+2026-12-13T10:52:33.7752614Z [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/iced_graphics/ad6647161bfc24bb/out/iced_graphics-ad6647161bfc24bb)
+2026-12-13T10:52:33.7762990Z 
+2026-12-13T10:52:33.7763095Z running 1 test
+2026-12-13T10:52:33.7764836Z test damage::multitunnel_tests::group_survives_nan_and_infinite_rectangles ... ok
+2026-12-13T10:52:33.7765115Z 
+2026-12-13T10:52:33.7765252Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:52:33.7765426Z 
+2026-12-13T10:52:33.7767068Z [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/iced_tiny_skia/e592854d40d791a8/out/iced_tiny_skia-e592854d40d791a8)
+2026-12-13T10:52:33.7779900Z 
+2026-12-13T10:52:33.7779983Z running 5 tests
+2026-12-13T10:52:33.7782773Z test layer::multitunnel_tests::cached_damage_is_reported_in_absolute_space ... ok
+2026-12-13T10:52:33.7783163Z test multitunnel_tests::clip_mapping_agrees_with_group_transform ... ok
+2026-12-13T10:52:33.7783445Z test multitunnel_tests::group_transform_identity_at_scale_one ... ok
+2026-12-13T10:52:33.7783757Z test layer::multitunnel_tests::group_damage_is_reported_in_absolute_space ... ok
+2026-12-13T10:52:33.7784046Z test multitunnel_tests::group_transform_scales_the_offset_too ... ok
+2026-12-13T10:52:33.7784210Z 
+2026-12-13T10:52:33.7784549Z test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-13T10:52:33.7784816Z 
+2026-12-13T10:52:33.8471011Z ##[group]Run cargo run -q --bin multitunnel -- gui --smoke
+2026-12-13T10:52:33.8471353Z [36;1mcargo run -q --bin multitunnel -- gui --smoke[0m
+2026-12-13T10:52:33.8497566Z shell: /usr/bin/bash -e {0}
+2026-12-13T10:52:33.8497705Z env:
+2026-12-13T10:52:33.8497824Z   CARGO_HOME: /home/runner/.cargo
+2026-12-13T10:52:33.8497966Z   CARGO_INCREMENTAL: 0
+2026-12-13T10:52:33.8498089Z   CARGO_TERM_COLOR: always
+2026-12-13T10:52:33.8498220Z   CACHE_ON_FAILURE: false
+2026-12-13T10:52:33.8498350Z ##[endgroup]
+2026-12-13T10:52:42.8657508Z gui smoke ok: 6 ticks, 0 events, 6 views
+2026-12-13T10:52:42.8743733Z Post job cleanup.
+2026-12-13T10:52:42.9493703Z Cache up-to-date.
+2026-12-13T10:52:42.9611650Z Post job cleanup.
+2026-12-13T10:52:43.0176757Z [command]/usr/bin/git version
+2026-12-13T10:52:43.0209060Z git version 2.56.1
+2026-12-13T10:52:43.0234032Z Temporarily overriding HOME='/home/runner/work/_temp/70c1a8b7-6ac0-4ec3-ac70-571d4e4c210b' before making global git config changes
+2026-12-13T10:52:43.0234755Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-13T10:52:43.0236129Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/MultiTunnel/MultiTunnel
+2026-12-13T10:52:43.0267198Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-13T10:52:43.0295209Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-13T10:52:43.0555041Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-13T10:52:43.0588960Z http.https://github.com/.extraheader
+2026-12-13T10:52:43.0596253Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-13T10:52:43.0626493Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-13T10:52:43.0865737Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-13T10:52:43.0893988Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-13T10:52:43.1223838Z Cleaning up orphan processes
+2026-12-13T10:52:43.1470398Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
