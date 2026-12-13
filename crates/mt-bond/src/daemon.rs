@@ -159,6 +159,24 @@ fn compression_stats_interval() -> Option<Duration> {
     (secs > 0).then(|| Duration::from_secs(secs))
 }
 
+/// E74 (diagnostic log cleanup): the per-chunk `UP:`/`DOWN:` pump lines
+/// are throughput-proportional debug tracing, not operational events —
+/// at line rate they flood the daemon stderr (observed: thousands of
+/// lines per minute on a live bond). They are gated behind
+/// `MT_BOND_PUMP_DEBUG=1` (default OFF). Failure- and session-shaped
+/// lines (write failures, EOFs, termination, channel close) stay
+/// unconditional so genuine operational errors are never suppressed,
+/// and the `MT_COMPRESSION_STATS_SECS` aggregate stats lines are
+/// untouched.
+fn pump_debug_flag(var: Option<&str>) -> bool {
+    matches!(var.map(str::trim), Some("1") | Some("true") | Some("yes"))
+}
+
+fn pump_debug() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| pump_debug_flag(std::env::var("MT_BOND_PUMP_DEBUG").ok().as_deref()))
+}
+
 fn format_compression_stats_line(snaps: &[crate::compression::CompressionSnapshot]) -> String {
     use crate::compression::{BondCompression, DirectionStatsSnapshot};
     let sum = |f: fn(&DirectionStatsSnapshot) -> u64, recv: bool| -> u64 {
@@ -406,7 +424,9 @@ async fn session_pump(
                 msg = rx.recv() => {
                     match msg {
                         Some(Inbound::Data(bytes)) => {
-                            eprintln!("UP: received DATA {} bytes", bytes.len());
+                            if pump_debug() {
+                                eprintln!("UP: received DATA {} bytes", bytes.len());
+                            }
                             up_session.account_read(bytes.len());
                             let tw = target_write.as_mut().expect("target write side");
                             // E68 R1: race the write against level-triggered
@@ -435,7 +455,9 @@ async fn session_pump(
                                 }
                                 return CloseReason::Error;
                             }
-                            eprintln!("UP: write_all ok");
+                            if pump_debug() {
+                                eprintln!("UP: write_all ok");
+                            }
                         }
                         Some(Inbound::Opened(_)) => continue,
                         Some(Inbound::Eof(reason)) => {
@@ -475,7 +497,9 @@ async fn session_pump(
                 while let Ok(msg) = rx.try_recv() {
                     match msg {
                         Inbound::Data(bytes) => {
-                            eprintln!("UP: draining DATA {} bytes", bytes.len());
+                            if pump_debug() {
+                                eprintln!("UP: draining DATA {} bytes", bytes.len());
+                            }
                             up_session.account_read(bytes.len());
                             let tw = target_write.as_mut().expect("target write side");
                             let write_res = if *terminated_rx.borrow() {
@@ -500,7 +524,9 @@ async fn session_pump(
                                 }
                                 return CloseReason::Error;
                             }
-                            eprintln!("UP: draining write_all ok");
+                            if pump_debug() {
+                                eprintln!("UP: draining write_all ok");
+                            }
                         }
                         Inbound::Opened(_) => continue,
                         Inbound::Eof(reason) => {
@@ -548,7 +574,9 @@ async fn session_pump(
                         break CloseReason::Error;
                     }
                     Ok(n) => {
-                        eprintln!("DOWN: read {} bytes from target", n);
+                        if pump_debug() {
+                            eprintln!("DOWN: read {} bytes from target", n);
+                        }
                         if down_endpoint
                             .send_data(&down_session, &buf[..n])
                             .await
@@ -1491,6 +1519,20 @@ pub(crate) mod ordering_probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// E74 log cleanup: only explicit opt-in values enable the
+    /// per-chunk pump debug lines; unset/0/garbage stay silent.
+    #[test]
+    fn pump_debug_flag_parsing() {
+        assert!(!pump_debug_flag(None));
+        assert!(!pump_debug_flag(Some("")));
+        assert!(!pump_debug_flag(Some("0")));
+        assert!(!pump_debug_flag(Some("false")));
+        assert!(!pump_debug_flag(Some("random")));
+        assert!(pump_debug_flag(Some("1")));
+        assert!(pump_debug_flag(Some("true")));
+        assert!(pump_debug_flag(Some(" yes ")));
+    }
 
     /// E73 Track B: the aggregate stats line sums endpoint snapshots
     /// across bonds, counts negotiated bonds, and carries no session

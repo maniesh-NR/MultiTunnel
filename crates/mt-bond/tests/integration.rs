@@ -1445,11 +1445,19 @@ async fn compression_adaptive_auto_negotiates_zstd() {
         "auto prefers zstd"
     );
     assert!(neg.adaptive);
+    // E74 adaptive startup: the first offer rides the first sweeper
+    // ping BEFORE any traffic has flowed, so it carries RATE_UNKNOWN
+    // and the server starts in the conservative low-cost band
+    // (ceiling 1), not the slow-link ceiling 10. (Pre-E74 this
+    // asserted 10 from rate 0.)
     assert_eq!(
-        neg.up.max_level, 10,
-        "rate 0 at verify -> slow-link ceiling"
+        neg.up.max_level, 1,
+        "RATE_UNKNOWN at first offer -> low-cost ceiling"
     );
-    assert_eq!(neg.up.init_level, 3, "adaptive init level");
+    assert_eq!(
+        neg.up.init_level, 1,
+        "adaptive init level clamped to ceiling"
+    );
 
     echo_roundtrip(&bond, echo, &compressible_blob(256 * 1024)).await;
     bond.shutdown();
@@ -1505,6 +1513,11 @@ struct MitmCtl {
     fired_corrupt_open: Arc<AtomicBool>,
     armed_replay_data: Arc<AtomicBool>,
     fired_replay_data: Arc<AtomicBool>,
+    /// E74: while armed, ALL client->server ACK frames are dropped
+    /// (persistent, not one-shot) — simulates a peer that never
+    /// acknowledges, to prove Error CLOSE promptness does not depend
+    /// on the E58 confirmation window.
+    armed_drop_acks: Arc<AtomicBool>,
 }
 
 async fn spawn_mitm_proxy(daemon: std::net::SocketAddr, ctl: MitmCtl) -> std::net::SocketAddr {
@@ -1567,6 +1580,11 @@ async fn spawn_mitm_proxy(daemon: std::net::SocketAddr, ctl: MitmCtl) -> std::ne
                     let replay = frame.kind == mt_bond::Kind::Data
                         && ctl.armed_replay_data.load(Ordering::SeqCst)
                         && !ctl.fired_replay_data.swap(true, Ordering::SeqCst);
+                    if frame.kind == mt_bond::Kind::Ack
+                        && ctl.armed_drop_acks.load(Ordering::SeqCst)
+                    {
+                        continue; // drop: peer never sees our ACKs
+                    }
                     let bytes = frame.encode_to_vec();
                     if up_write.write_all(&bytes).await.is_err() {
                         return;
@@ -1631,15 +1649,13 @@ async fn e73_mitm_corrupt_data_fails_session_bond_survives() {
     let payload = compressible_blob(64 * 1024);
     let _ = stream.write_all(&payload).await;
     let mut received = Vec::new();
-    // Bound rationale: the peer's Error CLOSE is sent only after the
-    // E58 flush-confirmation window (`CLOSE_GRACE_TIMEOUT` = 30 s), so
-    // under loaded CI runners the error can legitimately surface
-    // after ~30 s. A 10 s bound here flaked on windows CI (PR #30 run:
-    // server error-closed, client read still pending at 10 s) even
-    // though the code path behaved as designed. 45 s covers the
-    // grace expiry plus delivery beats; healthy runs return in ~1 s.
+    // Bound rationale: E74 makes terminal Error closes prompt (they no
+    // longer wait out the 30 s `CLOSE_GRACE_TIMEOUT` confirmation
+    // window — see flush_then_close), so 20 s is generous headroom
+    // over the 10 s stall watchdog while staying well under the 30 s
+    // grace that produced the PR #30 CI flake at a 10 s bound.
     let read_res =
-        tokio::time::timeout(Duration::from_secs(45), stream.read_to_end(&mut received)).await;
+        tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut received)).await;
     assert!(
         ctl.fired_corrupt_data.load(Ordering::SeqCst),
         "MITM corruption never fired — test would be vacuous"
@@ -1686,10 +1702,9 @@ async fn e73_mitm_open_bind_mismatch_never_reaches_target() {
     let mut stream = bond.connect(&tcp_target(echo)).await.expect("bond connect");
     let _ = stream.write_all(&compressible_blob(16 * 1024)).await;
     let mut received = Vec::new();
-    // Same 45 s bound as A1: the Error CLOSE delivery is bounded by
-    // the 30 s `CLOSE_GRACE_TIMEOUT` flush window by design.
+    // Same 20 s bound as A1 (E74: Error CLOSE is prompt by design).
     let read_res =
-        tokio::time::timeout(Duration::from_secs(45), stream.read_to_end(&mut received)).await;
+        tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut received)).await;
     assert!(
         ctl.fired_corrupt_open.load(Ordering::SeqCst),
         "MITM OPEN corruption never fired — test would be vacuous"
@@ -1714,6 +1729,58 @@ async fn e73_mitm_open_bind_mismatch_never_reaches_target() {
     bond.shutdown();
 }
 
+/// E74 §7 red/green: with the peer's ACKs permanently dropped (so the
+/// E58 confirmation boundary can NEVER be reached), a corrupt-DATA
+/// session must still receive its terminal Error close PROMPTLY —
+/// well under the 30 s `CLOSE_GRACE_TIMEOUT`. On pre-fix code this
+/// test times out (red): flush_then_close waited out the whole grace
+/// window before sending CLOSE(Error). With the scoped fix the CLOSE
+/// is sent immediately after one best-effort replay pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e74_mitm_error_close_prompt_despite_dropped_acks() {
+    let ctl = MitmCtl::default();
+    let (bond, _guard) = mitm_bond(&ctl).await;
+    let echo = spawn_echo().await;
+
+    ctl.armed_corrupt_data.store(true, Ordering::SeqCst);
+    ctl.armed_drop_acks.store(true, Ordering::SeqCst);
+    let mut stream = bond.connect(&tcp_target(echo)).await.expect("bond connect");
+    let payload = compressible_blob(64 * 1024);
+    let _ = stream.write_all(&payload).await;
+    let mut received = Vec::new();
+    let t0 = std::time::Instant::now();
+    // 15 s bound: > 10 s stall watchdog, << 30 s grace (red on pre-fix).
+    let read_res =
+        tokio::time::timeout(Duration::from_secs(15), stream.read_to_end(&mut received)).await;
+    let elapsed = t0.elapsed();
+    assert!(
+        ctl.fired_corrupt_data.load(Ordering::SeqCst),
+        "MITM corruption never fired — test would be vacuous"
+    );
+    assert!(
+        payload.starts_with(&received),
+        "received {} bytes are not a payload prefix",
+        received.len()
+    );
+    match read_res {
+        Ok(Err(_)) => {}
+        other => panic!(
+            "corrupt DATA session must fail closed with an error, got {other:?} ({} bytes)",
+            received.len()
+        ),
+    }
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "Error CLOSE took {elapsed:?} — confirmation window not skipped (pre-E74 behavior)"
+    );
+    println!("e74 error-close promptness: {elapsed:?}");
+
+    // Bond survives; with ACKs flowing again a fresh session works.
+    ctl.armed_drop_acks.store(false, Ordering::SeqCst);
+    echo_roundtrip(&bond, echo, &compressible_blob(32 * 1024)).await;
+    bond.shutdown();
+}
+
 /// A4: an encoded DATA frame replayed verbatim in transit is
 /// delivered EXACTLY ONCE (replay/reorder ownership is codec-blind):
 /// the echo roundtrip is byte-exact despite the duplicate frame.
@@ -1731,5 +1798,343 @@ async fn e73_mitm_encoded_replay_delivered_exactly_once() {
     );
     // And the bond is still healthy for ordinary traffic afterwards.
     echo_roundtrip(&bond, echo, &compressible_blob(32 * 1024)).await;
+    bond.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// E74 §6: bounded carrier-kill stall reproduction (S19-family watchlist).
+// ---------------------------------------------------------------------------
+
+/// A link whose already-created carrier sockets can be force-shutdown
+/// on demand with a REAL FIN (`shutdown(Both)` on a held std clone) —
+/// exactly the E73 soak `KillableLink` mechanism and exactly what an
+/// adapter process death does to its TCP connection: both peers see
+/// EOF/RST immediately. Streams dialed AFTER the kill (respawns) are
+/// clean.
+struct KillableLink {
+    name: &'static str,
+    daemon: std::net::SocketAddr,
+    dials: Arc<AtomicUsize>,
+    held: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>>,
+}
+
+impl KillableLink {
+    fn new(name: &'static str, daemon: std::net::SocketAddr) -> Arc<Self> {
+        Arc::new(Self {
+            name,
+            daemon,
+            dials: Arc::new(AtomicUsize::new(0)),
+            held: Arc::new(std::sync::Mutex::new(Vec::new())),
+        })
+    }
+    fn kill_all(&self) {
+        let mut hs = self.held.lock().unwrap();
+        for h in hs.drain(..) {
+            let _ = h.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Outbound for KillableLink {
+    fn name(&self) -> &str {
+        self.name
+    }
+    async fn connect(&self, _target: &TargetAddr) -> anyhow::Result<ProxyStream> {
+        self.dials.fetch_add(1, Ordering::SeqCst);
+        // std first (clone while blocking-mode), then hand the original
+        // to tokio — the soak HoldingLink pattern verbatim.
+        let std_stream = std::net::TcpStream::connect(self.daemon)?;
+        let held_clone = std_stream.try_clone()?;
+        std_stream.set_nonblocking(true)?;
+        let stream = tokio::net::TcpStream::from_std(std_stream)?;
+        self.held.lock().unwrap().push(held_clone);
+        Ok(Box::new(stream))
+    }
+    async fn probe(&self, _t: &TargetAddr) -> anyhow::Result<Duration> {
+        let s = tokio::net::TcpStream::connect(self.daemon).await?;
+        drop(s);
+        Ok(Duration::from_millis(1))
+    }
+}
+
+/// Throttled echo: stretches a transfer so a mid-transfer kill lands
+/// while frames are in flight.
+async fn spawn_slow_echo(chunk: usize, delay: Duration) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; chunk];
+                loop {
+                    match stream.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if stream.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                            tokio::time::sleep(delay).await;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+/// E74 §6 bounded repro: negotiated zstd bond over two killable links;
+/// mid-transfer REAL-FIN kill of link A (the exact E73 soak mechanism
+/// that stalled ~5/~9 in manual mode: `shutdown(Both)` on every held
+/// carrier socket). The CORRECT behavior: both peers see EOF
+/// immediately, carrier death is detected, stranded frames replay onto
+/// link B, A respawns, and the transfer completes byte-exact well under
+/// the 10 s stall watchdog (bound 25 s also covers the worst-case
+/// respawn+verify cycle). A Stall close at ~10 s here reproduces the
+/// E73 observation as a material defect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e74_carrier_kill_recovers_bounded() {
+    let caps = mt_bond::compression::parse_server_caps("auto").unwrap();
+    let (daemon_addr, _guard) = spawn_daemon_caps(caps).await;
+    let echo = spawn_slow_echo(64 * 1024, Duration::from_millis(15)).await;
+
+    let link_a = KillableLink::new("A", daemon_addr);
+    let link_b = KillableLink::new("B", daemon_addr);
+    let dials_a = Arc::clone(&link_a.dials);
+    let dials_b = Arc::clone(&link_b.dials);
+    let links: Vec<Arc<dyn Outbound>> = vec![link_a.clone(), link_b.clone()];
+    let bond = Arc::new(BondOutbound::with_policy_and_compression(
+        links,
+        merge_target(daemon_addr),
+        mt_net::MergePolicy::RoundRobin,
+        mt_bond::CompressionRequest {
+            enabled: true,
+            pref: Some(mt_bond::CodecKind::Zstd),
+            adaptive: false,
+            slider: 80,
+        },
+    ));
+    bond.ensure_carriers(Duration::from_secs(5))
+        .await
+        .expect("carriers established");
+    let state = wait_for_bond_state(&bond).await;
+    assert!(
+        state.negotiated().is_some(),
+        "zstd must negotiate: {state:?}"
+    );
+
+    let payload = compressible_blob(2 * 1024 * 1024);
+    let bond2 = Arc::clone(&bond);
+    let payload2 = payload.clone();
+    let transfer = tokio::spawn(async move {
+        let mut s = bond2.connect(&tcp_target(echo)).await?;
+        s.write_all(&payload2).await?;
+        s.shutdown().await?;
+        let mut got = Vec::with_capacity(payload2.len());
+        s.read_to_end(&mut got).await?;
+        Ok::<Vec<u8>, anyhow::Error>(got)
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    link_a.kill_all();
+    let t0 = std::time::Instant::now();
+    let res = tokio::time::timeout(Duration::from_secs(25), transfer)
+        .await
+        .expect("transfer must not hang past 25 s (stall watchdog is 10 s)")
+        .expect("transfer task panicked");
+    let elapsed = t0.elapsed();
+    match res {
+        Ok(got) => {
+            assert_eq!(got, payload, "carrier-kill transfer: content mismatch");
+            println!(
+                "e74 carrier-kill recovered in {elapsed:?} dials_a={} dials_b={}",
+                dials_a.load(Ordering::SeqCst),
+                dials_b.load(Ordering::SeqCst)
+            );
+        }
+        Err(e) => panic!(
+            "carrier-kill transfer FAILED after {elapsed:?}: {e} (dials_a={} dials_b={})",
+            dials_a.load(Ordering::SeqCst),
+            dials_b.load(Ordering::SeqCst)
+        ),
+    }
+    // Post-kill health on the same bond.
+    echo_roundtrip(&bond, echo, &compressible_blob(64 * 1024)).await;
+    bond.shutdown();
+}
+
+/// Half-open variant (socket left OPEN, peer sees nothing — a true
+/// network partition, NOT a process kill): every poll on the stream
+/// errors locally while the OS socket lingers.
+struct HalfOpenStream {
+    inner: ProxyStream,
+    armed: Arc<AtomicBool>,
+}
+
+impl tokio::io::AsyncRead for HalfOpenStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if self.armed.load(Ordering::SeqCst) {
+            return std::task::Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "half-open: injected poll error (socket left open)",
+            )));
+        }
+        std::pin::Pin::new(&mut *self.inner).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for HalfOpenStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        data: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        if self.armed.load(Ordering::SeqCst) {
+            return std::task::Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "half-open: injected poll error (socket left open)",
+            )));
+        }
+        std::pin::Pin::new(&mut *self.inner).poll_write(cx, data)
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut *self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(())) // fake: socket stays open
+    }
+}
+
+struct HalfOpenLink {
+    name: &'static str,
+    daemon: std::net::SocketAddr,
+    dials: Arc<AtomicUsize>,
+    arms: Arc<std::sync::Mutex<Vec<Arc<AtomicBool>>>>,
+}
+
+impl HalfOpenLink {
+    fn new(name: &'static str, daemon: std::net::SocketAddr) -> Arc<Self> {
+        Arc::new(Self {
+            name,
+            daemon,
+            dials: Arc::new(AtomicUsize::new(0)),
+            arms: Arc::new(std::sync::Mutex::new(Vec::new())),
+        })
+    }
+    fn kill_all(&self) {
+        for a in self.arms.lock().unwrap().iter() {
+            a.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Outbound for HalfOpenLink {
+    fn name(&self) -> &str {
+        self.name
+    }
+    async fn connect(&self, _target: &TargetAddr) -> anyhow::Result<ProxyStream> {
+        self.dials.fetch_add(1, Ordering::SeqCst);
+        let armed = Arc::new(AtomicBool::new(false));
+        self.arms.lock().unwrap().push(Arc::clone(&armed));
+        let s = tokio::net::TcpStream::connect(self.daemon).await?;
+        Ok(Box::new(HalfOpenStream {
+            inner: Box::new(s),
+            armed,
+        }))
+    }
+    async fn probe(&self, _t: &TargetAddr) -> anyhow::Result<Duration> {
+        let s = tokio::net::TcpStream::connect(self.daemon).await?;
+        drop(s);
+        Ok(Duration::from_millis(1))
+    }
+}
+
+/// E74 §6 classification, half-open case: when the carrier socket
+/// lingers without FIN (true partition), the PEER-side carrier stays
+/// alive until PONG_TIMEOUT (20 s), so downstream frames stranded on it
+/// cannot be replayed before the client's STALL_TIMEOUT (10 s) fires.
+/// The designed contract is a BOUNDED fail-closed: the session errors
+/// out at ~10 s (never hangs), with the stall reason. This test pins
+/// that bound (red if the stall ever stops firing; red if it exceeds
+/// 15 s). Not a data-integrity defect — real carrier death (FIN) is
+/// covered by e74_carrier_kill_recovers_bounded above.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e74_carrier_halfopen_fails_closed_bounded() {
+    let caps = mt_bond::compression::parse_server_caps("auto").unwrap();
+    let (daemon_addr, _guard) = spawn_daemon_caps(caps).await;
+    let echo = spawn_slow_echo(64 * 1024, Duration::from_millis(15)).await;
+
+    let link_a = HalfOpenLink::new("A", daemon_addr);
+    let link_b = HalfOpenLink::new("B", daemon_addr);
+    let dials_a = Arc::clone(&link_a.dials);
+    let links: Vec<Arc<dyn Outbound>> = vec![link_a.clone(), link_b.clone()];
+    let bond = Arc::new(BondOutbound::with_policy_and_compression(
+        links,
+        merge_target(daemon_addr),
+        mt_net::MergePolicy::RoundRobin,
+        mt_bond::CompressionRequest {
+            enabled: true,
+            pref: Some(mt_bond::CodecKind::Zstd),
+            adaptive: false,
+            slider: 80,
+        },
+    ));
+    bond.ensure_carriers(Duration::from_secs(5))
+        .await
+        .expect("carriers established");
+    wait_for_bond_state(&bond).await;
+
+    let payload = compressible_blob(2 * 1024 * 1024);
+    let bond2 = Arc::clone(&bond);
+    let payload2 = payload.clone();
+    let transfer = tokio::spawn(async move {
+        let mut s = bond2.connect(&tcp_target(echo)).await?;
+        s.write_all(&payload2).await?;
+        s.shutdown().await?;
+        let mut got = Vec::with_capacity(payload2.len());
+        s.read_to_end(&mut got).await?;
+        Ok::<Vec<u8>, anyhow::Error>(got)
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    link_a.kill_all();
+    let t0 = std::time::Instant::now();
+    // Bounded fail-closed: stall watchdog is 10 s; 15 s bound gives
+    // sweeper-cadence headroom. Pre-E58 this could hang much longer.
+    let res = tokio::time::timeout(Duration::from_secs(15), transfer)
+        .await
+        .expect("half-open carrier must fail closed within 15 s, not hang");
+    let elapsed = t0.elapsed();
+    match res {
+        Ok(Err(e)) => {
+            let msg = format!("{e}");
+            assert!(
+                msg.contains("stalled") || msg.contains("closed") || msg.contains("link"),
+                "expected a stall/close error, got: {msg}"
+            );
+            println!(
+                "e74 half-open failed closed as designed in {elapsed:?} ({msg}) dials_a={}",
+                dials_a.load(Ordering::SeqCst)
+            );
+        }
+        other => panic!(
+            "half-open transfer must fail closed, got {other:?} after {elapsed:?} (dials_a={})",
+            dials_a.load(Ordering::SeqCst)
+        ),
+    }
+    assert!(elapsed < Duration::from_secs(15));
     bond.shutdown();
 }
