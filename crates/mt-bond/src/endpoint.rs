@@ -3199,6 +3199,126 @@ mod scheduling_tests {
         );
     }
 
+    /// E73 Track A3: a session's compression snapshot is immutable
+    /// after creation. Bond-level state transitions (negotiated
+    /// install, terminal unsupported install) never retroactively
+    /// change an existing session's snapshot, chunk cap, or encoding
+    /// — a session created pre-negotiation stays byte-identical
+    /// legacy; a negotiated session stays negotiated (first-wins
+    /// bond state can never downgrade it either).
+    #[test]
+    fn e73_session_snapshot_immutable_after_creation() {
+        let req = CompressionRequest {
+            enabled: true,
+            pref: Some(compression::CodecKind::Zstd),
+            adaptive: false,
+            slider: 80,
+        };
+        let ep = Endpoint::client_with_policy_compression(
+            77,
+            Vec::new(),
+            mt_net::TargetAddr {
+                host: mt_net::Host::Domain("example.com".into()),
+                port: 443,
+            },
+            mt_net::MergePolicy::RoundRobin,
+            req,
+        );
+        assert!(ep.comp_state().is_pending());
+
+        // Session created BEFORE negotiation settles: legacy snapshot.
+        let legacy = Session::new(1);
+        assert_eq!(legacy.comp_snapshot(), Negotiated::legacy());
+        assert_eq!(legacy.chunk_cap(), frame::MAX_PAYLOAD);
+
+        let zdir = compression::DirCfg::new(Some(compression::CodecKind::Zstd), 10, 10, false, 1);
+        let neg = Negotiated {
+            up: zdir,
+            down: zdir,
+            adaptive: false,
+        };
+        ep.install_comp_negotiated(neg);
+        assert_eq!(ep.comp_state(), BondCompression::Negotiated(neg));
+
+        // The pre-negotiation session is untouched: same snapshot,
+        // same chunk cap, still encodes legacy-verbatim (no discr.).
+        assert_eq!(legacy.comp_snapshot(), Negotiated::legacy());
+        assert_eq!(legacy.chunk_cap(), frame::MAX_PAYLOAD);
+        let payload = vec![b'a'; 4096];
+        assert_eq!(ep.encode_session_payload(&legacy, &payload), payload);
+
+        // A negotiated session keeps its snapshot even if a terminal
+        // unsupported install is attempted afterwards (first-wins).
+        let modern = Session::with_compression(2, neg);
+        ep.install_comp_unsupported(BondCompression::REASON_LEGACY_ECHO);
+        assert_eq!(ep.comp_state(), BondCompression::Negotiated(neg));
+        assert_eq!(modern.comp_snapshot(), neg);
+        assert_eq!(modern.chunk_cap(), frame::MAX_PAYLOAD - 1);
+        let wire = ep.encode_session_payload(&modern, &payload);
+        assert_eq!(wire.first().copied(), Some(compression::ID_ZSTD));
+        assert_eq!(
+            compression::decode_wire_payload(wire, Some(compression::CodecKind::Zstd)).unwrap(),
+            payload
+        );
+        // And the legacy session STILL encodes verbatim afterwards.
+        assert_eq!(ep.encode_session_payload(&legacy, &payload), payload);
+    }
+
+    /// E73 Track A6: a legacy (pre-E72) peer echoes the offer-bearing
+    /// PING payload back verbatim as PONG. The real PONG handler must
+    /// NOT mistake that echo for an ACCEPT or a DECLINE — the bond
+    /// stays Pending until the documented 15 s first-offer expiry
+    /// terminalizes it as REASON_LEGACY_ECHO.
+    #[tokio::test]
+    async fn e73_legacy_echo_pong_never_installs_negotiation() {
+        let req = CompressionRequest {
+            enabled: true,
+            pref: None,
+            adaptive: true,
+            slider: 50,
+        };
+        let ep = Endpoint::client_with_policy_compression(
+            98,
+            Vec::new(),
+            mt_net::TargetAddr {
+                host: mt_net::Host::Domain("example.com".into()),
+                port: 443,
+            },
+            mt_net::MergePolicy::RoundRobin,
+            req,
+        );
+        assert!(
+            ep.comp_state().is_pending(),
+            "enabled request starts Pending"
+        );
+        let offer = ep.current_offer(0).expect("offer while pending");
+        // Shape of the legacy echo: 16-byte ping base + offer ext,
+        // returned byte-for-byte inside a PONG.
+        let mut echo = vec![0u8; 16];
+        echo.extend_from_slice(&compression::offer_ext_bytes(&offer));
+        assert!(matches!(
+            compression::parse_ping_ext(&echo),
+            Some(compression::PingExt::Offer(_))
+        ));
+        let pong = Frame::control(Kind::Pong, 98, 7, echo);
+        ep.handle_frame(0, pong).await.unwrap();
+        assert!(
+            ep.comp_state().is_pending(),
+            "plain legacy echo must neither negotiate nor decline"
+        );
+        // Expiry (first-offer stamp aged past 15 s) terminalizes it.
+        {
+            let mut slot = lock(&ep.last_offer);
+            let (offer, _) = *slot.as_ref().unwrap();
+            *slot = Some((offer, Instant::now() - Duration::from_secs(16)));
+        }
+        ep.check_comp_offer_expiry();
+        assert_eq!(
+            ep.comp_state(),
+            BondCompression::Unsupported(BondCompression::REASON_LEGACY_ECHO)
+        );
+    }
+
     #[test]
     fn failover_takes_the_first_live_carrier() {
         let slots = [slot(0, 900_000, 0), slot(1, 0, 0), slot(2, 0, 0)];
