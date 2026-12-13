@@ -1209,3 +1209,47 @@ carry forward into every subsequent compression execution. Open owner
 decisions recorded: placement scope confirmation, reconnect behavior
 on setting change, global vs per-profile persistence, final
 security-warning wording.
+
+## D43 - Native compression prototype: revised operating cap + LZ4 binding decision (Execution 71, 2026-12-13)
+
+**Context.** E71 executed the authorized experimental-only native
+prototyping under D42: a standalone Rust prototype crate (checkpoint +
+`backup/execution-71`; NOT a workspace member, zero production
+code/wire/dependency/version changes) exercising negotiation, framing,
+bypass, decoder caps, replay, config and telemetry, plus native
+benchmarks at real mt-bond DATA-block sizes (`MAX_PAYLOAD` = 16 KiB;
+128-row CSV; E70 Python results treated as priors, not substitutes).
+Evidence: `docs/research/2026-12-13-native-compression-prototype.md`
+plus the E71 backup/checkpoint package. Independent Track E
+security/transport review: GO-WITH-FIXES; its 3 P1s were closed in the
+prototype and re-verified (23/23 tests, fmt + clippy clean).
+
+**Decision.** CONDITIONAL GO stands (unchanged from D42) for a future
+separately authorized limited implementation, with two revisions to
+E70 assumptions: (1) **Zstandard operating cap 10** at ≤16 KiB blocks
+replaces the E70 ceiling 13 as the slider top band (native: level 7 is
+the slow-link optimum at 16 KiB, 10 ties, 13 already loses end-to-end
+at 3.3 ms/block text; @100 Mbps level 13 measures +171% vs raw). The
+envelope (≥50 Mbps → fastest only; CPU step-downs; ≥85% stored-only;
+NaN fail-closed) is validated as mandatory and must bind at encode
+time, not advise. (2) **LZ4 binding is an open owner/gate decision**:
+pure-Rust `lz4_flex` block framing measured excellently as a single
+effort point (581 MB/s, 27 µs/block @16 KiB) but has NO level ladder,
+so the D42 LZ4 0–9 ladder requires C frame bindings; the prototype
+maps the LZ4 slider to minimum-net-saving bypass aggressiveness.
+Decoder requirements now proven in prototype (carry forward verbatim):
+negotiation-gated decode (unnegotiated codec rejected), zstd
+`WindowLogMax` ceiling (32 KiB), internal output-cap clamp, LZ4
+declared-size pre-validation, compress-once with replay resending the
+STORED encoded block. Remaining activation gates: decoder fuzzing,
+in-situ mt-bond pump validation (AsyncWrite cancellation / sequence
+admission / cumulative ACK / confirmed CLOSE under compression), and
+owner decisions Q1 placement / Q2 reconnect behavior / Q7 warning
+wording. S7 reconciliation (read-only): design complete, bounded spike
+unexecuted and separately authorizable; compression is edge-agnostic
+and does not depend on Native REALITY in either direction.
+
+**Consequences.** No production integration in E71. Prototype source,
+results, review and the ready-to-paste Execution 72 gate prompt live
+in checkpoint-71 + `backup/execution-71` only. PR #19 remains the sole
+open PR, preserved unmerged; v0.20.0 untouched; S26/S29 remain CLOSED.
