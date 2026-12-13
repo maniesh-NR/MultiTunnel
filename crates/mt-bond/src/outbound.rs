@@ -815,6 +815,218 @@ mod tests {
         g.bond.shutdown().await.unwrap();
     }
 
+    /// E73 Track A5 harness: the E60 gated bond with a negotiated
+    /// zstd snapshot installed on the session, so app writes take the
+    /// encode-at-admission path ([discriminator][block], counters,
+    /// sender-local adaptation) behind the blocked writer queue.
+    async fn gated_bond_compressed(bond_id: u32) -> GatedBond {
+        let endpoint = Endpoint::server(bond_id);
+        let open = Arc::new(AtomicBool::new(false));
+        let read_waker = Arc::new(std::sync::Mutex::new(None));
+        let write_waker = Arc::new(std::sync::Mutex::new(None));
+        let sink = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let gated = GatedStream {
+            open: Arc::clone(&open),
+            read_waker,
+            write_waker: Arc::clone(&write_waker),
+            sink: Arc::clone(&sink),
+        };
+        endpoint
+            .attach_carrier(Box::new(gated), "gated".into(), None)
+            .await
+            .unwrap();
+        let (session, rx) = endpoint.open_local_session().unwrap();
+        let dir = crate::compression::DirCfg::new(
+            Some(crate::compression::CodecKind::Zstd),
+            3,
+            3,
+            false,
+            1,
+        );
+        let neg = crate::compression::Negotiated {
+            up: dir,
+            down: dir,
+            adaptive: false,
+        };
+        session.set_comp_snapshot(neg, true);
+        let bond = BondStream {
+            endpoint: Arc::clone(&endpoint),
+            session: Arc::clone(&session),
+            rx,
+            chunk: None,
+            eof: None,
+            pending_capacity: None,
+            wrote_shutdown: false,
+        };
+        GatedBond {
+            endpoint,
+            session,
+            bond,
+            sink,
+            open,
+            write_waker,
+        }
+    }
+
+    /// Decode every captured DATA payload under the negotiated zstd
+    /// snapshot; returns (seq, decoded) pairs in wire order.
+    async fn decoded_payloads(wire: &[u8]) -> Vec<(u64, Vec<u8>)> {
+        data_payloads(wire)
+            .await
+            .into_iter()
+            .map(|(seq, p)| {
+                let d = crate::compression::decode_wire_payload(
+                    p,
+                    Some(crate::compression::CodecKind::Zstd),
+                )
+                .expect("negotiated wire payload must decode");
+                (seq, d)
+            })
+            .collect()
+    }
+
+    /// E73 Track A5 (E60 Diagnostic A under compression): a cancelled
+    /// compressible write behind a full queue transmits NOTHING, the
+    /// accepted write behind it returns its OWN post-encode
+    /// acceptance, appears on the wire exactly once (encoded, with
+    /// discriminator), and no DATA sequence is consumed (contiguous).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn e73_cancelled_compressed_write_never_transmitted() {
+        use std::task::{Context, Poll, Waker};
+
+        let mut g = gated_bond_compressed(73).await;
+        let open = Arc::clone(&g.open);
+        let write_waker = Arc::clone(&g.write_waker);
+
+        let first = vec![b'a'; 2048];
+        let cancelled = vec![b'b'; 2048];
+        let new_b = vec![b'c'; 600];
+
+        assert_eq!(g.bond.write(&first).await.unwrap(), first.len());
+        fill_queue(&g, crate::endpoint::WRITER_QUEUE - 1).await;
+
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        {
+            let a = g.bond.write(&cancelled);
+            tokio::pin!(a);
+            assert!(
+                matches!(a.as_mut().poll(&mut cx), Poll::Pending),
+                "write(A) was not Pending behind the full queue"
+            );
+        } // A dropped = cancellation of an unaccepted write.
+
+        let b = g.bond.write(&new_b);
+        tokio::pin!(b);
+        assert!(matches!(b.as_mut().poll(&mut cx), Poll::Pending));
+        release_gate(&open, &write_waker);
+
+        let n = tokio::time::timeout(Duration::from_secs(5), b)
+            .await
+            .expect("write(B) never completed")
+            .unwrap();
+        assert_eq!(n, new_b.len(), "B must report acceptance of ITS OWN buffer");
+        g.bond.flush().await.unwrap();
+        // Bounded drain observation: compressed bytes never appear
+        // literally on the wire, so poll until B decodes out of the
+        // capture (the writer drains deterministically after release).
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let wire_now = g.sink.lock().unwrap().clone();
+            let frames_now = decoded_payloads(&wire_now).await;
+            if payload_count(&frames_now, &new_b) == 1 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "accepted writes never drained"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        g.bond.shutdown().await.unwrap();
+
+        let wire = g.sink.lock().unwrap().clone();
+        let frames = decoded_payloads(&wire).await;
+        assert_eq!(
+            payload_count(&frames, &first),
+            1,
+            "earlier accepted bytes lost/duplicated"
+        );
+        assert_eq!(
+            payload_count(&frames, &cancelled),
+            0,
+            "cancelled compressed bytes were transmitted"
+        );
+        assert_eq!(
+            payload_count(&frames, &new_b),
+            1,
+            "new bytes not transmitted exactly once"
+        );
+        let mut seqs: Vec<u64> = frames.iter().map(|(s, _)| *s).collect();
+        seqs.sort_unstable();
+        assert_eq!(
+            seqs,
+            (0..seqs.len() as u64).collect::<Vec<_>>(),
+            "cancelled write consumed a sequence (gap)"
+        );
+    }
+
+    /// E73 Track A5 (E60 Diagnostic B under compression): flushing
+    /// after cancelling a pending compressible write must not commit
+    /// the cancelled bytes, must not create a sequence obligation
+    /// for them, and must not disturb previously accepted frames.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn e73_cancelled_compressed_write_then_flush_does_not_commit_it() {
+        use std::task::{Context, Poll, Waker};
+
+        let mut g = gated_bond_compressed(74).await;
+        let open = Arc::clone(&g.open);
+        let write_waker = Arc::clone(&g.write_waker);
+        fill_queue(&g, crate::endpoint::WRITER_QUEUE).await;
+
+        let cancelled = vec![b'd'; 1500];
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        {
+            let a = g.bond.write(&cancelled);
+            tokio::pin!(a);
+            assert!(matches!(a.as_mut().poll(&mut cx), Poll::Pending));
+        }
+
+        release_gate(&open, &write_waker);
+        g.bond.flush().await.unwrap();
+        // Bounded drain observation (compressed filler never appears
+        // literally): poll until an accepted frame decodes out of
+        // the capture.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let wire_now = g.sink.lock().unwrap().clone();
+            let frames_now = decoded_payloads(&wire_now).await;
+            if frames_now.iter().any(|(_, p)| p.as_slice() == b"filler") {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "previously accepted frames never drained"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        g.bond.shutdown().await.unwrap();
+
+        let wire = g.sink.lock().unwrap().clone();
+        let frames = decoded_payloads(&wire).await;
+        assert_eq!(
+            payload_count(&frames, &cancelled),
+            0,
+            "flush committed a cancelled, never-accepted write"
+        );
+        assert_eq!(
+            g.session.outstanding_frames(),
+            crate::endpoint::WRITER_QUEUE,
+            "flush created an obligation for the cancelled write"
+        );
+    }
+
     /// E60: shutdown after cancellation discards the unused reservation,
     /// seals only accepted DATA, and rejects later writes. The sealed
     /// boundary is exactly the accepted filler count (no gap from A).

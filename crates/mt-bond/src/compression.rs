@@ -422,6 +422,13 @@ pub fn offer_ext_bytes(offer: &Offer) -> Vec<u8> {
     v.push(offer.zstd_ceil);
     v.push(offer.lz4_ceil);
     v.extend_from_slice(&offer.lz4_min_saving.to_le_bytes());
+    // E73 review fix (P1-1): the aggregate-rate envelope correction
+    // needs `rate_bps` ON the wire in the ext body — the PING report
+    // field (payload[8..16]) carries only the per-carrier rate.
+    // Trailing body bytes are ignored by pre-fix parsers (they read
+    // the first 8 body bytes only), so this stays wire-compatible in
+    // both directions; no EXT_VER bump.
+    v.extend_from_slice(&offer.rate_bps.to_le_bytes());
     v
 }
 
@@ -471,7 +478,15 @@ pub fn parse_ping_ext(payload: &[u8]) -> Option<PingExt> {
             if !(1..=10).contains(&body[4]) || body[5] > MAX_LZ4_LEVEL {
                 return None;
             }
-            let rate_bps = u64::from_le_bytes(payload[8..16].try_into().ok()?);
+            // E73 review fix (P1-1): prefer the aggregate rate in the
+            // ext body (bytes 8..16, post-fix clients); pre-fix clients
+            // have an 8-byte body and only the per-carrier report field
+            // at payload[8..16] — fall back to it.
+            let rate_bps = if body.len() >= 16 {
+                u64::from_le_bytes(body[8..16].try_into().ok()?)
+            } else {
+                u64::from_le_bytes(payload[8..16].try_into().ok()?)
+            };
             Some(PingExt::Offer(Offer {
                 pref,
                 caps_mask: body[1],
@@ -540,14 +555,23 @@ pub fn server_negotiate(offer: &Offer, caps: &ServerCaps) -> Result<Negotiated, 
         }
     };
     let (max_level, init_level, stored_only) = if offer.adaptive {
-        // Link-rate estimate from the offer ping's report field (0 at
-        // verify time -> slow-link ceiling; sender-local adaptation
-        // steps down/up by measured block latency thereafter).
-        // Track E P2 (accepted, documented): the first offer usually
-        // rides the verify ping at rate 0, so this envelope normally
-        // yields the slow-link ceiling and the CPU branch (passed 0.0)
-        // never bites — the operative protection is sender-local
-        // AdaptiveState latency stepping, bounded by these ceilings.
+        // E73 Track C (envelope correction): `offer.rate_bps` is the
+        // client's AGGREGATE measured inbound goodput (bytes/s summed
+        // across carriers by the sweeper; the first offer rides a
+        // sweeper ping, never the rate-0 verify ping). It is a
+        // measured-goodput proxy — a lower bound on delivered
+        // throughput, NEVER an estimate of physical link capacity —
+        // and is used only to pick the initial zstd ceiling band.
+        // rate_bps == 0 means "nothing measured yet" (typically: no
+        // traffic has flowed): documented unknown-rate handling maps
+        // to the slow-link band (ceiling 10), NOT a claim that the
+        // link is slow. CPU pressure is not measurable at negotiation
+        // time and is deliberately NOT fabricated (0.0 = unknown): CPU
+        // bounds are enforced sender-locally by AdaptiveState latency
+        // stepping inside these ceilings, on each direction
+        // independently. The LZ4 ceiling is not rate-reduced here
+        // (its HC encode cost is likewise bounded sender-locally);
+        // `stored_only` from the envelope still applies to both.
         let env = envelope(offer.rate_bps as f64 * 8.0 / 1_000_000.0, 0.0);
         let max = match codec {
             CodecKind::Zstd => (env.max_zstd_level as u8).clamp(1, MAX_ZSTD_LEVEL as u8),
@@ -1428,6 +1452,46 @@ mod tests {
         assert_eq!(parse_ping_ext(&d), Some(PingExt::Decline(1)));
     }
 
+    /// E73 review fix (P1-1): the aggregate goodput the sweeper puts
+    /// in `Offer.rate_bps` must survive the actual wire shape —
+    /// per-carrier report field in payload[8..16], offer in the ext
+    /// body — and pre-fix (8-byte body) offers must still parse via
+    /// the report-field fallback.
+    #[test]
+    fn e73_offer_ext_carries_aggregate_rate_on_wire() {
+        let req = CompressionRequest {
+            enabled: true,
+            pref: None,
+            adaptive: true,
+            slider: 50,
+        };
+        let aggregate: u64 = 25_000_000;
+        let per_carrier: u64 = 6_250_000; // 1 of 4 carriers, as the sweeper sees it
+        let offer = build_offer(&req, aggregate);
+        let mut payload = vec![0u8; 16];
+        payload[8..16].copy_from_slice(&per_carrier.to_le_bytes());
+        payload.extend_from_slice(&offer_ext_bytes(&offer));
+        match parse_ping_ext(&payload) {
+            Some(PingExt::Offer(parsed)) => {
+                assert_eq!(parsed.rate_bps, aggregate, "ext aggregate must win");
+                assert_eq!(parsed, offer);
+            }
+            other => panic!("expected Offer, got {other:?}"),
+        }
+        // Old-client shape: ext body truncated to the pre-fix 8 bytes
+        // (header 6 + body 8). The report field is the only rate.
+        let new_ext = offer_ext_bytes(&offer);
+        let mut old_payload = vec![0u8; 16];
+        old_payload[8..16].copy_from_slice(&per_carrier.to_le_bytes());
+        old_payload.extend_from_slice(&new_ext[..14]); // header 6 + body 8
+        match parse_ping_ext(&old_payload) {
+            Some(PingExt::Offer(parsed)) => {
+                assert_eq!(parsed.rate_bps, per_carrier, "old-client fallback");
+            }
+            other => panic!("expected Offer (fallback), got {other:?}"),
+        }
+    }
+
     #[test]
     fn negotiation_matrix() {
         let auto = CompressionRequest {
@@ -1481,6 +1545,52 @@ mod tests {
             ..body
         };
         assert!(validate_accept(&moffer, &body2, false).is_some());
+    }
+
+    /// E73 Track C: the adaptive envelope consumes the client's
+    /// AGGREGATE measured goodput (bytes/s). Bands pin the documented
+    /// unknown-rate handling and the fast/mid ceilings; LZ4's ceiling
+    /// is deliberately not rate-reduced (sender-local bounding), and
+    /// manual mode ignores rate entirely.
+    #[test]
+    fn adaptive_envelope_uses_aggregate_goodput_bands() {
+        let auto = CompressionRequest {
+            enabled: true,
+            pref: None,
+            adaptive: true,
+            slider: 50,
+        };
+        let caps = parse_server_caps("auto").unwrap();
+        // 0 B/s = unmeasured yet -> slow-link band, not stored-only.
+        let neg0 = server_negotiate(&build_offer(&auto, 0), &caps).unwrap();
+        assert_eq!(neg0.up.max_level, 10, "unknown rate -> slow-link ceiling");
+        assert!(!neg0.up.stored_only);
+        // 1 MB/s goodput = 8 Mbps -> mid band.
+        let neg8 = server_negotiate(&build_offer(&auto, 1_000_000), &caps).unwrap();
+        assert_eq!(neg8.up.max_level, 7);
+        // 25 MB/s goodput = 200 Mbps -> fast band.
+        let neg200 = server_negotiate(&build_offer(&auto, 25_000_000), &caps).unwrap();
+        assert_eq!(neg200.up.max_level, 1);
+        // LZ4 adaptive: ceiling stays 9 at any measured rate.
+        let lz4req = CompressionRequest {
+            pref: Some(CodecKind::Lz4),
+            ..auto
+        };
+        let neg_lz4 = server_negotiate(&build_offer(&lz4req, 25_000_000), &caps).unwrap();
+        assert_eq!(neg_lz4.up.max_level, MAX_LZ4_LEVEL);
+        // Manual mode: slider rules, rate ignored.
+        let man = CompressionRequest {
+            enabled: true,
+            pref: Some(CodecKind::Zstd),
+            adaptive: false,
+            slider: 10,
+        };
+        let mneg = server_negotiate(&build_offer(&man, 25_000_000), &caps).unwrap();
+        assert_eq!(
+            mneg.up.max_level, 1,
+            "slider 10 -> zstd 1 regardless of rate"
+        );
+        assert_eq!(mneg.up.init_level, 1);
     }
 
     #[test]
@@ -1659,6 +1769,228 @@ mod tests {
                 let _ = decode_wire_payload(p.clone(), Some(CodecKind::Zstd));
                 let _ = decode_wire_payload(p, Some(CodecKind::Lz4));
             }
+        }
+    }
+
+    /// E73 Track A: the 1-byte DATA discriminator is a hard gate —
+    /// unknown ids, the WRONG negotiated codec, and empty payloads are
+    /// all rejected (never passed through, never a panic), while a
+    /// legacy (unnegotiated) direction keeps passing bytes untouched.
+    #[test]
+    fn e73_discriminator_and_codec_gating_reject_hostile_bytes() {
+        let payload = text(4096);
+        let z = encode_block(&payload, &dir(CodecKind::Zstd, 3), 3).unwrap();
+        assert_eq!(z.id, ID_ZSTD);
+
+        // Wrong-codec discriminator under zstd negotiation.
+        let mut wire = vec![ID_LZ4];
+        wire.extend_from_slice(&z.data);
+        assert_eq!(
+            decode_wire_payload(wire, Some(CodecKind::Zstd)),
+            Err(BlockError::UnsupportedForNegotiation)
+        );
+        // Mirror image under lz4 negotiation.
+        let l = encode_block(&payload, &dir(CodecKind::Lz4, 4), 4).unwrap();
+        let mut wire = vec![ID_ZSTD];
+        wire.extend_from_slice(&l.data);
+        assert_eq!(
+            decode_wire_payload(wire, Some(CodecKind::Lz4)),
+            Err(BlockError::UnsupportedForNegotiation)
+        );
+        // Unknown discriminator ids name the offending byte.
+        for bad_id in [3u8, 99, u8::MAX] {
+            let mut wire = vec![bad_id];
+            wire.extend_from_slice(&z.data);
+            assert_eq!(
+                decode_wire_payload(wire, Some(CodecKind::Zstd)),
+                Err(BlockError::UnknownCodec(bad_id)),
+                "id {bad_id}"
+            );
+        }
+        // Empty payload on a negotiated direction is malformed.
+        assert_eq!(
+            decode_wire_payload(Vec::new(), Some(CodecKind::Zstd)),
+            Err(BlockError::Corrupt)
+        );
+        assert_eq!(
+            decode_wire_payload(Vec::new(), Some(CodecKind::Lz4)),
+            Err(BlockError::Corrupt)
+        );
+        // Legacy direction: bytes (incl. empty) pass through untouched.
+        assert_eq!(decode_wire_payload(Vec::new(), None), Ok(Vec::new()));
+        assert_eq!(
+            decode_wire_payload(payload.clone(), None),
+            Ok(payload.clone())
+        );
+        // Stored discriminator over the cap is refused, not truncated.
+        let mut big = vec![ID_STORED];
+        big.resize(1 + MAX_BLOCK_OUT + 1, 0xAB);
+        assert_eq!(
+            decode_wire_payload(big, Some(CodecKind::Zstd)),
+            Err(BlockError::TooLarge)
+        );
+    }
+
+    /// E73 Track A: LZ4 Frame header variants fail closed in
+    /// PRECHECK (before the C decoder allocates from the header):
+    /// bad magic, wrong FLG version, BD code 0, BD codes above the
+    /// 64 KiB ceiling, truncated content-size headers, and declared
+    /// content sizes over the cap. Decoder-dependent flags (DictID,
+    /// checksums) get the never-wrong-bytes invariant instead.
+    #[test]
+    fn e73_lz4_header_variants_fail_closed() {
+        let payload = text(4096);
+        let good = encode_block(&payload, &dir(CodecKind::Lz4, 4), 4).unwrap();
+        assert_eq!(good.id, ID_LZ4);
+        let dec = |data: &[u8]| {
+            decode_block(
+                &Block {
+                    id: ID_LZ4,
+                    data: data.to_vec(),
+                },
+                Some(CodecKind::Lz4),
+                MAX_BLOCK_OUT,
+            )
+        };
+        assert_eq!(dec(&good.data).unwrap(), payload);
+
+        // Bad magic.
+        let mut bad = good.data.clone();
+        bad[0] ^= 0xFF;
+        assert_eq!(dec(&bad), Err(BlockError::Corrupt));
+        // FLG version bits != 01.
+        let mut bad = good.data.clone();
+        bad[4] = (bad[4] & 0x3F) | 0x80;
+        assert_eq!(dec(&bad), Err(BlockError::Corrupt));
+        // BD block-max-size code: 0 invalid; 5..=7 above the ceiling.
+        for (code, too_large) in [(0u8, false), (5, true), (6, true), (7, true)] {
+            let mut bad = good.data.clone();
+            bad[5] = (code << 4) | (bad[5] & 0x0F);
+            let expect = if too_large {
+                BlockError::TooLarge
+            } else {
+                BlockError::Corrupt
+            };
+            assert_eq!(dec(&bad), Err(expect), "BD code {code}");
+        }
+        // Truncated precheck inputs.
+        assert_eq!(
+            lz4_frame_precheck(&good.data[..6], MAX_BLOCK_OUT),
+            Err(BlockError::Corrupt)
+        );
+        let mut short = good.data[..5].to_vec();
+        short[4] |= 0x08; // content-size flag, but header cut short
+        assert_eq!(
+            lz4_frame_precheck(&short, MAX_BLOCK_OUT),
+            Err(BlockError::Corrupt)
+        );
+        // Declared content size over cap: refused in precheck even
+        // with a valid frame body glued on behind the crafted header.
+        let mut hdr = vec![0x04, 0x22, 0x4D, 0x18, 0x48, 0x40];
+        hdr.extend_from_slice(&(MAX_BLOCK_OUT as u64 + 1).to_le_bytes());
+        hdr.extend_from_slice(&good.data[6..]);
+        assert_eq!(dec(&hdr), Err(BlockError::TooLarge));
+        // Declared size AT cap with a garbage body still fails closed.
+        let mut hdr = vec![0x04, 0x22, 0x4D, 0x18, 0x48, 0x40];
+        hdr.extend_from_slice(&(MAX_BLOCK_OUT as u64).to_le_bytes());
+        hdr.extend_from_slice(&[0xDE; 32]);
+        assert!(dec(&hdr).is_err());
+        // DictID / checksum FLG bits the encoder never sets: the C
+        // decoder may accept (dict 0) or reject, but must NEVER hand
+        // back wrong bytes.
+        for flag in [0x01u8, 0x04, 0x10] {
+            let mut v = good.data[..6].to_vec();
+            v[4] |= flag;
+            v.extend_from_slice(&[0, 0, 0, 0]);
+            v.extend_from_slice(&good.data[6..]);
+            // Either outcome is acceptable (reject, or accept dict-0);
+            // an accept MUST be byte-exact — the Ok arm is the pin.
+            if let Ok(out) = dec(&v) {
+                assert_eq!(out, payload, "FLG flag {flag:#x} yielded wrong bytes");
+            }
+        }
+    }
+
+    /// E73 Track A: legacy-format and skippable zstd frames (magic
+    /// ranges outside the standard frame format) are fail-closed
+    /// inputs: never a panic, never over-cap output, and never
+    /// non-empty wrong bytes smuggled past the single-frame decoder.
+    #[test]
+    fn e73_legacy_and_skippable_zstd_frames_fail_closed() {
+        let never_wrong = |data: Vec<u8>| {
+            let r = decode_block(
+                &Block { id: ID_ZSTD, data },
+                Some(CodecKind::Zstd),
+                MAX_BLOCK_OUT,
+            );
+            if let Ok(out) = &r {
+                assert!(out.is_empty(), "non-standard frame yielded content: {r:?}");
+                assert!(out.len() <= MAX_BLOCK_OUT);
+            }
+        };
+        // Skippable frames: magic 0x184D2A50..=0x184D2A5F (LE), size 4.
+        for lo in [0x50u8, 0x5F] {
+            let mut f = vec![lo, 0x2A, 0x4D, 0x18];
+            f.extend_from_slice(&4u32.to_le_bytes());
+            f.extend_from_slice(b"JUNK");
+            never_wrong(f);
+        }
+        // Legacy-format magics 0xFD2FB524..=0xFD2FB527 (LE) + garbage.
+        for lo in [0x24u8, 0x27] {
+            let mut f = vec![lo, 0xB5, 0x2F, 0xFD];
+            f.extend_from_slice(&[0xEE; 48]);
+            never_wrong(f);
+        }
+        // Truncated standard magic.
+        assert_eq!(
+            decode_block(
+                &Block {
+                    id: ID_ZSTD,
+                    data: vec![0x28, 0xB5, 0x2F],
+                },
+                Some(CodecKind::Zstd),
+                MAX_BLOCK_OUT,
+            ),
+            Err(BlockError::Corrupt)
+        );
+        // Standard magic + truncated/off-spec header junk.
+        let mut f = vec![0x28, 0xB5, 0x2F, 0xFD];
+        f.extend_from_slice(&[0xFF; 24]);
+        never_wrong(f);
+    }
+
+    /// E73 Track A: near-maximum negotiated blocks (16383 logical
+    /// bytes = MAX_PAYLOAD - 1 for the discriminator) round-trip on
+    /// both codecs; one byte over the encode ceiling is refused
+    /// outright; a decode cap below the output size yields TooLarge,
+    /// never partial bytes.
+    #[test]
+    fn e73_near_max_blocks_roundtrip_and_caps() {
+        for (codec, lvl) in [(CodecKind::Zstd, 10u8), (CodecKind::Lz4, 9u8)] {
+            let payload = text(MAX_BLOCK_OUT - 1);
+            let wire = encode_wire_payload(&payload, &dir(codec, lvl), lvl).unwrap();
+            assert!(wire.len() <= MAX_BLOCK_OUT, "wire exceeds frame budget");
+            assert_eq!(decode_wire_payload(wire, Some(codec)).unwrap(), payload);
+            // Incompressible near-max stays a stored block and fits.
+            let rnd = random_bytes(MAX_BLOCK_OUT - 1, 9);
+            let wire = encode_wire_payload(&rnd, &dir(codec, lvl), lvl).unwrap();
+            assert_eq!(wire.len(), MAX_BLOCK_OUT);
+            assert_eq!(wire[0], ID_STORED);
+            assert_eq!(decode_wire_payload(wire, Some(codec)).unwrap(), rnd);
+        }
+        // Over the encode ceiling: refused, never truncated.
+        assert_eq!(
+            encode_block(&text(MAX_BLOCK_OUT + 1), &dir(CodecKind::Zstd, 3), 3,),
+            Err(BlockError::TooLarge)
+        );
+        // Undersized decode caps: TooLarge on both codecs.
+        for (codec, lvl) in [(CodecKind::Zstd, 3u8), (CodecKind::Lz4, 4u8)] {
+            let b = encode_block(&text(4096), &dir(codec, lvl), lvl).unwrap();
+            assert_eq!(
+                decode_block(&b, Some(codec), 1024),
+                Err(BlockError::TooLarge),
+                "{codec:?}"
+            );
         }
     }
 

@@ -13,6 +13,11 @@
 //! operator's permission for negotiated tunnel compression (E72, Q7):
 //! default `off` — no block is ever compressed unless the operator
 //! opts this daemon in AND the client requests it.
+//!
+//! `MT_COMPRESSION_STATS_SECS=<n>` (E73) additionally prints one
+//! aggregate compression-statistics line to this daemon's log every
+//! n seconds (and once at shutdown): operator/SSH-visible telemetry
+//! only, no listener, no payload data. Unset/0 = silent.
 
 use std::net::SocketAddr;
 
@@ -81,9 +86,28 @@ fn main() {
         .build()
         .expect("tokio runtime");
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    // Ctrl-C / SIGTERM / service stop → graceful shutdown. NOTE:
+    // `tokio::signal::ctrl_c()` registers SIGINT only on Unix;
+    // systemd stop and `kill` deliver SIGTERM, so Unix additionally
+    // listens for terminate() — otherwise the graceful path (final
+    // compression-stats line, bond teardown) never runs in service.
+    // Registration must happen inside the runtime (the spawned
+    // task), not here in main — the signal driver is per-runtime.
     rt.spawn(async move {
-        // Ctrl-C / SIGTERM / service stop → graceful shutdown.
-        let _ = tokio::signal::ctrl_c().await;
+        #[cfg(unix)]
+        {
+            let mut term =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .expect("SIGTERM handler");
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
         eprintln!("[mt-merge-server] signal received — shutting down");
         let _ = shutdown_tx.send(true);
     });

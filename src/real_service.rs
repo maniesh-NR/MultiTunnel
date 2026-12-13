@@ -1753,6 +1753,29 @@ fn compression_status_of(snapshot: mt_bond::compression::CompressionSnapshot) ->
     }
 }
 
+/// E73 Track C: master-OFF live-disable decision, keyed on the LIVE
+/// bond snapshot rather than persisted settings. Turning compression
+/// OFF while a stream bond is Negotiated (compressed traffic may be
+/// flowing — in EITHER direction: the snapshot is bond-level, not
+/// per-sender) or still Pending (an offer is in flight that could
+/// install a second later) needs the immediate safe reconnect so the
+/// GUI can never show effective OFF over compressed traffic.
+/// NotOffered / Unsupported / no live bond = nothing compressed can
+/// be flowing, so the persisted OFF alone is honest and no transfer
+/// is interrupted. Stored algorithm/strength preferences are kept.
+fn compression_live_disable_needed(
+    new_enabled: bool,
+    new_bond_mode: &str,
+    live_state: Option<BondCompression>,
+) -> bool {
+    !new_enabled
+        && new_bond_mode == "stream"
+        && matches!(
+            live_state,
+            Some(BondCompression::Negotiated(_) | BondCompression::Pending)
+        )
+}
+
 impl Core {
     fn bytes_add(&self, link: &str, up: u64, down: u64) {
         let mut map = lock(&self.bytes);
@@ -2295,9 +2318,21 @@ impl MtService for RealService {
         // "Reconnect now") — except turning the master switch OFF on a
         // live stream bond, which reconnects immediately so the UI can
         // never claim OFF while compressed traffic is still flowing.
-        let compression_disabled_live = file.settings.compression_enabled
-            && !settings.compression_enabled
-            && file.settings.bond_mode == "stream";
+        // E73 Track C: the gate keys off the LIVE bond snapshot (not
+        // the previously persisted flag): if compression was saved ON
+        // while disconnected and never negotiated, no reconnect is
+        // needed; if it negotiated after the last save, the live state
+        // still catches it. Short lock; the snapshot is taken under it
+        // (leaf-level locks, no await held).
+        let live_comp_state = lock(&self.core.session)
+            .as_ref()
+            .and_then(|s| s.bond.clone())
+            .map(|b| b.compression_snapshot().state);
+        let compression_disabled_live = compression_live_disable_needed(
+            settings.compression_enabled,
+            &settings.bond_mode,
+            live_comp_state,
+        );
         // Module note 15: `bonded_adapters` belongs to the Adapters screen
         // (`set_bonded_adapters`); a possibly-stale GUI settings copy must
         // never clobber a fresh selection — persist the server-side value.
@@ -4113,6 +4148,49 @@ mod tests {
             CompressionState::Off,
             "no live bond → honest Off"
         );
+    }
+
+    /// E73 Track C: the master-OFF immediate-reconnect gate keys off
+    /// the LIVE bond state. Negotiated (either direction may be
+    /// compressing) and Pending (an offer could still install) force
+    /// the safe reconnect; terminal/idle states and per-connection
+    /// mode never interrupt a transfer for a persisted-flag flip.
+    #[test]
+    fn e73_master_off_gate_keys_off_live_state() {
+        let dir = mt_bond::compression::DirCfg::new(Some(CodecKind::Zstd), 10, 10, false, 1);
+        let neg = BondCompression::Negotiated(mt_bond::compression::Negotiated {
+            up: dir,
+            down: dir,
+            adaptive: true,
+        });
+        assert!(compression_live_disable_needed(false, "stream", Some(neg)));
+        assert!(compression_live_disable_needed(
+            false,
+            "stream",
+            Some(BondCompression::Pending)
+        ));
+        assert!(!compression_live_disable_needed(
+            false,
+            "stream",
+            Some(BondCompression::NotOffered)
+        ));
+        assert!(!compression_live_disable_needed(
+            false,
+            "stream",
+            Some(BondCompression::Unsupported(1))
+        ));
+        assert!(!compression_live_disable_needed(false, "stream", None));
+        // Still enabled, or per-connection mode: never via this gate.
+        assert!(!compression_live_disable_needed(
+            true,
+            "stream",
+            Some(BondCompression::Pending)
+        ));
+        assert!(!compression_live_disable_needed(
+            false,
+            "per-connection",
+            Some(BondCompression::Pending)
+        ));
     }
 
     #[tokio::test]
