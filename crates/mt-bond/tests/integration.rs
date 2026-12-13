@@ -1631,8 +1631,15 @@ async fn e73_mitm_corrupt_data_fails_session_bond_survives() {
     let payload = compressible_blob(64 * 1024);
     let _ = stream.write_all(&payload).await;
     let mut received = Vec::new();
+    // Bound rationale: the peer's Error CLOSE is sent only after the
+    // E58 flush-confirmation window (`CLOSE_GRACE_TIMEOUT` = 30 s), so
+    // under loaded CI runners the error can legitimately surface
+    // after ~30 s. A 10 s bound here flaked on windows CI (PR #30 run:
+    // server error-closed, client read still pending at 10 s) even
+    // though the code path behaved as designed. 45 s covers the
+    // grace expiry plus delivery beats; healthy runs return in ~1 s.
     let read_res =
-        tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut received)).await;
+        tokio::time::timeout(Duration::from_secs(45), stream.read_to_end(&mut received)).await;
     assert!(
         ctl.fired_corrupt_data.load(Ordering::SeqCst),
         "MITM corruption never fired — test would be vacuous"
@@ -1679,8 +1686,10 @@ async fn e73_mitm_open_bind_mismatch_never_reaches_target() {
     let mut stream = bond.connect(&tcp_target(echo)).await.expect("bond connect");
     let _ = stream.write_all(&compressible_blob(16 * 1024)).await;
     let mut received = Vec::new();
+    // Same 45 s bound as A1: the Error CLOSE delivery is bounded by
+    // the 30 s `CLOSE_GRACE_TIMEOUT` flush window by design.
     let read_res =
-        tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut received)).await;
+        tokio::time::timeout(Duration::from_secs(45), stream.read_to_end(&mut received)).await;
     assert!(
         ctl.fired_corrupt_open.load(Ordering::SeqCst),
         "MITM OPEN corruption never fired — test would be vacuous"
