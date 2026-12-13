@@ -59,3 +59,8 @@ review -> PR gates.
 - Track E tests: seeded_mutation_never_panics_or_overcaps (512 seeds × 4 frame cases: flip/truncate/extend/zero) + ping_ext_and_open_bind_random_never_panics; mt-bond 86 lib + 20 integration green; fmt + mt-bond clippy -D warnings clean. Local mt-app clippy OOMs (RAM) — CI is the judge there.
 - release.yml aarch64 CC_/AR_ fix + THIRD_PARTY_NOTICES E72 additions (lz4/lz4-sys/zstd/zstd-safe/zstd-sys + vendored-C BSD-2 notes) in 4a2e22c.
 - Independent final-diff review (Track E) launched on b7603cc..4a2e22c; PR #27 after verdict + fixes.
+
+## Track E review complete; fixes committed (3b57f1b)
+- Verdict merge-with-fixes, no P0 (04-security/TRACK-E-REVIEW.md). P1 legacy-echo timeout fixed + regression test; P2s fixed (#2 bind level, #3 empty-block guard, #4 window-test isolation, #6 slider labelling, #7 counter rollback, #9 notices wording), #5 documented accepted, #8 accepted w/ GUI backstop. Remaining test gaps recorded as follow-ups.
+- mt-bond 88+20 green, clippy clean; mt-app cargo check clean.
+- Next: push + backup milestone 5, PR #27, CI 4/4, expected-head merge if green.
