@@ -3010,7 +3010,8 @@ impl Endpoint {
                 // start still converges); the ACCEPT installs first-wins.
                 // E73: the ext rate is the aggregate (above), not this
                 // carrier's own inbound_bps (which stays in the report
-                // field for the peer scheduler, unchanged).
+                // field for the peer scheduler, unchanged);
+                // `offer_ext_bytes` appends it to the ext body.
                 if let Some(offer) = self.current_offer(aggregate_inbound_bps) {
                     payload.extend_from_slice(&compression::offer_ext_bytes(&offer));
                 }

@@ -1628,13 +1628,23 @@ async fn e73_mitm_corrupt_data_fails_session_bond_survives() {
 
     ctl.armed_corrupt_data.store(true, Ordering::SeqCst);
     let mut stream = bond.connect(&tcp_target(echo)).await.expect("bond connect");
-    let _ = stream.write_all(&compressible_blob(64 * 1024)).await;
+    let payload = compressible_blob(64 * 1024);
+    let _ = stream.write_all(&payload).await;
     let mut received = Vec::new();
     let read_res =
         tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut received)).await;
     assert!(
         ctl.fired_corrupt_data.load(Ordering::SeqCst),
         "MITM corruption never fired — test would be vacuous"
+    );
+    // The corrupt frame is the first DATA *arrival* at the proxy,
+    // which may be seq>0 (the other carrier's earlier blocks can be
+    // delivered first). What's invariant: delivered bytes are an
+    // in-order prefix of the payload — never wrong bytes.
+    assert!(
+        payload.starts_with(&received),
+        "received {} bytes are not a payload prefix",
+        received.len()
     );
     match read_res {
         Ok(Err(_)) => {}

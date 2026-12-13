@@ -422,6 +422,13 @@ pub fn offer_ext_bytes(offer: &Offer) -> Vec<u8> {
     v.push(offer.zstd_ceil);
     v.push(offer.lz4_ceil);
     v.extend_from_slice(&offer.lz4_min_saving.to_le_bytes());
+    // E73 review fix (P1-1): the aggregate-rate envelope correction
+    // needs `rate_bps` ON the wire in the ext body — the PING report
+    // field (payload[8..16]) carries only the per-carrier rate.
+    // Trailing body bytes are ignored by pre-fix parsers (they read
+    // the first 8 body bytes only), so this stays wire-compatible in
+    // both directions; no EXT_VER bump.
+    v.extend_from_slice(&offer.rate_bps.to_le_bytes());
     v
 }
 
@@ -471,7 +478,15 @@ pub fn parse_ping_ext(payload: &[u8]) -> Option<PingExt> {
             if !(1..=10).contains(&body[4]) || body[5] > MAX_LZ4_LEVEL {
                 return None;
             }
-            let rate_bps = u64::from_le_bytes(payload[8..16].try_into().ok()?);
+            // E73 review fix (P1-1): prefer the aggregate rate in the
+            // ext body (bytes 8..16, post-fix clients); pre-fix clients
+            // have an 8-byte body and only the per-carrier report field
+            // at payload[8..16] — fall back to it.
+            let rate_bps = if body.len() >= 16 {
+                u64::from_le_bytes(body[8..16].try_into().ok()?)
+            } else {
+                u64::from_le_bytes(payload[8..16].try_into().ok()?)
+            };
             Some(PingExt::Offer(Offer {
                 pref,
                 caps_mask: body[1],
@@ -1437,6 +1452,46 @@ mod tests {
         assert_eq!(parse_ping_ext(&d), Some(PingExt::Decline(1)));
     }
 
+    /// E73 review fix (P1-1): the aggregate goodput the sweeper puts
+    /// in `Offer.rate_bps` must survive the actual wire shape —
+    /// per-carrier report field in payload[8..16], offer in the ext
+    /// body — and pre-fix (8-byte body) offers must still parse via
+    /// the report-field fallback.
+    #[test]
+    fn e73_offer_ext_carries_aggregate_rate_on_wire() {
+        let req = CompressionRequest {
+            enabled: true,
+            pref: None,
+            adaptive: true,
+            slider: 50,
+        };
+        let aggregate: u64 = 25_000_000;
+        let per_carrier: u64 = 6_250_000; // 1 of 4 carriers, as the sweeper sees it
+        let offer = build_offer(&req, aggregate);
+        let mut payload = vec![0u8; 16];
+        payload[8..16].copy_from_slice(&per_carrier.to_le_bytes());
+        payload.extend_from_slice(&offer_ext_bytes(&offer));
+        match parse_ping_ext(&payload) {
+            Some(PingExt::Offer(parsed)) => {
+                assert_eq!(parsed.rate_bps, aggregate, "ext aggregate must win");
+                assert_eq!(parsed, offer);
+            }
+            other => panic!("expected Offer, got {other:?}"),
+        }
+        // Old-client shape: ext body truncated to the pre-fix 8 bytes
+        // (header 6 + body 8). The report field is the only rate.
+        let new_ext = offer_ext_bytes(&offer);
+        let mut old_payload = vec![0u8; 16];
+        old_payload[8..16].copy_from_slice(&per_carrier.to_le_bytes());
+        old_payload.extend_from_slice(&new_ext[..14]); // header 6 + body 8
+        match parse_ping_ext(&old_payload) {
+            Some(PingExt::Offer(parsed)) => {
+                assert_eq!(parsed.rate_bps, per_carrier, "old-client fallback");
+            }
+            other => panic!("expected Offer (fallback), got {other:?}"),
+        }
+    }
+
     #[test]
     fn negotiation_matrix() {
         let auto = CompressionRequest {
@@ -1848,6 +1903,8 @@ mod tests {
             v[4] |= flag;
             v.extend_from_slice(&[0, 0, 0, 0]);
             v.extend_from_slice(&good.data[6..]);
+            // Either outcome is acceptable (reject, or accept dict-0);
+            // an accept MUST be byte-exact — the Ok arm is the pin.
             if let Ok(out) = dec(&v) {
                 assert_eq!(out, payload, "FLG flag {flag:#x} yielded wrong bytes");
             }

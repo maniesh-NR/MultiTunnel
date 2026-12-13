@@ -85,6 +85,30 @@ SSH-forwarded TCP. **No REALITY-carrier claim is made.**
   review item; (b) daemon `UP:`/`DOWN:` per-chunk log spam
   (5,119 lines for this test) reconfirmed on the VM build.
 
+## Review-fix revalidation (fix2, post-review)
+
+Independent review found two P1s; both fixed (`2b464b9`) and the
+fixed candidate was redeployed through the same isolated path
+(new binary SHA256 `ac24a34c...`, 2,046,528 B; production again
+verified untouched):
+
+- New wire format (aggregate rate in offer ext body) negotiates
+  correctly end-to-end: zstd/lz4/adaptive byte-exact with
+  kill+respawn pass (6/6 compressed-mode kill tests across both
+  candidate builds). Daemon stats: 23/32 periodic lines
+  negotiated, aggregate original 17,498,112 B again exact,
+  send encoded 875,608 B (`candidate-fix2.log`).
+- SIGTERM: first fixed build panicked registering the signal
+  handler outside the runtime (caught by this deployment);
+  registration moved inside the spawned task. Terminated
+  candidate then logged `signal received — shutting down` plus
+  the `(final)` compression-stats line and exited gracefully.
+- `off`-mode kill over SSH-forwarded transport: 1 pass / 3
+  stalls across 4 attempts (compressed modes 6/6 pass; local
+  loopback faithful kill passes). Off-mode code paths were not
+  touched by E73; disposition unchanged (pre-existing S19-family
+  intermittent; E74 watchlist with this exact scenario).
+
 ## Verdict for Track D
 
 Isolated candidate deployment + negotiation + compression +

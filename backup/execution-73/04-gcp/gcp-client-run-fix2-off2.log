@@ -1,0 +1,19 @@
+rc=101
+--- stdout ---
+GCPCLIENT begin fwd_port=17343 echo_port=18099 (SSH-forwarded; NOT REALITY)
+GCPCLIENT mode=off begin expect=NotOffered (legacy interop vs compression-capable server)
+GCPCLIENT mode=off settled state=NotOffered
+GCPCLIENT mode=off session=comp256k bytes=262144 elapsed_ms=2714 mib_s=0.1 ok=true
+GCPCLIENT mode=off session=rand256k bytes=262144 elapsed_ms=1649 mib_s=0.2 ok=true
+GCPCLIENT mode=off session=comp1m bytes=1048576 elapsed_ms=3781 mib_s=0.3 ok=true
+
+--- stderr ---
+FINISH_CLOSE: reason=Eof, notify_peer=false
+FINISH_CLOSE: reason=Eof, notify_peer=false
+FINISH_CLOSE: reason=Eof, notify_peer=false
+FINISH_CLOSE: reason=Stall, notify_peer=true
+
+thread 'main' (23048) panicked at src\main.rs:200:19:
+transfer failed after carrier kill: bond session: stream stalled (link gap)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+

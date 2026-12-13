@@ -1,0 +1,4872 @@
+[mt-merge-server] tunnel compression permitted: auto
+[mt-merge-server] listening on 127.0.0.1:17443
+[mt-merge-server] compression stats bonds=0 negotiated_bonds=0 send_blocks=0 send_compressed=0 send_stored=0 send_original=0 send_encoded=0 send_metadata=0 send_bypass_small=0 send_bypass_incompressible=0 send_bypass_cpu=0 send_comp_us=0 recv_blocks=0 recv_compressed=0 recv_stored=0 recv_original=0 recv_encoded=0 recv_metadata=0 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=0
+[mt-merge-server] compression stats bonds=0 negotiated_bonds=0 send_blocks=0 send_compressed=0 send_stored=0 send_original=0 send_encoded=0 send_metadata=0 send_bypass_small=0 send_bypass_incompressible=0 send_bypass_cpu=0 send_comp_us=0 recv_blocks=0 recv_compressed=0 recv_stored=0 recv_original=0 recv_encoded=0 recv_metadata=0 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=0
+[mt-merge-server] compression stats bonds=0 negotiated_bonds=0 send_blocks=0 send_compressed=0 send_stored=0 send_original=0 send_encoded=0 send_metadata=0 send_bypass_small=0 send_bypass_incompressible=0 send_bypass_cpu=0 send_comp_us=0 recv_blocks=0 recv_compressed=0 recv_stored=0 recv_original=0 recv_encoded=0 recv_metadata=0 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=0
+[mt-merge-server] compression stats bonds=0 negotiated_bonds=0 send_blocks=0 send_compressed=0 send_stored=0 send_original=0 send_encoded=0 send_metadata=0 send_bypass_small=0 send_bypass_incompressible=0 send_bypass_cpu=0 send_comp_us=0 recv_blocks=0 recv_compressed=0 recv_stored=0 recv_original=0 recv_encoded=0 recv_metadata=0 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=0
+[mt-merge-server] compression stats bonds=1 negotiated_bonds=1 send_blocks=0 send_compressed=0 send_stored=0 send_original=0 send_encoded=0 send_metadata=0 send_bypass_small=0 send_bypass_incompressible=0 send_bypass_cpu=0 send_comp_us=0 recv_blocks=0 recv_compressed=0 recv_stored=0 recv_original=0 recv_encoded=0 recv_metadata=0 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=0
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 8825 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 7559 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+DOWN: read 16383 bytes from target
+[mt-merge-server] compression stats bonds=1 negotiated_bonds=1 send_blocks=37 send_compressed=17 send_stored=20 send_original=344059 send_encoded=82950 send_metadata=37 send_bypass_small=15 send_bypass_incompressible=5 send_bypass_cpu=0 send_comp_us=3519 recv_blocks=22 recv_compressed=16 recv_stored=6 recv_original=344059 recv_encoded=82891 recv_metadata=22 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=2511
+UP: received DATA 16383 bytes
+DOWN: read 16383 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16381 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 14 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16382 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16382 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16373 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16382 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 64 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 17 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16381 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16377 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16368 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16319 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16342 bytes from target
+UP: received DATA 16383 bytes
+DOWN: read 16383 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16382 bytes from target
+UP: received DATA 16383 bytes
+DOWN: read 16383 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16376 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16383 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16378 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16373 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16376 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16380 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16378 bytes from target
+UP: received DATA 16383 bytes
+DOWN: read 16383 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16379 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16377 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16381 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16371 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16381 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16378 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16372 bytes from target
+UP: received DATA 16383 bytes
+DOWN: read 16383 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16378 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16377 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16382 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16379 bytes from target
+UP: received DATA 256 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+DOWN: read 256 bytes from target
+[mt-merge-server] compression stats bonds=1 negotiated_bonds=1 send_blocks=659 send_compressed=338 send_stored=321 send_original=5767168 send_encoded=282740 send_metadata=659 send_bypass_small=305 send_bypass_incompressible=16 send_bypass_cpu=0 send_comp_us=20285 recv_blocks=356 recv_compressed=337 recv_stored=19 recv_original=5767168 recv_encoded=282444 recv_metadata=356 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=18556
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 4 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16381 bytes from target
+DOWN: read 4 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16377 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16383 bytes from target
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16381 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16379 bytes from target
+DOWN: read 16 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+[mt-merge-server] compression stats bonds=2 negotiated_bonds=2 send_blocks=695 send_compressed=358 send_stored=337 send_original=6094848 send_encoded=285222 send_metadata=695 send_bypass_small=321 send_bypass_incompressible=16 send_bypass_cpu=0 send_comp_us=22107 recv_blocks=378 recv_compressed=357 recv_stored=21 recv_original=6094848 recv_encoded=284912 recv_metadata=378 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=23813
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16381 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 13 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16377 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16353 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16376 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 64 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16367 bytes from target
+DOWN: read 64 bytes from target
+[mt-merge-server] compression stats bonds=2 negotiated_bonds=2 send_blocks=841 send_compressed=422 send_stored=419 send_original=7405568 send_encoded=556321 send_metadata=841 send_bypass_small=387 send_bypass_incompressible=32 send_bypass_cpu=0 send_comp_us=29915 recv_blocks=460 recv_compressed=421 recv_stored=39 recv_original=7405568 recv_encoded=555952 recv_metadata=460 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=26991
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16379 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16382 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16373 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16379 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16379 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16379 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16381 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16366 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16340 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16376 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16378 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16365 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16361 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+DOWN: read 16376 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16379 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16375 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16372 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16375 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16373 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16374 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16357 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16380 bytes from target
+UP: received DATA 256 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+DOWN: read 256 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 4 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 1 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16382 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16380 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16379 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16380 bytes from target
+UP: received DATA 16 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+DOWN: read 16 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+[mt-merge-server] compression stats bonds=3 negotiated_bonds=3 send_blocks=1361 send_compressed=699 send_stored=662 send_original=11927552 send_encoded=593494 send_metadata=1361 send_bypass_small=630 send_bypass_incompressible=32 send_bypass_cpu=0 send_comp_us=41241 recv_blocks=739 recv_compressed=698 recv_stored=41 recv_original=11927552 recv_encoded=592887 recv_metadata=739 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=34861
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16383 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 13 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+[mt-merge-server] compression stats bonds=3 negotiated_bonds=3 send_blocks=1381 send_compressed=699 send_stored=682 send_original=12189696 send_encoded=855638 send_metadata=1381 send_bypass_small=634 send_bypass_incompressible=48 send_bypass_cpu=0 send_comp_us=42708 recv_blocks=756 recv_compressed=698 recv_stored=58 recv_original=12189696 recv_encoded=855031 recv_metadata=756 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=34938
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16353 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16383 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16357 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16381 bytes from target
+UP: received DATA 64 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16382 bytes from target
+DOWN: read 64 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16362 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16341 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16378 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16306 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 256 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 149 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+[mt-merge-server] compression stats bonds=3 negotiated_bonds=3 send_blocks=2014 send_compressed=1019 send_stored=995 send_original=17432576 send_encoded=875362 send_metadata=2014 send_bypass_small=947 send_bypass_incompressible=48 send_bypass_cpu=0 send_comp_us=52118 recv_blocks=1078 recv_compressed=1019 recv_stored=59 recv_original=17432576 recv_encoded=874355 recv_metadata=1078 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=50645
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 16383 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16381 bytes from target
+UP: received DATA 16383 bytes
+UP: write_all ok
+UP: received DATA 4 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 3 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+[mt-merge-server] compression stats bonds=4 negotiated_bonds=3 send_blocks=2022 send_compressed=1023 send_stored=999 send_original=17498112 send_encoded=875608 send_metadata=2022 send_bypass_small=951 send_bypass_incompressible=48 send_bypass_cpu=0 send_comp_us=52331 recv_blocks=1083 recv_compressed=1023 recv_stored=60 recv_original=17498112 recv_encoded=874599 recv_metadata=1083 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=50796
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+[mt-merge-server] compression stats bonds=4 negotiated_bonds=3 send_blocks=2022 send_compressed=1023 send_stored=999 send_original=17498112 send_encoded=875608 send_metadata=2022 send_bypass_small=951 send_bypass_incompressible=48 send_bypass_cpu=0 send_comp_us=52331 recv_blocks=1083 recv_compressed=1023 recv_stored=60 recv_original=17498112 recv_encoded=874599 recv_metadata=1083 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=50796
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+[mt-merge-server] compression stats bonds=4 negotiated_bonds=3 send_blocks=2022 send_compressed=1023 send_stored=999 send_original=17498112 send_encoded=875608 send_metadata=2022 send_bypass_small=951 send_bypass_incompressible=48 send_bypass_cpu=0 send_comp_us=52331 recv_blocks=1083 recv_compressed=1023 recv_stored=60 recv_original=17498112 recv_encoded=874599 recv_metadata=1083 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=50796
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+[mt-merge-server] compression stats bonds=4 negotiated_bonds=3 send_blocks=2022 send_compressed=1023 send_stored=999 send_original=17498112 send_encoded=875608 send_metadata=2022 send_bypass_small=951 send_bypass_incompressible=48 send_bypass_cpu=0 send_comp_us=52331 recv_blocks=1083 recv_compressed=1023 recv_stored=60 recv_original=17498112 recv_encoded=874599 recv_metadata=1083 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=50796
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+[mt-merge-server] compression stats bonds=4 negotiated_bonds=3 send_blocks=2022 send_compressed=1023 send_stored=999 send_original=17498112 send_encoded=875608 send_metadata=2022 send_bypass_small=951 send_bypass_incompressible=48 send_bypass_cpu=0 send_comp_us=52331 recv_blocks=1083 recv_compressed=1023 recv_stored=60 recv_original=17498112 recv_encoded=874599 recv_metadata=1083 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=50796
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+[mt-merge-server] compression stats bonds=4 negotiated_bonds=3 send_blocks=2022 send_compressed=1023 send_stored=999 send_original=17498112 send_encoded=875608 send_metadata=2022 send_bypass_small=951 send_bypass_incompressible=48 send_bypass_cpu=0 send_comp_us=52331 recv_blocks=1083 recv_compressed=1023 recv_stored=60 recv_original=17498112 recv_encoded=874599 recv_metadata=1083 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=50796
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+DOWN: read 16384 bytes from target
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+[mt-merge-server] compression stats bonds=4 negotiated_bonds=3 send_blocks=2022 send_compressed=1023 send_stored=999 send_original=17498112 send_encoded=875608 send_metadata=2022 send_bypass_small=951 send_bypass_incompressible=48 send_bypass_cpu=0 send_comp_us=52331 recv_blocks=1083 recv_compressed=1023 recv_stored=60 recv_original=17498112 recv_encoded=874599 recv_metadata=1083 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=50796
+[mt-merge-server] compression stats bonds=4 negotiated_bonds=3 send_blocks=2022 send_compressed=1023 send_stored=999 send_original=17498112 send_encoded=875608 send_metadata=2022 send_bypass_small=951 send_bypass_incompressible=48 send_bypass_cpu=0 send_comp_us=52331 recv_blocks=1083 recv_compressed=1023 recv_stored=60 recv_original=17498112 recv_encoded=874599 recv_metadata=1083 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=50796
+FINISH_CLOSE: reason=Stall, notify_peer=true
+UP: received Inbound::Eof
+[mt-merge-server] compression stats bonds=4 negotiated_bonds=3 send_blocks=2022 send_compressed=1023 send_stored=999 send_original=17498112 send_encoded=875608 send_metadata=2022 send_bypass_small=951 send_bypass_incompressible=48 send_bypass_cpu=0 send_comp_us=52331 recv_blocks=1083 recv_compressed=1023 recv_stored=60 recv_original=17498112 recv_encoded=874599 recv_metadata=1083 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=50796
+[mt-merge-server] compression stats bonds=3 negotiated_bonds=2 send_blocks=1356 send_compressed=681 send_stored=675 send_original=11665408 send_encoded=592622 send_metadata=1356 send_bypass_small=643 send_bypass_incompressible=32 send_bypass_cpu=0 send_comp_us=31796 recv_blocks=722 recv_compressed=682 recv_stored=40 recv_original=11665408 recv_encoded=591911 recv_metadata=722 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=32108
+[mt-merge-server] compression stats bonds=3 negotiated_bonds=2 send_blocks=1356 send_compressed=681 send_stored=675 send_original=11665408 send_encoded=592622 send_metadata=1356 send_bypass_small=643 send_bypass_incompressible=32 send_bypass_cpu=0 send_comp_us=31796 recv_blocks=722 recv_compressed=682 recv_stored=40 recv_original=11665408 recv_encoded=591911 recv_metadata=722 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=32108
+[mt-merge-server] compression stats bonds=4 negotiated_bonds=2 send_blocks=1356 send_compressed=681 send_stored=675 send_original=11665408 send_encoded=592622 send_metadata=1356 send_bypass_small=643 send_bypass_incompressible=32 send_bypass_cpu=0 send_comp_us=31796 recv_blocks=722 recv_compressed=682 recv_stored=40 recv_original=11665408 recv_encoded=591911 recv_metadata=722 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=32108
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+[mt-merge-server] compression stats bonds=3 negotiated_bonds=1 send_blocks=689 send_compressed=340 send_stored=349 send_original=5832704 send_encoded=283101 send_metadata=689 send_bypass_small=333 send_bypass_incompressible=16 send_bypass_cpu=0 send_comp_us=11565 recv_blocks=361 recv_compressed=341 recv_stored=20 recv_original=5832704 recv_encoded=282688 recv_metadata=361 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=16344
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: half_close_notify received
+UP: shutting down target_write
+DOWN: target_read returned EOF (0)
+FINISH_CLOSE: reason=Eof, notify_peer=true
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+[mt-merge-server] compression stats bonds=3 negotiated_bonds=1 send_blocks=689 send_compressed=340 send_stored=349 send_original=5832704 send_encoded=283101 send_metadata=689 send_bypass_small=333 send_bypass_incompressible=16 send_bypass_cpu=0 send_comp_us=11565 recv_blocks=361 recv_compressed=341 recv_stored=20 recv_original=5832704 recv_encoded=282688 recv_metadata=361 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=16344
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: write_all ok
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+[mt-merge-server] compression stats bonds=3 negotiated_bonds=1 send_blocks=689 send_compressed=340 send_stored=349 send_original=5832704 send_encoded=283101 send_metadata=689 send_bypass_small=333 send_bypass_incompressible=16 send_bypass_cpu=0 send_comp_us=11565 recv_blocks=361 recv_compressed=341 recv_stored=20 recv_original=5832704 recv_encoded=282688 recv_metadata=361 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=16344
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+UP: received DATA 16384 bytes
+UP: write_all ok
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+DOWN: read 16384 bytes from target
+[mt-merge-server] compression stats bonds=1 negotiated_bonds=0 send_blocks=0 send_compressed=0 send_stored=0 send_original=0 send_encoded=0 send_metadata=0 send_bypass_small=0 send_bypass_incompressible=0 send_bypass_cpu=0 send_comp_us=0 recv_blocks=0 recv_compressed=0 recv_stored=0 recv_original=0 recv_encoded=0 recv_metadata=0 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=0
+[mt-merge-server] compression stats bonds=1 negotiated_bonds=0 send_blocks=0 send_compressed=0 send_stored=0 send_original=0 send_encoded=0 send_metadata=0 send_bypass_small=0 send_bypass_incompressible=0 send_bypass_cpu=0 send_comp_us=0 recv_blocks=0 recv_compressed=0 recv_stored=0 recv_original=0 recv_encoded=0 recv_metadata=0 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=0
+FINISH_CLOSE: reason=Stall, notify_peer=true
+UP: received Inbound::Eof
+[mt-merge-server] compression stats bonds=1 negotiated_bonds=0 send_blocks=0 send_compressed=0 send_stored=0 send_original=0 send_encoded=0 send_metadata=0 send_bypass_small=0 send_bypass_incompressible=0 send_bypass_cpu=0 send_comp_us=0 recv_blocks=0 recv_compressed=0 recv_stored=0 recv_original=0 recv_encoded=0 recv_metadata=0 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=0
+[mt-merge-server] compression stats bonds=1 negotiated_bonds=0 send_blocks=0 send_compressed=0 send_stored=0 send_original=0 send_encoded=0 send_metadata=0 send_bypass_small=0 send_bypass_incompressible=0 send_bypass_cpu=0 send_comp_us=0 recv_blocks=0 recv_compressed=0 recv_stored=0 recv_original=0 recv_encoded=0 recv_metadata=0 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=0
+[mt-merge-server] signal received — shutting down
+[mt-merge-server] compression stats (final) bonds=1 negotiated_bonds=0 send_blocks=0 send_compressed=0 send_stored=0 send_original=0 send_encoded=0 send_metadata=0 send_bypass_small=0 send_bypass_incompressible=0 send_bypass_cpu=0 send_comp_us=0 recv_blocks=0 recv_compressed=0 recv_stored=0 recv_original=0 recv_encoded=0 recv_metadata=0 recv_bypass_small=0 recv_bypass_incompressible=0 recv_bypass_cpu=0 recv_decomp_us=0
