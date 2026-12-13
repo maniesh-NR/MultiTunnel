@@ -64,3 +64,10 @@ review -> PR gates.
 - Verdict merge-with-fixes, no P0 (04-security/TRACK-E-REVIEW.md). P1 legacy-echo timeout fixed + regression test; P2s fixed (#2 bind level, #3 empty-block guard, #4 window-test isolation, #6 slider labelling, #7 counter rollback, #9 notices wording), #5 documented accepted, #8 accepted w/ GUI backstop. Remaining test gaps recorded as follow-ups.
 - mt-bond 88+20 green, clippy clean; mt-app cargo check clean.
 - Next: push + backup milestone 5, PR #27, CI 4/4, expected-head merge if green.
+
+## FINAL — PR #27 + #28 merged; checkpoint sealed (verdict COMPLETE)
+- Backup milestone 5 = 65dd203 pushed, blob readback 4/4 identical (@3b57f1b vs backup).
+- PR #27 (head 3b57f1b): required CI 4/4 green incl. windows + cross (vendored C codecs compile). Merged expected-head as af6064e (tree 8539dd8d..., parents b7603cc+3b57f1b). Post-merge main CI run 49075067381 success.
+- Docs PR #28 (head ff90f94bf1c499825f99c10c0240de2b66f45426): D44 + LEDGER exec72 + docs/research/2026-12-13-production-compression.md. CI 4/4 green; merged expected-head as b4809fa (tree fc3ecf97..., parents af6064e+ff90f94). Current main b4809fa3e7afbcbd355e880a26bb7d6703867996.
+- Preserved state re-verified live at seal: v0.20.0 tag f74be59d->a95ff834 unchanged (ls-remote); stash 138433ec intact; sole open PR #19 head c103f1d preserved unmerged (API); branch protection untouched.
+- 05-final/FINAL-REPORT.md (verdict COMPLETE) + 05-final/EXECUTION-73-PROMPT.md written; root SHA256SUMS.txt seals the checkpoint; backup milestone 6 carries the seal set + docs-PR source mirrors, pushed + readback-verified.
