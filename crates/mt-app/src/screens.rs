@@ -16,7 +16,7 @@ use mt_service::{CompressionState, CompressionStatus, ProfileView, ServiceState,
 use crate::app::{
     App, EditField, LatencyState, LocalPortKind, LogFilter, Message, RuleRow, Screen,
     TitleMenuItem, BOND_MODES, COMPRESSION_ALGORITHMS, COMPRESSION_MODES, LOG_LEVELS,
-    MERGE_POLICIES, RATE_HISTORY_LEN, RULE_ACTIONS, RULE_KINDS,
+    MERGE_POLICIES, RATE_HISTORY_LEN, RULE_ACTIONS, RULE_KINDS, WEB_COMPANION_BACKEND_INFO,
 };
 use crate::graph::{RateGraph, RateGraphStyle};
 use crate::theme as t3;
@@ -3091,6 +3091,190 @@ pub fn settings(app: &App) -> Element<'_> {
             .width(Length::Fill),
         );
     }
+    // E75: Web Access Companion card. The master toggle is a REAL control:
+    // while OFF the local companion endpoint (127.0.0.1:17451) answers 503
+    // master_off to every web-companion request. Preferences persist while
+    // OFF. The server-side MCP gateway (127.0.0.1:17450 on the VM, reached
+    // through the existing SSH port-forward) is independent of this toggle.
+    let wc = &app.settings.web_companion;
+    let wc_status_line = if wc.enabled {
+        format!(
+            "from settings.json: ON · mode {} · backend {} · fallback {}",
+            wc.mode,
+            wc.backend,
+            if wc.allow_fallback { "on" } else { "off" }
+        )
+    } else {
+        "from settings.json: OFF — the companion endpoint refuses all web-companion requests (the server MCP gateway stays up)".to_string()
+    };
+    let wc_mode_row = row![
+        text("companion mode")
+            .size(ts.body_m.size)
+            .color(s.on_surface_variant)
+            .width(Length::Fixed(210.0)),
+        help_icon(
+            "auto: requests go through the benchmark-ranked fallback ladder. \
+             manual: only the selected backend is used (plus the fallback \
+             ladder when allowed below). Saved even while the toggle is OFF.",
+            app
+        ),
+        pick_list(
+            mt_service::WEB_COMPANION_MODES,
+            Some(wc.mode.as_str()),
+            |m| Message::WebCompanionModePicked(m.to_string())
+        )
+        .width(Length::Fixed(190.0))
+        .padding(6)
+        .style(t3::pick_list_style(s))
+        .menu_style(t3::menu_style(s)),
+    ]
+    .spacing(10)
+    .align_y(iced::Alignment::Center);
+    let wc_backend_row: Element<'_> = if wc.mode == "auto" {
+        row![
+            text("backend")
+                .size(ts.body_m.size)
+                .color(s.on_surface_variant)
+                .width(Length::Fixed(210.0)),
+            text(format!(
+                "{} (auto uses the ranked ladder — switch to manual to pin one)",
+                wc.backend
+            ))
+            .size(ts.body_m.size)
+            .color(s.on_surface_variant),
+        ]
+        .spacing(10)
+        .align_y(iced::Alignment::Center)
+        .into()
+    } else {
+        row![
+            text("backend")
+                .size(ts.body_m.size)
+                .color(s.on_surface_variant)
+                .width(Length::Fixed(210.0)),
+            help_icon(
+                "The single backend used in manual mode. All nine candidates were \
+                 evaluated on owner-controlled fixtures (Execution 75 report); \
+                 copyleft-licensed ones run as separate services, never bundled.",
+                app
+            ),
+            pick_list(
+                mt_service::WEB_COMPANION_BACKENDS,
+                Some(wc.backend.as_str()),
+                |b| Message::WebCompanionBackendPicked(b.to_string())
+            )
+            .width(Length::Fixed(190.0))
+            .padding(6)
+            .style(t3::pick_list_style(s))
+            .menu_style(t3::menu_style(s)),
+        ]
+        .spacing(10)
+        .align_y(iced::Alignment::Center)
+        .into()
+    };
+    let wc_fallback_row: Element<'_> = if wc.mode == "manual" {
+        row![
+            toggler(wc.allow_fallback)
+                .label("allow ranked fallback after the selected backend")
+                .size(28.0)
+                .on_toggle(Message::WebCompanionFallbackToggled)
+                .style(t3::switch(s)),
+            help_icon(
+                "When ON and the selected backend hits an infrastructure or \
+                 implementation failure, the next healthy ranked backend is tried. \
+                 Destination denials and rate-limits are terminal and are NEVER \
+                 retried on another backend.",
+                app
+            ),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center)
+        .into()
+    } else {
+        row![].into()
+    };
+    let mut web_companion_block = column![
+        section_heading(app, "Web Access Companion"),
+        row![
+            toggler(wc.enabled)
+                .label("enable web access companion (loopback only)")
+                .size(28.0)
+                .on_toggle(Message::WebCompanionToggled)
+                .style(t3::switch(s)),
+            help_icon(
+                "Default OFF. While ON, a local authenticated endpoint \
+                 (127.0.0.1:17451) proxies MCP web-retrieval calls to the \
+                 gateway on the tunnel server (127.0.0.1:17450 via the SSH \
+                 port-forward). While OFF it returns 503. Ordinary \
+                 SOCKS/VLESS/REALITY traffic is never affected.",
+                app
+            ),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
+        secondary_text(app, wc_status_line.as_str()).width(Length::Fill),
+        wc_mode_row,
+        wc_backend_row,
+        wc_fallback_row,
+        row![
+            m3_button(
+                if app.web_companion_compare_open {
+                    "Hide backend comparison"
+                } else {
+                    "Show backend comparison"
+                },
+                true,
+                ButtonKind::Outlined,
+                Message::WebCompanionCompareToggled,
+                app
+            ),
+            m3_button(
+                "Restore companion defaults",
+                true,
+                ButtonKind::Outlined,
+                Message::WebCompanionDefaultsRestored,
+                app
+            ),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center),
+    ]
+    .spacing(8);
+    if app.web_companion_compare_open {
+        // Static evaluation summary (Execution 75 §8): license + deployment
+        // rule. Benchmark ranks live on the server gateway (/admin/backends).
+        let mut table = column![].spacing(4);
+        table = table.push(
+            row![
+                text("backend")
+                    .width(Length::Fixed(130.0))
+                    .size(ts.body_s.size)
+                    .color(s.on_surface_variant),
+                text("license")
+                    .width(Length::Fixed(190.0))
+                    .size(ts.body_s.size)
+                    .color(s.on_surface_variant),
+                text("deployment rule")
+                    .size(ts.body_s.size)
+                    .color(s.on_surface_variant),
+            ]
+            .spacing(10),
+        );
+        for (id, license, rule) in WEB_COMPANION_BACKEND_INFO {
+            table = table.push(
+                row![
+                    text(id).width(Length::Fixed(130.0)).size(ts.body_s.size),
+                    text(license)
+                        .width(Length::Fixed(190.0))
+                        .size(ts.body_s.size)
+                        .color(s.on_surface_variant),
+                    text(rule).size(ts.body_s.size).color(s.on_surface_variant),
+                ]
+                .spacing(10),
+            );
+        }
+        web_companion_block = web_companion_block.push(table);
+    }
     let advanced = column![
         section_heading(app, "Advanced"),
         secondary_text(app, "mux stays OFF by design — it would collapse bonding into one stream per link"),
@@ -3121,6 +3305,7 @@ pub fn settings(app: &App) -> Element<'_> {
         number_field(s, &ts, "engine log backups kept (max 16)", u64::from(app.settings.engine_log_retained), Message::EngineLogRetainedChanged),
         number_field(s, &ts, "max conns / listener (0 = ∞)", u64::from(app.settings.listener_max_conns), Message::ListenerMaxConnsChanged),
         compression_block,
+        web_companion_block,
         row![
             toggler(app.settings.allow_lan)
                 .label("allow LAN clients (bind 0.0.0.0 — exposes the proxy)")

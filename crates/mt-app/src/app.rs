@@ -501,6 +501,21 @@ pub enum Message {
     SpeedUrlChanged(String),
     /// S22: upload-test URL changed (Settings → Advanced).
     SpeedUploadUrlChanged(String),
+    // --- E75: Web Access Companion (Settings → Advanced) ---
+    /// E75: master toggle of the Web Access Companion (default OFF —
+    /// while OFF the local companion endpoint refuses all web-companion
+    /// requests; preferences are preserved).
+    WebCompanionToggled(bool),
+    /// E75: mode picked ("auto" ranked ladder | "manual" single backend).
+    WebCompanionModePicked(String),
+    /// E75: backend picked ("auto" or one of the nine evaluated ids).
+    WebCompanionBackendPicked(String),
+    /// E75: ranked-fallback toggle (manual mode only).
+    WebCompanionFallbackToggled(bool),
+    /// E75: restore the companion block to stock defaults.
+    WebCompanionDefaultsRestored,
+    /// E75: expand/collapse the backend comparison table.
+    WebCompanionCompareToggled,
     /// Open the log folder in the OS file manager.
     OpenLogsFolder,
     // --- UI-A/B/C: adapter search / sort / group ---
@@ -660,6 +675,36 @@ pub const COMPRESSION_MODES: [&str; 2] = ["automatic", "manual"];
 /// E72: valid tunnel-compression algorithms (production v1 approves
 /// only Zstandard + LZ4 Frame; "automatic" prefers Zstandard).
 pub const COMPRESSION_ALGORITHMS: [&str; 3] = ["automatic", "zstd", "lz4"];
+/// E75: static evaluation summary of the nine web-retrieval backends
+/// (Execution 75 §8): (id, license, deployment rule). Benchmark ranks are
+/// served live by the server gateway (/admin/backends), not duplicated here.
+pub const WEB_COMPANION_BACKEND_INFO: [(&str, &str, &str); 9] = [
+    ("flaresolverr", "MIT", "permissive — may ship bundled"),
+    ("trawl", "AGPL-3.0", "separate service only — never bundled"),
+    ("byparr", "GPL-3.0", "separate service only — never bundled"),
+    (
+        "solverr",
+        "GPL-3.0",
+        "separate service only — never bundled",
+    ),
+    ("scrapling", "BSD-3-Clause", "permissive — may ship bundled"),
+    ("crawl4ai", "Apache-2.0", "permissive — may ship bundled"),
+    (
+        "firecrawl",
+        "AGPL-3.0",
+        "separate service only — never bundled",
+    ),
+    (
+        "browserless",
+        "SSPL-1.0 / commercial",
+        "internal owner-operated use only",
+    ),
+    (
+        "fastcrw",
+        "AGPL-3.0",
+        "separate service only — never bundled",
+    ),
+];
 /// S23: quiet ticks before a debounced window-size save (1 tick ≈ 1 s;
 /// 2 keeps a drag's writes to one at the end).
 pub const WINDOW_SAVE_DEBOUNCE_TICKS: u32 = 2;
@@ -814,6 +859,9 @@ pub struct App {
     pub settings_reset_pending: bool,
     /// E72: the codec-comparison section in Settings is expanded.
     pub compression_compare_open: bool,
+    /// E75: the web-retrieval backend comparison table in Settings is
+    /// expanded.
+    pub web_companion_compare_open: bool,
     /// E72: in-progress strength-slider drag (draft only; persisted on
     /// release via `Message::CompressionStrengthCommitted`).
     pub compression_strength_draft: Option<u8>,
@@ -1009,6 +1057,7 @@ impl App {
             reset_armed: false,
             settings_reset_pending: false,
             compression_compare_open: false,
+            web_companion_compare_open: false,
             compression_strength_draft: None,
             window_save_pending: false,
             window_quiet_ticks: 0,
@@ -2397,6 +2446,38 @@ impl App {
             Message::SpeedUploadUrlChanged(t) => {
                 self.settings.speed_test_upload_url = t;
                 return self.save_settings(self.settings.clone());
+            }
+            // --- E75: Web Access Companion — additive settings block;
+            // every change persists immediately, and the preferences
+            // stay stored (unchanged) while the master toggle is OFF.
+            Message::WebCompanionToggled(on) => {
+                self.settings.web_companion.enabled = on;
+                return self.save_settings(self.settings.clone());
+            }
+            Message::WebCompanionModePicked(mode) => {
+                if !mt_service::WEB_COMPANION_MODES.contains(&mode.as_str()) {
+                    return iced::Task::none();
+                }
+                self.settings.web_companion.mode = mode;
+                return self.save_settings(self.settings.clone());
+            }
+            Message::WebCompanionBackendPicked(backend) => {
+                if !mt_service::WEB_COMPANION_BACKENDS.contains(&backend.as_str()) {
+                    return iced::Task::none();
+                }
+                self.settings.web_companion.backend = backend;
+                return self.save_settings(self.settings.clone());
+            }
+            Message::WebCompanionFallbackToggled(on) => {
+                self.settings.web_companion.allow_fallback = on;
+                return self.save_settings(self.settings.clone());
+            }
+            Message::WebCompanionDefaultsRestored => {
+                self.settings.web_companion = mt_service::WebCompanionSettings::default();
+                return self.save_settings(self.settings.clone());
+            }
+            Message::WebCompanionCompareToggled => {
+                self.web_companion_compare_open = !self.web_companion_compare_open;
             }
             // --- S19: server editing, speed test, kill switch, diagnostics ---
             Message::EditServer(id) => {

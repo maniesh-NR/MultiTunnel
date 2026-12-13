@@ -1039,6 +1039,111 @@ pub struct SettingsView {
     /// values above 100 are rejected at save/import validation.
     #[serde(default = "default_compression_strength")]
     pub compression_strength: u8,
+    /// E75: Web Access Companion (Settings → Advanced). Additive with
+    /// serde defaults, so settings.json written before E75 loads unchanged
+    /// with the companion master toggle OFF (D8 version-free migration).
+    /// Preferences are preserved while the toggle is OFF.
+    #[serde(default)]
+    pub web_companion: WebCompanionSettings,
+}
+
+/// E75: Web Access Companion settings. The master toggle (`enabled`,
+/// default OFF) controls a real functional operation — the local companion
+/// endpoint refuses all web-companion requests while OFF. The MCP gateway
+/// on the server is independent of these client settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WebCompanionSettings {
+    /// Master toggle, default OFF.
+    #[serde(default)]
+    pub enabled: bool,
+    /// "auto" (benchmark-ranked ladder) or "manual" (single backend).
+    #[serde(default = "default_companion_mode")]
+    pub mode: String,
+    /// "auto" or one of the nine evaluated backend ids
+    /// (flaresolverr, trawl, byparr, solverr, scrapling, crawl4ai, firecrawl,
+    /// browserless, fastcrw).
+    #[serde(default = "default_companion_backend")]
+    pub backend: String,
+    /// Allow the ranked fallback ladder after the selected backend
+    /// (manual mode only; auto always uses the ladder).
+    #[serde(default = "default_companion_fallback")]
+    pub allow_fallback: bool,
+}
+
+fn default_companion_mode() -> String {
+    "auto".to_string()
+}
+fn default_companion_backend() -> String {
+    "auto".to_string()
+}
+fn default_companion_fallback() -> bool {
+    true
+}
+
+impl Default for WebCompanionSettings {
+    fn default() -> Self {
+        WebCompanionSettings {
+            enabled: false,
+            mode: default_companion_mode(),
+            backend: default_companion_backend(),
+            allow_fallback: default_companion_fallback(),
+        }
+    }
+}
+
+/// E75: selectable companion modes.
+pub const WEB_COMPANION_MODES: [&str; 2] = ["auto", "manual"];
+/// E75: selectable backends — "auto" plus the nine evaluated candidates in
+/// catalog order. Kept in sync with `mt_retrieval::types::BackendId::ALL`
+/// (asserted by a test in the mt-retrieval crate).
+pub const WEB_COMPANION_BACKENDS: [&str; 10] = [
+    "auto",
+    "flaresolverr",
+    "trawl",
+    "byparr",
+    "solverr",
+    "scrapling",
+    "crawl4ai",
+    "firecrawl",
+    "browserless",
+    "fastcrw",
+];
+
+/// E75: runtime status of the web companion as shown in Settings →
+/// Advanced → Web Access Companion. Written by the companion endpoint
+/// process; the GUI reads it read-only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompanionStatus {
+    /// Companion endpoint reachable and master toggle ON.
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub requested_backend: String,
+    #[serde(default)]
+    pub effective_backend: String,
+    #[serde(default)]
+    pub last_fallback_reason: Option<String>,
+    #[serde(default)]
+    pub healthy_backends: u32,
+    #[serde(default)]
+    pub total_backends: u32,
+    /// ISO-8601 timestamp of the last refresh.
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+impl Default for CompanionStatus {
+    fn default() -> Self {
+        CompanionStatus {
+            active: false,
+            requested_backend: "auto".to_string(),
+            effective_backend: String::new(),
+            last_fallback_reason: None,
+            healthy_backends: 0,
+            total_backends: 0,
+            updated_at: String::new(),
+        }
+    }
 }
 
 /// S18: how the app resolves light vs dark appearance. Serialized as
@@ -1204,6 +1309,7 @@ impl Default for SettingsView {
             compression_mode: default_compression_mode(),
             compression_algorithm: default_compression_algorithm(),
             compression_strength: default_compression_strength(),
+            web_companion: WebCompanionSettings::default(),
         }
     }
 }
