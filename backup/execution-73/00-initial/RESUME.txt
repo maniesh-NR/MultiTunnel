@@ -1,0 +1,119 @@
+EXECUTION 73 - RECOVERY / RESUME (initial checkpoint, sealed before
+implementation; 2026-12-13)
+=====================================================================
+
+MISSION
+Compression hardening (in-situ transport correctness + decoder
+fuzzing), daemon telemetry, adaptive-envelope + master-OFF
+corrections, controlled LOCAL and GCP client/server validation
+(isolated candidate only), license-notices regeneration,
+release-platform build verification, and a v0.21.0
+release-readiness assessment (NO version/tag/release in E73).
+Verdicts: COMPLETE / COMPLETE WITH DEFERRALS / PARTIALLY COMPLETE /
+BLOCKED (owner section 29 classes).
+
+AUTHORIZATION (owner E73 prompt, section 2)
+YES: COMPRESSION_HARDENING, IN_SITU_TRANSPORT_TEST, DECODER_FUZZING,
+DAEMON_TELEMETRY_IMPLEMENTATION, ADAPTIVE_ENVELOPE_CORRECTION,
+MASTER_TOGGLE_CORRECTION, LICENSE_NOTICES_REGENERATION,
+CONTROLLED_LOCAL_TESTING, GCP_SSH_READ_ONLY_PREFLIGHT,
+GCP_ISOLATED_CANDIDATE_DEPLOYMENT, GCP_CONTROLLED_PERFORMANCE_TEST,
+GCP_EXISTING_SERVICE_BACKUP, ALL_OPEN_PR_REVIEW,
+ELIGIBLE_PR_INTEGRATION, GITHUB_BACKUP, ROADMAP_UPDATE.
+NO: LIVE_PRODUCTION_SERVICE_REPLACEMENT, PUBLIC_FIREWALL_CHANGE,
+GCP_RESOURCE_PROVISIONING_OR_RESIZING, VERSION_UPDATE, TAG_CREATION,
+RELEASE, BRANCH_PROTECTION_MODIFICATION, PER_CONNECTION_COMPRESSION,
+NATIVE_REALITY_IMPLEMENTATION, PRODUCTION_DEADLINE_CHANGE,
+DESTRUCTIVE_CLEANUP.
+Existing production service must NOT be replaced/restarted/stopped;
+no public firewall changes; isolated candidate only (separate
+binary/process/log/listener, explicit compression permission).
+
+VERIFIED IDENTITIES AT SEAL (lead-verified 2026-12-13, API + git)
+- origin/main = b4809fa3e7afbcbd355e880a26bb7d6703867996 (PR #28
+  merge; parents af6064e + ff90f94), tree
+  fc3ecf97d05ea7a03e42ef995836cc445d547f60.
+- PR #27 merged (head 3b57f1b -> af6064e, tree 8539dd8d...);
+  PR #28 merged (head ff90f94 -> b4809fa). Post-merge CI success
+  on both merge commits (actions run observed via API).
+- origin/backup/execution-72 = f58a3dfcdfa4b5a3475f72e9e58cc2422d06512a
+  (milestones 1-6; milestone 6 readback 7/7 identical).
+- multitunnel-checkpoint-72-... seal: 16 records / 0 mismatches
+  (root SHA256SUMS.txt re-verified this session).
+- v0.20.0 tag f74be59d -> a95ff83417385710d7a99255298da6a1fe336804
+  (unchanged, ls-remote + rev-parse).
+- Stash refs/stash = 138433ec81fcd43adc7ea93baf896cc4425b5478
+  (intact; local-only ref, never push/pop/apply).
+- Open PRs live: exactly 1 - #19 head c103f1d7be32570d26c1462a10f915de9a8069ea
+  (preserved DIAGNOSTIC, DO NOT MERGE/MODIFY).
+- Session dir C:\Users\Maniesh\Documents\Proto-Clean is NOT the
+  MultiTunnel repo (old S8 tree). Actual clone:
+  C:\Users\Maniesh\MultiTunnel (local branch feat/ui-foundation-phase
+  @35e42d3 stale; origin/main authoritative).
+
+E72 EVIDENCE RECOVERED INTO 01-baseline/
+- 05-final/FINAL-REPORT.md (verdict COMPLETE; integration record;
+  accepted follow-ups = this execution's scope),
+  04-security/TRACK-E-REVIEW.md (P1 + P2 dispositions),
+  02-design/DESIGN.md (wire/codec/negotiation synthesis),
+  JOURNAL.md highlights via 002-design pointers in final report.
+- Decisions D42 (feasibility conditional GO), D43 (cap 13->10,
+  LZ4 binding open), D44 (production shipped default OFF) in
+  harness/memory/DECISIONS.md on main (tree-verified).
+
+RESOURCES / STORAGE BUDGET
+- Disk free at start: 9,139,273,728 bytes (~8.5 GiB). HARD FLOOR:
+  keep >= 3 GB free; stop and preserve if approached. NO destructive
+  cleanup (only this execution's own rebuildable artifacts).
+- RAM tight (~1.1 GB free historically): SERIALIZE heavy builds,
+  CARGO_INCREMENTAL=0, CARGO_BUILD_JOBS=2 (1 if OOM), shared target
+  C:\Users\Maniesh\MultiTunnel\target via CARGO_TARGET_DIR.
+- rustup: stable 1.100.0 + 1.77.2 (NO nightly -> coverage-guided
+  cargo-fuzz unavailable unless installed; decide in Track A and
+  report honestly). No zig/cargo-zigbuild on PATH (Python 3.13
+  present -> ziglang pip wheel is the candidate-build route if the
+  GCP arch needs it). gcloud CLI present; ~/.ssh keys present
+  (names only recorded; never print/upload key material).
+
+RECOVERY RECIPE
+1. git clone https://github.com/maniesh-NR/MultiTunnel.git (or
+   verify 00-initial/recovery.bundle: git clone recovery.bundle).
+2. Verify refs above (main b4809fa, backup/execution-72 f58a3df,
+   tags/v0.20.0, PR #19 head, stash 138433ec).
+3. Evidence homes: this checkpoint (00-initial sealed subset,
+   01-baseline E72 recoveries, 02-impl notes, 03-benchmarks,
+   04-gcp sanitized findings, 05-final report + E74 prompt);
+   GitHub backup/execution-73 carries SANITIZED text evidence +
+   source mirrors (NO bundles, credentials, VM addresses, private
+   configs, or stash contents in the remote backup).
+4. SENSITIVE local-only material (VM addressing, binary copies of
+   the production server, raw SSH outputs with topology details)
+   lives ONLY under 04-gcp-local/ in this checkpoint (protected
+   local storage) and is excluded from every backup milestone.
+5. Production work outside the feat branch only via the E73 PR
+   process (expected-head merges; CI 4/4 required contexts).
+
+TRACK PLAN (one lead coordinator; subagents read-only per track,
+write only their assigned report file; lead owns all source writes,
+remote actions, and protected-main writes)
+A in-situ transport correctness (A1 corrupt DATA, A2 bind mismatch,
+  A3 snapshot immutability, A4 encoded replay, A5 cancellation under
+  compression, A6 legacy echo) + decoder fuzzing decision/campaign.
+B daemon telemetry minimum safe surface (log/file stats via SSH
+  retrieval acceptable v1; no public metrics listener).
+C adaptive envelope correction (real rate or honest removal) +
+  master-OFF live-bond-state gate + GUI regression verification.
+D local acceptance gate THEN GCP SSH read-only preflight, existing
+  service preservation, isolated candidate build+deploy, controlled
+  performance + compatibility matrix (honest categories:
+  loopback / SSH-forwarded / REALITY-carrier).
+E notices regeneration vs Cargo.lock + release-platform build
+  evidence (native vs cross vs CI labelled honestly) + v0.21.0
+  readiness assessment (no version/tag/release).
+F independent review of NEW diff, PR integration, verified
+  backups, roadmap/memory docs PR, sealed final checkpoint.
+
+WORKTREES
+- multitunnel-73-hardening (feat/compression-hardening from
+  origin/main b4809fa)
+- multitunnel-73-backup (backup/execution-73 from origin/main)
