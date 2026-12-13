@@ -1,0 +1,14 @@
+[package]
+name = "mt73-gcp-client"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+mt-bond = { path = "C:/Users/Maniesh/multitunnel-73-hardening/crates/mt-bond" }
+mt-net = { path = "C:/Users/Maniesh/multitunnel-73-hardening/crates/mt-net" }
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+async-trait = "0.1"
+
+[profile.dev]
+debug = 0
