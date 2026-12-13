@@ -1,0 +1,23 @@
+rc=0
+--- stdout ---
+active
+active
+LISTEN 0      128        127.0.0.1:7443       0.0.0.0:*                                              
+LISTEN 0      64         127.0.0.1:18099      0.0.0.0:*    users:(("python3",pid=45700,fd=3))        
+LISTEN 0      128        127.0.0.1:17443      0.0.0.0:*    users:(("mt-merge-server",pid=45694,fd=9))
+LISTEN 0      4096               *:443              *:*                                              
+37539 /usr/local/bin/mt-merge-server --listen 127.0.0.1:7443
+45694 /home/maniesh93/e74-candidate/mt-merge-server --listen 127.0.0.1:17443 --compression auto
+45700 python3 /home/maniesh93/e74-candidate/echo.py
+1
+== status done ==
+
+--- stderr ---
++ systemctl is-active xray mt-merge-server
++ ss -ltnp
++ grep -E ':443|:7443|:17443|:18099'
++ pgrep -af 'mt-merge-server|echo.py'
++ ps aux
++ grep -c '[x]ray'
++ echo '== status done =='
+

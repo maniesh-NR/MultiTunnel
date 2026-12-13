@@ -1,0 +1,38 @@
+rc=0
+--- stdout ---
+active
+Dec 13 12:00:58 instance-20261029-033738 systemd[1]: xray.service: Consumed 3.700s CPU time over 5min 35.797s wall clock time, 20.9M memory peak, 1.8M memory swap peak.
+Dec 13 12:00:58 instance-20261029-033738 systemd[1]: Started xray.service - Xray Service.
+Dec 13 12:01:01 instance-20261029-033738 xray[46238]: Xray 26.10.21 (Xray, Penetrates Everything.) 1b1647c (go1.27.3 linux/amd64)
+Dec 13 12:01:01 instance-20261029-033738 xray[46238]: A unified platform for anti-censorship.
+Dec 13 12:01:01 instance-20261029-033738 xray[46238]: 2026/12/13 12:01:01.013498 [Info] infra/conf/serial: Reading config: &{Name:/usr/local/etc/xray/config.json Format:json}
+Dec 13 12:01:01 instance-20261029-033738 xray[46238]: 2026/12/13 12:01:01.273604 [Warning] core: Xray 26.10.21 started
+Dec 13 12:01:23 instance-20261029-033738 xray[46238]: 2026/12/13 12:01:23.254251 from 103.21.166.246:10796 accepted tcp:api.steampowered.com:443 [direct]
+Dec 13 12:01:26 instance-20261029-033738 xray[46238]: 2026/12/13 12:01:26.488289 from 103.21.166.246:10804 accepted tcp:cmp1-lax1.steamserver.net:27018 [direct]
+Dec 13 12:01:26 instance-20261029-033738 xray[46238]: 2026/12/13 12:01:26.490564 from 103.21.166.246:10802 accepted tcp:cmp2-lax1.steamserver.net:443 [direct]
+Dec 13 12:01:26 instance-20261029-033738 xray[46238]: 2026/12/13 12:01:26.490597 from 103.21.166.246:10805 accepted tcp:cmp2-dfw2.steamserver.net:27018 [direct]
+Dec 13 12:01:26 instance-20261029-033738 xray[46238]: 2026/12/13 12:01:26.513157 from 103.21.166.246:10803 accepted tcp:cmp2-lax1.steamserver.net:27018 [direct]
+Dec 13 12:01:27 instance-20261029-033738 xray[46238]: 2026/12/13 12:01:27.530188 from 103.21.166.246:10813 accepted tcp:cmp2-sea1.steamserver.net:443 [direct]
+Dec 13 12:01:27 instance-20261029-033738 xray[46238]: 2026/12/13 12:01:27.559616 from 103.21.166.246:10811 accepted tcp:cmp2-dfw2.steamserver.net:443 [direct]
+Dec 13 12:01:27 instance-20261029-033738 xray[46238]: 2026/12/13 12:01:27.560882 from 103.21.166.246:10812 accepted tcp:cmp1-ord1.steamserver.net:443 [direct]
+Dec 13 12:01:27 instance-20261029-033738 xray[46238]: 2026/12/13 12:01:27.590712 from 103.21.166.246:10810 accepted tcp:cmp2-sea1.steamserver.net:27018 [direct]
+Dec 13 12:01:28 instance-20261029-033738 xray[46238]: 2026/12/13 12:01:28.626943 from 103.21.166.246:10817 accepted tcp:cmp1-dfw2.steamserver.net:27018 [direct]
+Dec 13 12:01:28 instance-20261029-033738 xray[46238]: 2026/12/13 12:01:28.631760 from 103.21.166.246:10819 accepted tcp:cmp1-ord1.steamserver.net:27018 [direct]
+Dec 13 12:01:28 instance-20261029-033738 xray[46238]: 2026/12/13 12:01:28.660816 from 103.21.166.246:10818 accepted tcp:cmp1-sea1.steamserver.net:27018 [direct]
+Dec 13 12:01:30 instance-20261029-033738 xray[46238]: 2026/12/13 12:01:30.068543 from 103.21.166.246:10822 accepted tcp:cmp2-lax1.steamserver.net:443 [direct]
+Dec 13 12:02:02 instance-20261029-033738 xray[46238]: 2026/12/13 12:02:02.665096 from 103.21.166.246:10850 rejected  proxy/vless/encoding: invalid request user id: <TEST-UUID>
+Dec 13 12:02:02 instance-20261029-033738 xray[46238]: 2026/12/13 12:02:02.666523 from 103.21.166.246:10851 rejected  proxy/vless/encoding: invalid request user id: <TEST-UUID>
+Dec 13 12:03:19 instance-20261029-033738 xray[46238]: 2026/12/13 12:03:19.184577 from 103.21.166.246:11115 rejected  proxy/vless/encoding: invalid request user id: <TEST-UUID>
+Dec 13 12:03:19 instance-20261029-033738 xray[46238]: 2026/12/13 12:03:19.215246 from 103.21.166.246:11116 rejected  proxy/vless/encoding: invalid request user id: <TEST-UUID>
+Dec 13 12:06:15 instance-20261029-033738 xray[46238]: 2026/12/13 12:06:15.588069 from 103.21.166.246:12629 accepted tcp:127.0.0.1:7443 [direct]
+Dec 13 12:06:15 instance-20261029-033738 xray[46238]: 2026/12/13 12:06:15.589536 from 103.21.166.246:12628 accepted tcp:127.0.0.1:7443 [direct]
+LISTEN 0      4096               *:443              *:*                                              
+== xraylog done ==
+
+--- stderr ---
++ systemctl is-active xray
++ sudo journalctl -u xray --no-pager -n 25
++ ss -ltnp
++ grep :443
++ echo '== xraylog done =='
+

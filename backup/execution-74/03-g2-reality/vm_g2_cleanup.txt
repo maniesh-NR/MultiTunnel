@@ -1,0 +1,23 @@
+rc=0
+--- stdout ---
+candidate ports closed
+active
+active
+LISTEN 0      128        127.0.0.1:7443       0.0.0.0:*                                       
+LISTEN 0      4096               *:443              *:*                                       
+37539 /usr/local/bin/mt-merge-server --listen 127.0.0.1:7443
+== g2 cleanup done ==
+
+--- stderr ---
++ pkill -f 'mt-merge-server --listen 127.0.0.1:17443'
++ pkill -f e74-candidate/echo.py
++ sleep 1
++ ss -ltn
++ grep -E ':17443|:18099'
++ echo 'candidate ports closed'
++ systemctl is-active xray mt-merge-server
++ ss -ltnp
++ grep -E ':443|:7443'
++ pgrep -af mt-merge-server
++ echo '== g2 cleanup done =='
+

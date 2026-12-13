@@ -1,0 +1,45 @@
+rc=0
+--- stdout ---
+A unified platform for anti-censorship.
+Failed to start: main: failed to load config files: [/usr/local/etc/xray/config.json] > infra/conf/serial: failed to read config: &{Name:/usr/local/etc/xray/config.json Format:json} > open /usr/local/etc/xray/config.json: permission denied
+active
+LISTEN 0      4096               *:443              *:*                                              
+== config diff vs prod backup (expect: +1 client uuid, +1 finalRule 17443) ==
+14a15,18
+>                     },
+>                     {
+>                         "id": "<TEST-UUID>",
+>                         "flow": "xtls-rprx-vision"
+48a53,60
+>                     },
+>                     {
+>                         "action": "allow",
+>                         "network": "tcp",
+>                         "ip": [
+>                             "127.0.0.1/32"
+>                         ],
+>                         "port": "17443"
+== echo + candidate still up ==
+LISTEN 0      64         127.0.0.1:18099      0.0.0.0:*   
+LISTEN 0      128        127.0.0.1:17443      0.0.0.0:*   
+== xray on done ==
+
+--- stderr ---
++ sudo cp /home/maniesh93/e74-candidate/xray-config-test.json /usr/local/etc/xray/config.json
++ /usr/local/bin/xray -test -config /usr/local/etc/xray/config.json
++ tail -2
++ sudo systemctl restart xray
++ sleep 1.5
++ systemctl is-active xray
++ ss -ltnp
++ grep :443
++ echo '== config diff vs prod backup (expect: +1 client uuid, +1 finalRule 17443) =='
+++ python3 -m json.tool /home/maniesh93/e74-backup/xray-config.json
++ head -40
+++ sudo python3 -m json.tool /usr/local/etc/xray/config.json
++ diff /dev/fd/63 /dev/fd/62
++ echo '== echo + candidate still up =='
++ ss -ltn
++ grep -E ':17443|:18099'
++ echo '== xray on done =='
+

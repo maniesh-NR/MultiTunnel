@@ -1,0 +1,21 @@
+rc=0
+--- stdout ---
+2725ccb67feb959e1aa55a8772bc4c9c76e136e25b3ab073fb366d0c03422496  /home/maniesh93/e74-backup/xray-config.json
+2725ccb67feb959e1aa55a8772bc4c9c76e136e25b3ab073fb366d0c03422496  /usr/local/etc/xray/config.json
+active
+== prod config restored (installed sha must match backup 2725CCB6..) ==
+== xray off done ==
+
+--- stderr ---
++ sudo cp /home/maniesh93/e74-backup/xray-config.json /usr/local/etc/xray/config.json
++ sha256sum /home/maniesh93/e74-backup/xray-config.json
++ sudo sha256sum /usr/local/etc/xray/config.json
++ sudo systemctl restart xray
++ sleep 1.5
++ systemctl is-active xray
++ ss -ltnp
++ grep :443
++ true
++ echo '== prod config restored (installed sha must match backup 2725CCB6..) =='
++ echo '== xray off done =='
+
