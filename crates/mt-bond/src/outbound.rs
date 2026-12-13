@@ -69,6 +69,23 @@ impl BondOutbound {
         merge_target: TargetAddr,
         policy: mt_net::MergePolicy,
     ) -> Arc<Self> {
+        Self::with_policy_and_compression(
+            links,
+            merge_target,
+            policy,
+            crate::compression::CompressionRequest::OFF,
+        )
+    }
+
+    /// E72: bond with an explicit compression request (default OFF =
+    /// byte-identical legacy; the request rides the endpoint — see
+    /// `Endpoint::client_with_policy_compression`).
+    pub fn with_policy_and_compression(
+        links: Vec<Arc<dyn Outbound>>,
+        merge_target: TargetAddr,
+        policy: mt_net::MergePolicy,
+        compression: crate::compression::CompressionRequest,
+    ) -> Arc<Self> {
         // Bond id: time+pid hash — unique across reconnects (the daemon
         // groups carriers by it; a reconnect must form a NEW bond).
         let bond_id = {
@@ -82,8 +99,13 @@ impl BondOutbound {
                 .wrapping_add(pid.rotate_left(32));
             (h >> 32) as u32 ^ (h as u32)
         };
-        let endpoint =
-            Endpoint::client_with_policy(bond_id, links.clone(), merge_target.clone(), policy);
+        let endpoint = Endpoint::client_with_policy_compression(
+            bond_id,
+            links.clone(),
+            merge_target.clone(),
+            policy,
+            compression,
+        );
         Arc::new(Self {
             endpoint,
             links,
@@ -92,6 +114,12 @@ impl BondOutbound {
             established: AtomicBool::new(false),
             sweeper_spawned: AtomicBool::new(false),
         })
+    }
+
+    /// E72: compression status for service/GUI telemetry (bond state +
+    /// endpoint-local counters; honest Pending/Unsupported, never faked).
+    pub fn compression_snapshot(&self) -> crate::compression::CompressionSnapshot {
+        self.endpoint.compression_snapshot()
     }
 
     /// (Re)establish carriers until at least one is live. Idempotent;
@@ -407,7 +435,9 @@ impl tokio::io::AsyncWrite for BondStream {
         // returns Ready has admitted exactly this buffer's prefix, exactly
         // once. One frame per write slice keeps chunking symmetric with
         // the daemon side (bigger writes split naturally across calls).
-        let n = buf.len().min(crate::frame::MAX_PAYLOAD);
+        // E72: negotiated sessions cap logical chunks at MAX_PAYLOAD-1
+        // (room for the codec discriminator); legacy at MAX_PAYLOAD.
+        let n = buf.len().min(self.session.chunk_cap());
         let endpoint = Arc::clone(&self.endpoint);
         let session = Arc::clone(&self.session);
         match endpoint.poll_accept_frame(&session, &mut self.pending_capacity, cx, &buf[..n]) {

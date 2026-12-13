@@ -44,6 +44,10 @@ use tokio::sync::{mpsc, watch, Notify};
 
 use mt_net::{Outbound, ProxyStream};
 
+use crate::compression::{
+    self, AdaptiveState, BondCompression, BypassReason, CompressionRequest, CompressionSnapshot,
+    DirectionCounters, Negotiated, ServerCaps,
+};
 use crate::frame::{self, CloseReason, Frame, Kind};
 use crate::reorder::{ReorderBuffer, ReorderError};
 
@@ -559,6 +563,12 @@ pub(crate) struct Session {
     /// side and returns Eof so the session pump waits for the reverse
     /// pump to finish, then performs a clean full close.
     pub(crate) half_close_notify: Notify,
+    /// E72: per-session compression snapshot (immutable after creation on
+    /// the client; on the server decided once at OPEN delivery from the
+    /// bind tag). The ONLY encode/decode branch source for this session.
+    comp: Mutex<Negotiated>,
+    /// E72: sender-local adaptive state for this session's send direction.
+    send_adaptive: Mutex<AdaptiveState>,
     /// E68 R1: level-triggered termination flag, set by `finish_close`
     /// when this session instance is terminally claimed. Daemon pumps
     /// race their target I/O against `changed()` on a subscription (and
@@ -613,9 +623,30 @@ impl SessionRegistry {
 
 impl Session {
     fn new(id: u32) -> Arc<Self> {
+        Self::with_compression(id, Negotiated::legacy())
+    }
+
+    /// E72: a session carrying a compression snapshot. The send-direction
+    /// adaptive state is seeded from the snapshot's send DirCfg — but the
+    /// sender does not know `is_server` here (the client sends `up`, the
+    /// server sends `down`); both directions carry the same codec/levels
+    /// in v1, so seeding from `up` is exact, and `set_comp_snapshot`
+    /// re-seeds on the server once the direction is known.
+    fn with_compression(id: u32, negotiated: Negotiated) -> Arc<Self> {
+        let send_adaptive = AdaptiveState::new(&negotiated.up, negotiated.adaptive);
+        Self::with_compression_inner(id, negotiated, send_adaptive)
+    }
+
+    fn with_compression_inner(
+        id: u32,
+        negotiated: Negotiated,
+        send_adaptive: AdaptiveState,
+    ) -> Arc<Self> {
         let (tx, rx) = mpsc::unbounded_channel();
         Arc::new(Self {
             id,
+            comp: Mutex::new(negotiated),
+            send_adaptive: Mutex::new(send_adaptive),
             next_seq: AtomicU64::new(0),
             acked_seq: AtomicU64::new(0),
             admission: Mutex::new(None),
@@ -672,6 +703,31 @@ impl Session {
     /// The app drained `n` backlog bytes (backlog-cap accounting).
     pub fn account_read(&self, n: usize) {
         self.backlog.fetch_sub(n, Ordering::Relaxed);
+    }
+
+    /// E72: this session's compression snapshot.
+    pub(crate) fn comp_snapshot(&self) -> Negotiated {
+        *lock(&self.comp)
+    }
+
+    /// E72: install the negotiated snapshot (server: once, at OPEN
+    /// delivery, before any DATA of this session is delivered; also
+    /// re-seeds the send adaptive state for the server's send direction).
+    pub(crate) fn set_comp_snapshot(&self, negotiated: Negotiated, is_server: bool) {
+        let dir = negotiated.send_dir(is_server);
+        *lock(&self.send_adaptive) = AdaptiveState::new(&dir, negotiated.adaptive);
+        *lock(&self.comp) = negotiated;
+    }
+
+    /// E72: logical chunk cap for this session — MAX_PAYLOAD-1 when a
+    /// codec is negotiated (leaves room for the 1-byte discriminator),
+    /// else the legacy MAX_PAYLOAD (byte-identical legacy framing).
+    pub(crate) fn chunk_cap(&self) -> usize {
+        if self.comp_snapshot().codec().is_some() {
+            frame::MAX_PAYLOAD - 1
+        } else {
+            frame::MAX_PAYLOAD
+        }
     }
 
     /// Test-only: frames still owned by the replay map (0 = nothing
@@ -785,6 +841,20 @@ pub(crate) struct Endpoint {
     /// Verify pings in flight: ping seq → carrier idx (S11). A pong
     /// carrying that seq proves THAT carrier's tunnel is bidirectional.
     pending_verify: Mutex<HashMap<u64, usize>>,
+    /// E72: client compression request (OFF unless constructed with one).
+    comp_request: CompressionRequest,
+    /// E72: server operator permission (daemon `--compression`).
+    comp_caps: ServerCaps,
+    /// E72: bond-level negotiation state (first-wins install).
+    bond_comp: Mutex<BondCompression>,
+    /// E72: client's last sent offer + when (ACCEPT validation + the
+    /// legacy-echo timeout).
+    last_offer: Mutex<Option<(compression::Offer, Instant)>>,
+    /// E72: endpoint-local compression telemetry counters (send =
+    /// upload from the client's perspective; the daemon maintains the
+    /// same counters but has no query surface in v1).
+    comp_send_counters: Arc<DirectionCounters>,
+    comp_recv_counters: Arc<DirectionCounters>,
     /// S26/E58 test-only: pauses ONE `replay_stranded` pass after it has
     /// TAKEN the last outstanding frame out of the replay map and before
     /// it re-inserts/re-sends it. This makes the remove→reinsert window
@@ -810,11 +880,14 @@ impl Endpoint {
     /// GUI's merge policy rides the bond — `Balanced` spreads frames by
     /// live writer backpressure, `Priority` fills carriers in user order
     /// until one backs up; `RoundRobin` is the stock behavior).
-    pub fn client_with_policy(
+    /// E72: client endpoint with a compression request. `enabled=false`
+    /// is byte-identical legacy (no offer is ever sent).
+    pub fn client_with_policy_compression(
         bond_id: u32,
         links: Vec<Arc<dyn Outbound>>,
         merge_target: mt_net::TargetAddr,
         carrier_policy: mt_net::MergePolicy,
+        comp_request: CompressionRequest,
     ) -> Arc<Self> {
         let (shutdown, _) = watch::channel(false);
         let (death_tx, death_rx) = mpsc::unbounded_channel();
@@ -836,6 +909,16 @@ impl Endpoint {
             next_ping_seq: AtomicU64::new(0),
             next_generation: AtomicU64::new(1),
             pending_verify: Mutex::new(HashMap::new()),
+            bond_comp: Mutex::new(if comp_request.enabled {
+                BondCompression::Pending
+            } else {
+                BondCompression::NotOffered
+            }),
+            last_offer: Mutex::new(None),
+            comp_request,
+            comp_caps: ServerCaps::default(),
+            comp_send_counters: Arc::new(DirectionCounters::default()),
+            comp_recv_counters: Arc::new(DirectionCounters::default()),
             #[cfg(test)]
             replay_gate: Mutex::new(None),
         })
@@ -848,7 +931,16 @@ impl Endpoint {
     /// peer-reported delivery rates make the spreading
     /// capacity-proportional. (The user's priority order is a client
     /// concern — the daemon cannot know it.)
+    // Kept as the OFF-permission default (daemon tests + serve()).
+    #[allow(dead_code)]
     pub fn server(bond_id: u32) -> Arc<Self> {
+        Self::server_with_caps(bond_id, ServerCaps::default())
+    }
+
+    /// E72: server endpoint with the operator's compression permission
+    /// (`--compression`). Both caps false = compression can never
+    /// negotiate on this bond (DECLINE(1) to any offer).
+    pub fn server_with_caps(bond_id: u32, comp_caps: ServerCaps) -> Arc<Self> {
         let (shutdown, _) = watch::channel(false);
         let (death_tx, death_rx) = mpsc::unbounded_channel();
         Arc::new(Self {
@@ -869,6 +961,12 @@ impl Endpoint {
             next_ping_seq: AtomicU64::new(0),
             next_generation: AtomicU64::new(1),
             pending_verify: Mutex::new(HashMap::new()),
+            bond_comp: Mutex::new(BondCompression::NotOffered),
+            last_offer: Mutex::new(None),
+            comp_request: CompressionRequest::OFF,
+            comp_caps,
+            comp_send_counters: Arc::new(DirectionCounters::default()),
+            comp_recv_counters: Arc::new(DirectionCounters::default()),
             #[cfg(test)]
             replay_gate: Mutex::new(None),
         })
@@ -885,6 +983,117 @@ impl Endpoint {
 
     pub fn is_shutting_down(&self) -> bool {
         *self.shutdown.borrow()
+    }
+
+    // -- E72 compression -------------------------------------------------
+
+    /// Current bond-level compression state.
+    pub(crate) fn comp_state(&self) -> BondCompression {
+        *lock(&self.bond_comp)
+    }
+
+    /// First-wins install of a negotiated snapshot (NotOffered/Pending
+    /// only). Returns the effective state after the attempt.
+    fn install_comp_negotiated(&self, neg: Negotiated) -> BondCompression {
+        let mut state = lock(&self.bond_comp);
+        if matches!(
+            *state,
+            BondCompression::NotOffered | BondCompression::Pending
+        ) {
+            *state = BondCompression::Negotiated(neg);
+        }
+        *state
+    }
+
+    /// First-wins terminal install (decline / legacy echo).
+    fn install_comp_unsupported(&self, reason: u8) {
+        let mut state = lock(&self.bond_comp);
+        if matches!(
+            *state,
+            BondCompression::NotOffered | BondCompression::Pending
+        ) {
+            *state = BondCompression::Unsupported(reason);
+        }
+    }
+
+    /// Client: build + remember the current offer (rate = the measured
+    /// inbound bps the ping already reports). None when not Pending.
+    fn current_offer(&self, rate_bps: u64) -> Option<compression::Offer> {
+        if !self.comp_request.enabled || !self.comp_state().is_pending() {
+            return None;
+        }
+        let offer = compression::build_offer(&self.comp_request, rate_bps);
+        *lock(&self.last_offer) = Some((offer, Instant::now()));
+        Some(offer)
+    }
+
+    /// Status surface (mt-service polls this): bond state + counters +
+    /// the client's last offer. From the CLIENT endpoint's perspective:
+    /// send = upload, recv = download.
+    pub fn compression_snapshot(&self) -> CompressionSnapshot {
+        CompressionSnapshot {
+            state: self.comp_state(),
+            send: self.comp_send_counters.snapshot(),
+            recv: self.comp_recv_counters.snapshot(),
+            offer: lock(&self.last_offer).as_ref().map(|(o, _)| *o),
+        }
+    }
+
+    /// Encode exactly once at admission (E72): negotiated sessions get
+    /// [discriminator][block]; legacy sessions pass through byte-identical.
+    /// Never fails the write: a codec error falls back to a stored block.
+    /// Counters + sender-local adaptation are folded here, once.
+    fn encode_session_payload(&self, session: &Arc<Session>, payload: &[u8]) -> Vec<u8> {
+        let neg = session.comp_snapshot();
+        let dir = neg.send_dir(self.is_server);
+        let Some(_codec) = dir.codec else {
+            return payload.to_vec();
+        };
+        let (level, stored_only) = {
+            let ad = lock(&session.send_adaptive);
+            (ad.level(), ad.stored_only())
+        };
+        let eff_dir = compression::DirCfg {
+            stored_only: dir.stored_only || stored_only,
+            ..dir
+        };
+        let started = Instant::now();
+        let wire = match compression::encode_wire_payload(payload, &eff_dir, level) {
+            Ok(w) => w,
+            Err(e) => {
+                // Cannot happen under the chunk caps (payload <= 16383);
+                // stay safe: stored fallback, discriminator included.
+                tracing::warn!(session = session.id, error = %e, "bond compression encode failed — stored fallback");
+                let mut w = Vec::with_capacity(payload.len() + 1);
+                w.push(compression::ID_STORED);
+                w.extend_from_slice(payload);
+                w
+            }
+        };
+        let us = started.elapsed().as_micros() as u64;
+        let compressed = wire.first().copied() != Some(compression::ID_STORED);
+        {
+            let mut ad = lock(&session.send_adaptive);
+            ad.observe(us, compressed);
+        }
+        let bypass = if compressed {
+            BypassReason::None
+        } else if payload.len() < compression::MIN_COMPRESS_BLOCK {
+            BypassReason::TooSmall
+        } else if eff_dir.stored_only {
+            BypassReason::CpuOrError
+        } else {
+            BypassReason::Incompressible
+        };
+        self.comp_send_counters.record_send(
+            payload.len(),
+            wire.len().saturating_sub(1),
+            1,
+            compressed,
+            bypass,
+            us,
+        );
+        wire
     }
 
     /// Register an established carrier connection: spawns writer + reader
@@ -958,13 +1167,15 @@ impl Endpoint {
             // dial, but nothing proves the merge daemon receives frames.
             let seq = self.next_ping_seq.fetch_add(1, Ordering::Relaxed);
             lock(&self.pending_verify).insert(seq, idx);
-            let ping = Frame::control(
-                Kind::Ping,
-                self.bond_id,
-                seq,
-                now_millis().to_le_bytes().to_vec(),
-            )
-            .encode_to_vec();
+            // E72: a compression-enabled client rides its offer on the
+            // verify ping (trailing bytes >= 16; legacy peers echo them
+            // harmlessly). Rate is unmeasured at verify time (0).
+            let mut ping_payload = now_millis().to_le_bytes().to_vec();
+            if let Some(offer) = self.current_offer(0) {
+                ping_payload.extend_from_slice(&0u64.to_le_bytes());
+                ping_payload.extend_from_slice(&compression::offer_ext_bytes(&offer));
+            }
+            let ping = Frame::control(Kind::Ping, self.bond_id, seq, ping_payload).encode_to_vec();
             if carrier.tx.send(ping).await.is_err() {
                 let _ = self.death_tx.send((idx, generation, "verify ping failed"));
             }
@@ -1184,13 +1395,78 @@ impl Endpoint {
                 // 1 s heartbeat re-probes. The heartbeat ALSO flushes the
                 // sessions' coalesced ACKs (≤1 s ACK latency guarantee).
                 self.flush_all_pending_acks().await;
-                let pong = Frame::control(Kind::Pong, self.bond_id, frame.seq, frame.payload)
+                // E72 (server): a client compression OFFER rides trailing
+                // ping bytes; answer ACCEPT/DECLINE appended to the first
+                // 16 payload bytes (ts + rate stay valid S14 fields).
+                // Malformed/unknown ext degrades to the plain legacy echo.
+                let mut pong_payload = frame.payload.clone();
+                if self.is_server {
+                    let ext = match compression::parse_ping_ext(&frame.payload) {
+                        Some(compression::PingExt::Offer(offer)) => {
+                            match compression::server_negotiate(&offer, &self.comp_caps) {
+                                Ok(neg) => match self.install_comp_negotiated(neg) {
+                                    BondCompression::Negotiated(n) => {
+                                        Some(compression::accept_ext_bytes(&n))
+                                    }
+                                    BondCompression::Unsupported(r) => {
+                                        Some(compression::decline_ext_bytes(r))
+                                    }
+                                    _ => Some(compression::decline_ext_bytes(
+                                        BondCompression::REASON_DISABLED,
+                                    )),
+                                },
+                                Err(reason) => Some(compression::decline_ext_bytes(reason)),
+                            }
+                        }
+                        Some(compression::PingExt::UnsupportedVersion) => Some(
+                            compression::decline_ext_bytes(BondCompression::REASON_BAD_VERSION),
+                        ),
+                        _ => None,
+                    };
+                    if let Some(ext) = ext {
+                        pong_payload.truncate(16);
+                        pong_payload.extend_from_slice(&ext);
+                    }
+                }
+                let pong = Frame::control(Kind::Pong, self.bond_id, frame.seq, pong_payload)
                     .encode_to_vec();
                 if self.send_bytes(_carrier_idx, pong).await.is_err() {
                     tracing::debug!(carrier = _carrier_idx, "pong dropped (carrier gone)");
                 }
             }
             Kind::Pong => {
+                // E72 (client): ACCEPT/DECLINE rides trailing pong bytes.
+                // Install BEFORE the verify mark below so a carrier never
+                // becomes usable under a stale compression state.
+                if !self.is_server {
+                    match compression::parse_ping_ext(&frame.payload) {
+                        Some(compression::PingExt::Accept(body)) => {
+                            if self.comp_state().is_pending() {
+                                let offer = lock(&self.last_offer).as_ref().map(|(o, _)| *o);
+                                if let Some(offer) = offer {
+                                    if let Some(neg) = compression::validate_accept(
+                                        &offer,
+                                        &body,
+                                        self.comp_request.adaptive,
+                                    ) {
+                                        self.install_comp_negotiated(neg);
+                                    }
+                                }
+                            }
+                        }
+                        Some(
+                            ext @ (compression::PingExt::Decline(_)
+                            | compression::PingExt::UnsupportedVersion),
+                        ) if self.comp_state().is_pending() => {
+                            let reason = match ext {
+                                compression::PingExt::Decline(r) => r,
+                                _ => BondCompression::REASON_BAD_VERSION,
+                            };
+                            self.install_comp_unsupported(reason);
+                        }
+                        _ => {}
+                    }
+                }
                 // S14: payloads are >= 8 bytes (16 since the S14 rate
                 // report; older peers echoed exactly 8).
                 if frame.payload.len() >= 8 {
@@ -1363,6 +1639,36 @@ impl Endpoint {
                                     break;
                                 }
                             };
+                            // E72: decide this session's compression snapshot
+                            // from the OPEN bind tag (legacy peers send none).
+                            // A tag is valid only against an installed
+                            // negotiation with the same codec — anything else
+                            // is a startup error via the handoff_failed path.
+                            {
+                                let target_len = frame::encode_target(&target).len();
+                                if let Some((codec_id, _level)) =
+                                    compression::parse_open_bind(&payload, target_len)
+                                {
+                                    match self.comp_state() {
+                                        BondCompression::Negotiated(neg)
+                                            if neg.up.codec.map_or(0, |k| k.wire_id())
+                                                == codec_id =>
+                                        {
+                                            session.set_comp_snapshot(neg, self.is_server);
+                                        }
+                                        other => {
+                                            tracing::warn!(
+                                                session = session.id,
+                                                codec_id,
+                                                state = ?other,
+                                                "bond OPEN compression bind mismatch — closing session"
+                                            );
+                                            handoff_failed = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
                             #[cfg(test)]
                             let lock_held = crate::daemon::ordering_probe::PUBLISH_LOCK_HELD
                                 .try_with(|result| result.take())
@@ -1386,9 +1692,44 @@ impl Endpoint {
                             }
                             session.opened_delivered.store(true, Ordering::Relaxed);
                         } else {
-                            let len = payload.len();
+                            // E72: decode post-insert / pre-ACK under the
+                            // reorder guard. Failure takes the existing
+                            // handoff_failed path (closed claimed under this
+                            // guard, finish_close Error, no false ACK, no
+                            // false clean half-close). Backlog charges the
+                            // DECODED length below.
+                            let neg = session.comp_snapshot();
+                            let expected = neg.recv_dir(self.is_server).codec;
+                            let wire_len = payload.len();
+                            let was_compressed = expected.is_some()
+                                && payload.first().copied() != Some(compression::ID_STORED);
+                            let started = Instant::now();
+                            let decoded = match compression::decode_wire_payload(payload, expected)
+                            {
+                                Ok(d) => d,
+                                Err(error) => {
+                                    tracing::warn!(
+                                        session = session.id,
+                                        error = %error,
+                                        "bond DATA decode failed — closing session"
+                                    );
+                                    handoff_failed = true;
+                                    break;
+                                }
+                            };
+                            let decomp_us = started.elapsed().as_micros() as u64;
+                            if expected.is_some() {
+                                self.comp_recv_counters.record_recv(
+                                    decoded.len(),
+                                    wire_len.saturating_sub(1),
+                                    1,
+                                    was_compressed,
+                                    decomp_us,
+                                );
+                            }
+                            let len = decoded.len();
                             session.backlog.fetch_add(len, Ordering::Relaxed);
-                            let sent = session.inbound_tx.send(Inbound::Data(payload));
+                            let sent = session.inbound_tx.send(Inbound::Data(decoded));
                             #[cfg(test)]
                             let _ =
                                 crate::daemon::ordering_probe::DATA_ENQUEUE.try_with(|result| {
@@ -1571,7 +1912,13 @@ impl Endpoint {
                 (id != 0).then(|| id.checked_add(1).unwrap_or(0))
             })
             .map_err(|_| anyhow::anyhow!("session IDs exhausted; a fresh bond is required"))?;
-        let session = Session::new(id);
+        let negotiated = match self.comp_state() {
+            BondCompression::Negotiated(n) => n,
+            // NotOffered/Pending/Unsupported: legacy snapshot for this
+            // session's lifetime (the server mirrors via the OPEN tag).
+            _ => Negotiated::legacy(),
+        };
+        let session = Session::with_compression(id, negotiated);
         let rx = lock(&session.inbound_rx)
             .take()
             .expect("fresh session carries its receiver");
@@ -1756,8 +2103,15 @@ impl Endpoint {
     ) -> anyhow::Result<()> {
         let seq = self.admit_seq(session)?;
         debug_assert_eq!(seq, 0, "OPEN must be the first sequenced frame");
-        self.send_tracked(session, Kind::Open, seq, frame::encode_target(target))
-            .await
+        // E72: negotiated sessions append the bind tag (trailing bytes a
+        // legacy decode_target harmlessly ignores). OPEN itself is never
+        // encoded — only DATA payloads carry the discriminator.
+        let mut payload = frame::encode_target(target);
+        let up = session.comp_snapshot().up;
+        if up.codec.is_some() {
+            payload.extend_from_slice(&compression::build_open_bind(&up));
+        }
+        self.send_tracked(session, Kind::Open, seq, payload).await
     }
 
     /// Split `bytes` into ≤MAX_PAYLOAD DATA frames and send them.
@@ -1770,12 +2124,17 @@ impl Endpoint {
             return Ok(());
         }
         let mut offset = 0usize;
+        let cap = session.chunk_cap();
         while offset < bytes.len() {
-            let end = (offset + frame::MAX_PAYLOAD).min(bytes.len());
+            let end = (offset + cap).min(bytes.len());
             let seq = self.admit_seq(session)?;
+            // E72: encode exactly once at admission (legacy sessions pass
+            // through byte-identical). The encoded bytes are what the
+            // replay map stores — replay never re-encodes or recounts.
+            let wire = self.encode_session_payload(session, &bytes[offset..end]);
             // S21 P1: send the SLICE directly — no intermediate chunk copy
             // (the frame encoder copies the payload exactly once).
-            self.send_tracked_slice(session, Kind::Data, seq, &bytes[offset..end])
+            self.send_tracked_slice(session, Kind::Data, seq, &wire)
                 .await?;
             offset = end;
         }
@@ -1872,9 +2231,13 @@ impl Endpoint {
         slot: ReservedSlot,
         payload: &[u8],
     ) -> anyhow::Result<()> {
+        // E72: encode exactly once at admission, BEFORE admit_seq (no
+        // locks held; a codec failure can never strand a sequence gap —
+        // the helper falls back to stored instead of erroring).
+        let wire = self.encode_session_payload(session, payload);
         let seq = self.admit_seq(session)?;
         let bytes =
-            Frame::encode_session_borrowed(Kind::Data, self.bond_id, session.id, seq, payload);
+            Frame::encode_session_borrowed(Kind::Data, self.bond_id, session.id, seq, &wire);
         track_unconfirmed(session, seq, slot.idx, slot.generation, bytes.clone());
         // E60 review F2: charge the carrier exactly like `send_bytes` does
         // (S12 queued backpressure + S14 assigned rate) BEFORE the send;
@@ -1899,9 +2262,12 @@ impl Endpoint {
         if session.closed() {
             anyhow::bail!("bond session closed");
         }
+        // E72: encode exactly once at admission, before admit_seq (see
+        // accept_with_slot).
+        let wire = self.encode_session_payload(session, payload);
         let seq = self.admit_seq(session)?;
         let bytes =
-            Frame::encode_session_borrowed(Kind::Data, self.bond_id, session.id, seq, payload);
+            Frame::encode_session_borrowed(Kind::Data, self.bond_id, session.id, seq, &wire);
         self.park_frame(session, seq, bytes)
     }
 
@@ -2569,6 +2935,18 @@ impl Endpoint {
                     })
                     .collect()
             };
+            // E72 (client): an offer echoed back WITHOUT ACCEPT/DECLINE
+            // for a sustained window means a legacy peer — terminalize
+            // honestly instead of reporting "pending" forever. Sessions
+            // already created keep their legacy snapshots either way.
+            if !self.is_server && self.comp_state().is_pending() {
+                let expired = lock(&self.last_offer)
+                    .as_ref()
+                    .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(15));
+                if expired {
+                    self.install_comp_unsupported(BondCompression::REASON_LEGACY_ECHO);
+                }
+            }
             // 1b) Ping every live carrier (RTT + keepalive); since S14 the
             //     payload carries [ts_ms, inbound_bps] — this end's
             //     measured receive rate on THAT carrier, which the peer's
@@ -2593,6 +2971,12 @@ impl Endpoint {
                 let seq = self.next_ping_seq.fetch_add(1, Ordering::Relaxed);
                 let mut payload = now_millis().to_le_bytes().to_vec();
                 payload.extend_from_slice(&inbound_bps.to_le_bytes());
+                // E72 (client): while negotiation is Pending, re-offer on
+                // every sweep ping (a respawned carrier or a late daemon
+                // start still converges); the ACCEPT installs first-wins.
+                if let Some(offer) = self.current_offer(inbound_bps) {
+                    payload.extend_from_slice(&compression::offer_ext_bytes(&offer));
+                }
                 let ping = Frame::control(Kind::Ping, self.bond_id, seq, payload).encode_to_vec();
                 let pinged_generation = c.generation;
                 if self.send_bytes(c.idx, ping).await.is_err() {
