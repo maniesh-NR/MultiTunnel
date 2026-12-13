@@ -1,0 +1,47 @@
+{
+ "query": "unseensnick/Solverr",
+ "full_name": "unseensnick/Solverr",
+ "description": "Cloudflare & DDoS-GUARD bypass proxy that fuses FlareSolverr's Chrome engine with Byparr's Camoufox engine, adding automatic fallback and idle-session cleanup. Speaks the FlareSolverr /v1 API.",
+ "license": "GPL-3.0",
+ "archived": false,
+ "disabled": false,
+ "pushed_at": "2026-12-13T03:26:26Z",
+ "created_at": "2026-07-10T15:30:37Z",
+ "default_branch": "main",
+ "stars": 25,
+ "forks": 3,
+ "open_issues": 10,
+ "language": "Python",
+ "size_kb": 1971,
+ "topics": [
+  "anti-bot",
+  "byparr",
+  "camoufox",
+  "captcha-solver",
+  "cloudflare",
+  "cloudflare-bypass",
+  "cloudflare-turnstile",
+  "ddos-guard",
+  "docker",
+  "flaresolverr",
+  "playwright",
+  "proxy",
+  "python",
+  "selenium",
+  "turnstile"
+ ],
+ "homepage": "",
+ "latest_release": {
+  "tag": "v1.9.2",
+  "published_at": "2026-11-01T09:42:36Z",
+  "name": "Solverr v1.9.2",
+  "prerelease": false
+ },
+ "recent_tags": [
+  "v1.9.2",
+  "v1.9.1",
+  "v1.9.0",
+  "v1.8.0",
+  "v1.7.0"
+ ]
+}

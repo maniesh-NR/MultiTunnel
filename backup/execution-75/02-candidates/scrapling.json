@@ -1,0 +1,52 @@
+{
+ "query": "D4Vinci/Scrapling",
+ "full_name": "D4Vinci/Scrapling",
+ "description": "\ud83d\udd77\ufe0f The BEST Web Scraping framework that handles everything from a single request to a full-scale crawl! Don't be shy, join here: https://discord.gg/EMgGbDceNQ and follow here for daily tips and tricks: https://x.com/Scrapling_dev",
+ "license": "BSD-3-Clause",
+ "archived": false,
+ "disabled": false,
+ "pushed_at": "2026-12-13T15:54:14Z",
+ "created_at": "2024-10-13T20:29:53Z",
+ "default_branch": "main",
+ "stars": 109277,
+ "forks": 11519,
+ "open_issues": 7,
+ "language": "Python",
+ "size_kb": 17775,
+ "topics": [
+  "ai",
+  "ai-scraping",
+  "automation",
+  "crawler",
+  "crawling",
+  "crawling-python",
+  "data",
+  "data-extraction",
+  "mcp",
+  "mcp-server",
+  "playwright",
+  "python",
+  "scraping",
+  "selectors",
+  "stealth",
+  "web-scraper",
+  "web-scraping",
+  "web-scraping-python",
+  "webscraping",
+  "xpath"
+ ],
+ "homepage": "https://scrapling.readthedocs.io/en/latest/",
+ "latest_release": {
+  "tag": "v0.5.3",
+  "published_at": "2026-12-06T21:39:36Z",
+  "name": "Release v0.5.3",
+  "prerelease": false
+ },
+ "recent_tags": [
+  "v0.5.3",
+  "v0.5.2",
+  "v0.5.1",
+  "v0.5",
+  "v0.4.15"
+ ]
+}
