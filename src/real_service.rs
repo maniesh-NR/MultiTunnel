@@ -2322,7 +2322,8 @@ impl MtService for RealService {
         // the previously persisted flag): if compression was saved ON
         // while disconnected and never negotiated, no reconnect is
         // needed; if it negotiated after the last save, the live state
-        // still catches it. Short lock, Arc cloned out, no await held.
+        // still catches it. Short lock; the snapshot is taken under it
+        // (leaf-level locks, no await held).
         let live_comp_state = lock(&self.core.session)
             .as_ref()
             .and_then(|s| s.bond.clone())

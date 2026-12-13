@@ -204,7 +204,7 @@ licensed/noticed accordingly.)
 ### BSD-3-Clause AND BSD-2-Clause (1 crates)
 
 - zstd-sys 2.2.0+zstd.1.6.0 (bindings BSD-3-Clause; vendored Zstandard
-  C library — see "Vendored C libraries" below)
+  C library â€” see "Vendored C libraries" below)
 
 ### BSD-3-Clause OR MIT OR Apache-2.0 (2 crates)
 

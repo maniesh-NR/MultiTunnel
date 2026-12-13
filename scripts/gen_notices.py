@@ -74,7 +74,7 @@ def license_from_crate_tarball(name, version):
 
 def license_from_api(name, version):
     url = f"https://crates.io/api/v1/crates/{name}/{version}"
-    req = urllib.request.Request(url, headers={"User-Agent": "multitunnel-notices/0.3"})
+    req = urllib.request.Request(url, headers={"User-Agent": "multitunnel-notices/1.0"})
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
             lic = json.load(r).get("version", {}).get("license")
