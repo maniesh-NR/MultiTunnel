@@ -1,0 +1,94 @@
+EXECUTION 72 - RECOVERY / RESUME (initial checkpoint, sealed before
+implementation; 2026-12-13)
+=====================================================================
+
+MISSION
+Optional adaptive tunnel compression (D42/D43), stream-bonding only,
+default OFF, production implementation + protected integration iff all
+gates pass. Verdict classes: COMPLETE / COMPLETE WITH DEFERRALS
+(Zstd integrated, LZ4 deferred) / PARTIALLY COMPLETE / DESIGN
+REVISION REQUIRED / NO-GO.
+
+AUTHORIZATION (owner E72 prompt, verbatim settings)
+COMPRESSION_PRODUCTION_IMPLEMENTATION=AUTHORIZED
+PRODUCTION_WIRE_EXTENSION, ZSTANDARD_DEPENDENCY,
+LZ4_FRAME_C_BINDING_DEPENDENCY, COMPRESSION_CONFIGURATION,
+COMPRESSION_GUI_IMPLEMENTATION, COMPRESSION_TELEMETRY,
+ADAPTIVE_COMPRESSION_IMPLEMENTATION, COMPRESSION_SECURITY_VALIDATION,
+DECODER_FUZZING, CONTROLLED_LOCAL_CLIENT_SERVER_TESTING,
+ALL_OPEN_PR_REVIEW, ELIGIBLE_PR_INTEGRATION, GITHUB_BACKUP,
+ROADMAP_UPDATE = YES
+PER_CONNECTION_COMPRESSION=NO, NATIVE_REALITY_IMPLEMENTATION=NO,
+PRODUCTION_DEADLINE_CHANGE=NO, VERSION_UPDATE=NO, RELEASE=NO,
+LIVE_REMOTE_DEPLOYMENT=NO, BRANCH_PROTECTION_CHANGE=NO,
+DESTRUCTIVE_CLEANUP=NO.
+Authorization to implement != authorization to merge unsafe work:
+merge contingent on security/compatibility/correctness/performance
+gates (E72 sections 25-31).
+
+OWNER DECISIONS ADOPTED (E72 section 5)
+Q1 stream-bonding only; per-connection reports unsupported/inactive.
+Q2 persist w/o auto-reconnect on slider/algorithm change; apply at
+   next connect / safe boundary; pending-reconnect indicator +
+   explicit Reconnect now; master OFF = immediate safe disable
+   (interruption explained if reconnect/disconnect required); never
+   show effective OFF while compressed traffic active.
+Q3 global settings v1; additive serde (D8).
+Q4 Automatic / Zstandard / LZ4 Frame (C bindings, gated).
+Q5 one-second status polling.
+Q6 dedicated compression statistics card.
+Q7 default OFF, explicit opt-in + warning, server-side permission +
+   enforceable eligible-workload restrictions mandatory; side-channel
+   risk not claimed away.
+Q8 normalized 0-100 slider; zstd ceiling 10; LZ4 ceiling provisional
+   9 pending binding validation; top band != codec max.
+
+VERIFIED IDENTITIES AT SEAL (lead-verified 2026-12-13)
+- origin/main = b7603cc3e4c44b1be226bf6066964a09f64eb440, tree
+  91028441be8886baf01bb466ee0d3065d920b369 (PR #26 merge; parents
+  45f4280 + 73e63f3; post-merge CI 4/4 success incl. windows).
+- PR #26 merged=true (head 73e63f370cf3697bda4244ceae24348ed405892d).
+- origin/backup/execution-71 = 374cf61d00e1c526b0f08019d0906c22b5b42d8d
+  (milestones ae7f95f/38a82d6/807c5e2/374cf61; readback 15 files 0 mm).
+- multitunnel-checkpoint-71-... seal: 15 records / 0 mismatches.
+- v0.20.0 tag f74be59d -> a95ff834 (unchanged, ls-remote).
+- Open PRs live: exactly 1 - #19 head c103f1d (preserved, DO NOT MERGE).
+- Stash refs/stash = 138433ec81fcd43adc7ea93baf896cc4425b5478 (intact).
+- Production baseline: workspace 641/0 (E71 prototype 23/0 separate).
+
+RESOURCES / STORAGE BUDGET (explicit; E69 disk exhaustion lesson)
+- Dev disk free at start: ~11.0 GB. HARD FLOOR: keep >= 3 GB free;
+  stop and preserve if approached. NO destructive cleanup authorized.
+- Builds SERIALIZED (one cargo at a time), CARGO_INCREMENTAL=0.
+- Reuse shared target C:\Users\Maniesh\MultiTunnel\target via
+  CARGO_TARGET_DIR for the feat worktree (avoid a second multi-GB
+  target). Fuzz/bench targets allocated inside checkpoint-72 only,
+  deleted only if they are this execution's own rebuildable artifacts.
+- One feat worktree: multitunnel-72-compression
+  (branch feat/adaptive-tunnel-compression from origin/main).
+  One backup worktree: multitunnel-72-backup (backup/execution-72).
+- Toolchain: cargo/rustc 1.100.0; targets x86_64-pc-windows-msvc +
+  x86_64-unknown-linux-gnu installed; aarch64 cross via CI zigbuild
+  (local zig rustup target may be added only if needed/budgeted).
+  cc/clang not on PATH; MSVC detected by cc crate (E71 zstd built OK).
+- 12 logical cores. Serialize heavy builds/fuzz/benches regardless.
+
+RECOVERY RECIPE
+1. git clone https://github.com/maniesh-NR/MultiTunnel.git (or verify
+   00-initial/recovery.bundle: git clone recovery.bundle).
+2. Verify refs above (main b7603cc, backup/execution-71 374cf61,
+   tags/v0.20.0, PR #19 head, stash 138433ec).
+3. Evidence homes: this checkpoint (00-initial sealed subset,
+   01-exploration, 02-impl reports, 03-validation, 03-final draft);
+   GitHub backup/execution-72 carries sanitized text evidence +
+   source (NO bundles/secrets/stash in the remote backup).
+4. Production work outside the feat branch only via PR #27 process.
+
+TRACK PLAN (one lead coordinator; subagents read-only per track,
+write only their assigned report file; lead owns all source writes)
+A codecs/deps/portability (zstd pin, LZ4 C-binding gate evaluation).
+B protocol negotiation + mt-bond admission/replay/ACK integration.
+C adaptive policy + native end-to-end benchmarks (lead, post-impl).
+D settings/GUI/telemetry (SettingsView fields, Advanced UI, status).
+E security policy, decoder tests/fuzz, independent final review.
+F PR #19 disposition reuse, candidate PR gates, backups, roadmap.
