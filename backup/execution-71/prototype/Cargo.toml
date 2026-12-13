@@ -1,0 +1,18 @@
+[package]
+name = "mt71-prototype"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "E71 experimental native compression prototype (NOT production; standalone, not a MultiTunnel workspace member)"
+license = "MIT"
+
+[dependencies]
+zstd = "0.13"
+lz4_flex = "0.11"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = 3

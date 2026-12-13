@@ -1,0 +1,16 @@
+   Compiling mt71-prototype v0.1.0 (C:\Users\Maniesh\multitunnel-checkpoint-71-native-compression-prototype\prototype)
+    Finished `release` profile [optimized] target(s) in 1.64s
+     Running `target\release\mt71-prototype.exe results-native.csv`
+size 1024 done (32 rows so far)
+size 4096 done (64 rows so far)
+size 16384 done (96 rows so far)
+size 65536 done (128 rows so far)
+wrote results-native.csv (128 rows)
+16KiB text    best@1.5Mbps: zstd@7 ratio=0.189 comp=20.4MB/s decomp=813.8MB/s vs_raw=-80.2%
+16KiB text    best@100Mbps: zstd@3 ratio=0.210 comp=228.1MB/s vs_raw=-73.8%
+16KiB json    best@1.5Mbps: zstd@7 ratio=0.134 comp=58.0MB/s decomp=1116.1MB/s vs_raw=-86.3%
+16KiB json    best@100Mbps: zstd@1 ratio=0.142 comp=483.7MB/s vs_raw=-83.4%
+16KiB random  best@1.5Mbps: zstd@1 ratio=1.001 comp=1270.3MB/s decomp=19531.2MB/s vs_raw=+0.1%
+16KiB random  best@100Mbps: lz4_flex_block@default ratio=1.004 comp=3255.2MB/s vs_raw=+0.8%
+16KiB mixed   best@1.5Mbps: zstd@7 ratio=0.311 comp=130.8MB/s decomp=1977.8MB/s vs_raw=-68.7%
+16KiB mixed   best@100Mbps: zstd@3 ratio=0.315 comp=454.2MB/s vs_raw=-65.9%
