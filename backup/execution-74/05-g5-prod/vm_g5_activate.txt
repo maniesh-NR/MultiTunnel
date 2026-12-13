@@ -1,0 +1,19 @@
+rc=0
+--- stdout ---
+LISTEN 0      128        127.0.0.1:7443       0.0.0.0:*    users:(("mt-merge-server",pid=49995,fd=9))
+49995 /usr/local/bin/mt-merge-server --listen 127.0.0.1:7443 --compression auto
+[mt-merge-server] tunnel compression permitted: auto
+[mt-merge-server] listening on 127.0.0.1:7443
+== activation transient up (auto) ==
+
+--- stderr ---
++ sudo systemctl stop mt-merge-server
++ sleep 0.5
++ sleep 1
++ nohup /usr/local/bin/mt-merge-server --listen 127.0.0.1:7443 --compression auto
++ ss -ltnp
++ grep :7443
++ pgrep -af mt-merge-server
++ head -3 /home/maniesh93/e74-upgrade/activation.log
++ echo '== activation transient up (auto) =='
+

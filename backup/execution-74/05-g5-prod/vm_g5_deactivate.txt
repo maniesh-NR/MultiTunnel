@@ -1,0 +1,20 @@
+rc=0
+--- stdout ---
+active
+LISTEN 0      128        127.0.0.1:7443       0.0.0.0:*                                       
+50330 /usr/local/bin/mt-merge-server --listen 127.0.0.1:7443
+ExecStart={ path=/usr/local/bin/mt-merge-server ; argv[]=/usr/local/bin/mt-merge-server --listen 127.0.0.1:7443 ; ignore_errors=no ; start_time=[Sun 2026-12-13 13:39:33 UTC] ; stop_time=[n/a] ; pid=50330 ; code=(null) ; status=0/0 }
+== deactivate done (unit OFF) ==
+
+--- stderr ---
++ pkill -f 'mt-merge-server --listen 127.0.0.1:7443 --compression auto'
++ sleep 1
++ sudo systemctl start mt-merge-server
++ sleep 1.5
++ systemctl is-active mt-merge-server
++ ss -ltnp
++ grep :7443
++ pgrep -af mt-merge-server
++ systemctl show mt-merge-server -p ExecStart
++ echo '== deactivate done (unit OFF) =='
+

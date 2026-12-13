@@ -1,0 +1,24 @@
+rc=0
+--- stdout ---
+echo closed
+50330 /usr/local/bin/mt-merge-server --listen 127.0.0.1:7443
+active
+active
+LISTEN 0      128        127.0.0.1:7443       0.0.0.0:*                                       
+LISTEN 0      4096               *:443              *:*                                       
+== g5 cleanup done ==
+
+--- stderr ---
++ pkill -f e74-upgrade/echo.py
++ pkill -f 'mt-merge-server --listen 127.0.0.1:7443 --compression auto'
++ true
++ sleep 1
++ ss -ltn
++ grep -E :18099
++ echo 'echo closed'
++ pgrep -af mt-merge-server
++ systemctl is-active xray mt-merge-server
++ ss -ltnp
++ grep -E ':443|:7443'
++ echo '== g5 cleanup done =='
+

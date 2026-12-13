@@ -1,0 +1,28 @@
+GCPCLIENT begin fwd_port=17443 echo_port=18099 (local dokodemo -> REALITY test UUID; E74 G2)
+GCPCLIENT mode=zstd-manual begin expect=Negotiated zstd
+GCPCLIENT mode=zstd-manual settled state=Negotiated(Negotiated { up: DirCfg { codec: Some(Zstd), max_level: 10, init_level: 10, stored_only: false, lz4_min_saving: 1 }, down: DirCfg { codec: Some(Zstd), max_level: 10, init_level: 10, stored_only: false, lz4_min_saving: 1 }, adaptive: false })
+GCPCLIENT mode=zstd-manual session=comp256k bytes=262144 elapsed_ms=2000 mib_s=0.1 ok=true
+FINISH_CLOSE: reason=Eof, notify_peer=false
+FINISH_CLOSE: reason=Eof, notify_peer=false
+GCPCLIENT mode=zstd-manual session=rand256k bytes=262144 elapsed_ms=3245 mib_s=0.1 ok=true
+FINISH_CLOSE: reason=Eof, notify_peer=false
+GCPCLIENT mode=zstd-manual session=comp1m bytes=1048576 elapsed_ms=1752 mib_s=0.6 ok=true
+FINISH_CLOSE: reason=Eof, notify_peer=false
+GCPCLIENT mode=zstd-manual kill_test ok=true dials_a=2 dials_b=1
+GCPCLIENT mode=zstd-manual post_kill ok=true
+FINISH_CLOSE: reason=Eof, notify_peer=false
+GCPCLIENT mode=zstd-manual snapshot state=Negotiated(Negotiated { up: DirCfg { codec: Some(Zstd), max_level: 10, init_level: 10, stored_only: false, lz4_min_saving: 1 }, down: DirCfg { codec: Some(Zstd), max_level: 10, init_level: 10, stored_only: false, lz4_min_saving: 1 }, adaptive: false }) send[blocks=361 comp=341 stored=20 orig=5832704 enc=282688 meta=361 saved=5549655] recv[blocks=672 comp=340 orig=5832704 enc=283086]
+GCPCLIENT mode=zstd-manual done
+GCPCLIENT mode=lz4-manual begin expect=Negotiated lz4
+GCPCLIENT mode=lz4-manual settled state=Negotiated(Negotiated { up: DirCfg { codec: Some(Lz4), max_level: 7, init_level: 7, stored_only: false, lz4_min_saving: 1 }, down: DirCfg { codec: Some(Lz4), max_level: 7, init_level: 7, stored_only: false, lz4_min_saving: 1 }, adaptive: false })
+FINISH_CLOSE: reason=Eof, notify_peer=false
+GCPCLIENT mode=lz4-manual session=comp256k bytes=262144 elapsed_ms=1977 mib_s=0.1 ok=true
+FINISH_CLOSE: reason=Eof, notify_peer=false
+GCPCLIENT mode=lz4-manual session=rand256k bytes=262144 elapsed_ms=2987 mib_s=0.1 ok=true
+FINISH_CLOSE: reason=Eof, notify_peer=false
+GCPCLIENT mode=lz4-manual session=comp1m bytes=1048576 elapsed_ms=1997 mib_s=0.5 ok=true
+FINISH_CLOSE: reason=Error, notify_peer=false
+
+thread 'main' (12924) panicked at src\main.rs:201:19:
+transfer failed after carrier kill: bond session: bond error
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

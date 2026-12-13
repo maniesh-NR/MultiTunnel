@@ -1,0 +1,47 @@
+rc=0
+--- stdout ---
+dc42510be037d82f41609d3921a7e03914a8e7864f2edc5da49827492ef30b5f  /home/maniesh93/e74-backup/mt-merge-server.prod
+EXPECT_BACKUP DC42510B...
+dc42510be037d82f41609d3921a7e03914a8e7864f2edc5da49827492ef30b5f  /usr/local/bin/mt-merge-server
+EXPECT_ROLLBACK dc42510be037d82f41609d3921a7e03914a8e7864f2edc5da49827492ef30b5f
+active
+LISTEN 0      128        127.0.0.1:7443       0.0.0.0:*                                       
+49804 /usr/local/bin/mt-merge-server --listen 127.0.0.1:7443
+Dec 13 13:23:35 instance-20261029-033738 systemd[1]: Stopped mt-merge-server.service - MultiTunnel stream-bonding merge daemon.
+Dec 13 13:23:37 instance-20261029-033738 systemd[1]: Started mt-merge-server.service - MultiTunnel stream-bonding merge daemon.
+Dec 13 13:23:38 instance-20261029-033738 mt-merge-server[49804]: [mt-merge-server] listening on 127.0.0.1:7443
+active
+524ed9a780c5d3d3ec842adae2f4d1fc36f8f2c06c0cf61b567d80e7fbf7f8de  /usr/local/bin/mt-merge-server
+EXPECT_FINAL 524ed9a780c5d3d3ec842adae2f4d1fc36f8f2c06c0cf61b567d80e7fbf7f8de
+LISTEN 0      128        127.0.0.1:7443       0.0.0.0:*                                       
+49830 /usr/local/bin/mt-merge-server --listen 127.0.0.1:7443
+== rollback drill2 done ==
+
+--- stderr ---
++ sha256sum /home/maniesh93/e74-backup/mt-merge-server.prod
++ echo 'EXPECT_BACKUP DC42510B...'
++ sudo systemctl stop mt-merge-server
++ sudo cp /home/maniesh93/e74-backup/mt-merge-server.prod /usr/local/bin/mt-merge-server
++ sudo chmod 755 /usr/local/bin/mt-merge-server
++ sha256sum /usr/local/bin/mt-merge-server
++ echo 'EXPECT_ROLLBACK dc42510be037d82f41609d3921a7e03914a8e7864f2edc5da49827492ef30b5f'
++ sudo systemctl start mt-merge-server
++ sleep 1.5
++ systemctl is-active mt-merge-server
++ ss -ltnp
++ grep :7443
++ pgrep -af mt-merge-server
++ sudo journalctl -u mt-merge-server --no-pager -n 3
++ sudo systemctl stop mt-merge-server
++ sudo cp /home/maniesh93/e74-upgrade/mt-merge-server /usr/local/bin/mt-merge-server
++ sudo chmod 755 /usr/local/bin/mt-merge-server
++ sudo systemctl start mt-merge-server
++ sleep 1.5
++ systemctl is-active mt-merge-server
++ sha256sum /usr/local/bin/mt-merge-server
++ echo 'EXPECT_FINAL 524ed9a780c5d3d3ec842adae2f4d1fc36f8f2c06c0cf61b567d80e7fbf7f8de'
++ ss -ltnp
++ grep :7443
++ pgrep -af mt-merge-server
++ echo '== rollback drill2 done =='
+

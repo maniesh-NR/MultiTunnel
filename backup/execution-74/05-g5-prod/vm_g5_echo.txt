@@ -1,0 +1,18 @@
+rc=0
+--- stdout ---
+LISTEN 0      64         127.0.0.1:18099      0.0.0.0:*   
+== echo up ==
+
+--- stderr ---
++ pgrep -af echo.py
++ true
++ pgrep -f 'e74-candidate/echo.py|e74-upgrade/echo.py'
++ mkdir -p /home/maniesh93/e74-upgrade
++ cp /home/maniesh93/e74-candidate/echo.py /home/maniesh93/e74-upgrade/echo.py
++ disown
++ nohup python3 /home/maniesh93/e74-upgrade/echo.py
++ sleep 1
++ ss -ltn
++ grep :18099
++ echo '== echo up =='
+
