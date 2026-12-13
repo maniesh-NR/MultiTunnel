@@ -540,14 +540,23 @@ pub fn server_negotiate(offer: &Offer, caps: &ServerCaps) -> Result<Negotiated, 
         }
     };
     let (max_level, init_level, stored_only) = if offer.adaptive {
-        // Link-rate estimate from the offer ping's report field (0 at
-        // verify time -> slow-link ceiling; sender-local adaptation
-        // steps down/up by measured block latency thereafter).
-        // Track E P2 (accepted, documented): the first offer usually
-        // rides the verify ping at rate 0, so this envelope normally
-        // yields the slow-link ceiling and the CPU branch (passed 0.0)
-        // never bites — the operative protection is sender-local
-        // AdaptiveState latency stepping, bounded by these ceilings.
+        // E73 Track C (envelope correction): `offer.rate_bps` is the
+        // client's AGGREGATE measured inbound goodput (bytes/s summed
+        // across carriers by the sweeper; the first offer rides a
+        // sweeper ping, never the rate-0 verify ping). It is a
+        // measured-goodput proxy — a lower bound on delivered
+        // throughput, NEVER an estimate of physical link capacity —
+        // and is used only to pick the initial zstd ceiling band.
+        // rate_bps == 0 means "nothing measured yet" (typically: no
+        // traffic has flowed): documented unknown-rate handling maps
+        // to the slow-link band (ceiling 10), NOT a claim that the
+        // link is slow. CPU pressure is not measurable at negotiation
+        // time and is deliberately NOT fabricated (0.0 = unknown): CPU
+        // bounds are enforced sender-locally by AdaptiveState latency
+        // stepping inside these ceilings, on each direction
+        // independently. The LZ4 ceiling is not rate-reduced here
+        // (its HC encode cost is likewise bounded sender-locally);
+        // `stored_only` from the envelope still applies to both.
         let env = envelope(offer.rate_bps as f64 * 8.0 / 1_000_000.0, 0.0);
         let max = match codec {
             CodecKind::Zstd => (env.max_zstd_level as u8).clamp(1, MAX_ZSTD_LEVEL as u8),
@@ -1481,6 +1490,52 @@ mod tests {
             ..body
         };
         assert!(validate_accept(&moffer, &body2, false).is_some());
+    }
+
+    /// E73 Track C: the adaptive envelope consumes the client's
+    /// AGGREGATE measured goodput (bytes/s). Bands pin the documented
+    /// unknown-rate handling and the fast/mid ceilings; LZ4's ceiling
+    /// is deliberately not rate-reduced (sender-local bounding), and
+    /// manual mode ignores rate entirely.
+    #[test]
+    fn adaptive_envelope_uses_aggregate_goodput_bands() {
+        let auto = CompressionRequest {
+            enabled: true,
+            pref: None,
+            adaptive: true,
+            slider: 50,
+        };
+        let caps = parse_server_caps("auto").unwrap();
+        // 0 B/s = unmeasured yet -> slow-link band, not stored-only.
+        let neg0 = server_negotiate(&build_offer(&auto, 0), &caps).unwrap();
+        assert_eq!(neg0.up.max_level, 10, "unknown rate -> slow-link ceiling");
+        assert!(!neg0.up.stored_only);
+        // 1 MB/s goodput = 8 Mbps -> mid band.
+        let neg8 = server_negotiate(&build_offer(&auto, 1_000_000), &caps).unwrap();
+        assert_eq!(neg8.up.max_level, 7);
+        // 25 MB/s goodput = 200 Mbps -> fast band.
+        let neg200 = server_negotiate(&build_offer(&auto, 25_000_000), &caps).unwrap();
+        assert_eq!(neg200.up.max_level, 1);
+        // LZ4 adaptive: ceiling stays 9 at any measured rate.
+        let lz4req = CompressionRequest {
+            pref: Some(CodecKind::Lz4),
+            ..auto
+        };
+        let neg_lz4 = server_negotiate(&build_offer(&lz4req, 25_000_000), &caps).unwrap();
+        assert_eq!(neg_lz4.up.max_level, MAX_LZ4_LEVEL);
+        // Manual mode: slider rules, rate ignored.
+        let man = CompressionRequest {
+            enabled: true,
+            pref: Some(CodecKind::Zstd),
+            adaptive: false,
+            slider: 10,
+        };
+        let mneg = server_negotiate(&build_offer(&man, 25_000_000), &caps).unwrap();
+        assert_eq!(
+            mneg.up.max_level, 1,
+            "slider 10 -> zstd 1 regardless of rate"
+        );
+        assert_eq!(mneg.up.init_level, 1);
     }
 
     #[test]

@@ -106,8 +106,23 @@ pub async fn serve_with_caps(
     eprintln!("[mt-merge-server] listening on {listen}");
     let bonds: BondTable = Arc::new(Mutex::new(HashMap::new()));
     let gc = tokio::spawn(gc_loop(Arc::clone(&bonds)));
+    // E73 Track B: opt-in periodic aggregate compression stats on
+    // this daemon's own log (operator/SSH-retrievable; no listener).
+    let stats_task = compression_stats_interval()
+        .map(|iv| tokio::spawn(compression_stats_loop(Arc::clone(&bonds), iv)));
     let result = accept_loop(&listener, &bonds, &mut shutdown, caps).await;
     gc.abort();
+    if let Some(task) = stats_task {
+        task.abort();
+        let snaps: Vec<crate::compression::CompressionSnapshot> = lock(&bonds)
+            .values()
+            .map(|e| e.endpoint.compression_snapshot())
+            .collect();
+        eprintln!(
+            "[mt-merge-server] compression stats (final) {}",
+            format_compression_stats_line(&snaps)
+        );
+    }
     // Tear every bond down.
     let entries: Vec<Arc<Endpoint>> = lock(&bonds)
         .values()
@@ -117,6 +132,92 @@ pub async fn serve_with_caps(
         let _ = ep.shutdown_handle().send(true);
     }
     result
+}
+
+/// E73 Track B: daemon-side compression telemetry — the minimum
+/// safe surface. Endpoint counters already exist server-side; this
+/// periodically prints ONE aggregate line to the daemon's own
+/// stderr/service log (operator-retrievable over SSH). There is no
+/// listener and no protocol change; the line carries no session
+/// identifiers and no payload data. Opt-in via
+/// `MT_COMPRESSION_STATS_SECS=<seconds>` (> 0); unset/0/invalid =
+/// silent. Counters are endpoint-lifetime monotonic (they reset
+/// only when a bond endpoint is recreated — daemon restart or idle
+/// GC — which the line's `bonds=` count makes observable restarting
+/// near zero is the documented reset semantics). `send`/`recv` are
+/// endpoint-local directions: send = daemon-to-client encoded
+/// blocks, recv = client blocks decoded here. Logical bytes
+/// (`*_original`) exclude framed carrier/replay overhead by
+/// construction — replay re-sends stored encoded blocks and is not
+/// re-encoded or re-counted (E72 admission accounting).
+fn compression_stats_interval() -> Option<Duration> {
+    let secs: u64 = std::env::var("MT_COMPRESSION_STATS_SECS")
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    (secs > 0).then(|| Duration::from_secs(secs))
+}
+
+fn format_compression_stats_line(snaps: &[crate::compression::CompressionSnapshot]) -> String {
+    use crate::compression::{BondCompression, DirectionStatsSnapshot};
+    let sum = |f: fn(&DirectionStatsSnapshot) -> u64, recv: bool| -> u64 {
+        snaps
+            .iter()
+            .map(|s| f(if recv { &s.recv } else { &s.send }))
+            .sum()
+    };
+    let negotiated = snaps
+        .iter()
+        .filter(|s| matches!(s.state, BondCompression::Negotiated(_)))
+        .count();
+    format!(
+        "bonds={} negotiated_bonds={} \
+         send_blocks={} send_compressed={} send_stored={} \
+         send_original={} send_encoded={} send_metadata={} \
+         send_bypass_small={} send_bypass_incompressible={} send_bypass_cpu={} send_comp_us={} \
+         recv_blocks={} recv_compressed={} recv_stored={} \
+         recv_original={} recv_encoded={} recv_metadata={} \
+         recv_bypass_small={} recv_bypass_incompressible={} recv_bypass_cpu={} recv_decomp_us={}",
+        snaps.len(),
+        negotiated,
+        sum(|d| d.blocks, false),
+        sum(|d| d.compressed_blocks, false),
+        sum(|d| d.stored_blocks, false),
+        sum(|d| d.original_bytes, false),
+        sum(|d| d.encoded_bytes, false),
+        sum(|d| d.metadata_bytes, false),
+        sum(|d| d.bypass_too_small, false),
+        sum(|d| d.bypass_incompressible, false),
+        sum(|d| d.bypass_cpu, false),
+        sum(|d| d.comp_us, false),
+        sum(|d| d.blocks, true),
+        sum(|d| d.compressed_blocks, true),
+        sum(|d| d.stored_blocks, true),
+        sum(|d| d.original_bytes, true),
+        sum(|d| d.encoded_bytes, true),
+        sum(|d| d.metadata_bytes, true),
+        sum(|d| d.bypass_too_small, true),
+        sum(|d| d.bypass_incompressible, true),
+        sum(|d| d.bypass_cpu, true),
+        sum(|d| d.decomp_us, true),
+    )
+}
+
+async fn compression_stats_loop(bonds: BondTable, interval: Duration) {
+    let mut tick = tokio::time::interval(interval);
+    tick.tick().await; // skip the immediate first tick (empty startup state)
+    loop {
+        tick.tick().await;
+        let snaps: Vec<crate::compression::CompressionSnapshot> = lock(&bonds)
+            .values()
+            .map(|e| e.endpoint.compression_snapshot())
+            .collect();
+        eprintln!(
+            "[mt-merge-server] compression stats {}",
+            format_compression_stats_line(&snaps)
+        );
+    }
 }
 
 async fn accept_loop(
@@ -1390,6 +1491,80 @@ pub(crate) mod ordering_probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// E73 Track B: the aggregate stats line sums endpoint snapshots
+    /// across bonds, counts negotiated bonds, and carries no session
+    /// identifiers or payload data (aggregate counters only).
+    #[test]
+    fn compression_stats_line_aggregates_snapshots() {
+        use crate::compression::{
+            BondCompression, CompressionSnapshot, DirectionStatsSnapshot, Negotiated,
+        };
+        let snap =
+            |negotiated: bool, send: DirectionStatsSnapshot, recv: DirectionStatsSnapshot| {
+                CompressionSnapshot {
+                    state: if negotiated {
+                        BondCompression::Negotiated(Negotiated::legacy())
+                    } else {
+                        BondCompression::NotOffered
+                    },
+                    send,
+                    recv,
+                    offer: None,
+                }
+            };
+        let a = snap(
+            true,
+            DirectionStatsSnapshot {
+                blocks: 10,
+                compressed_blocks: 7,
+                stored_blocks: 3,
+                original_bytes: 100_000,
+                encoded_bytes: 40_000,
+                metadata_bytes: 70,
+                bypass_too_small: 1,
+                comp_us: 5000,
+                ..Default::default()
+            },
+            DirectionStatsSnapshot {
+                blocks: 4,
+                compressed_blocks: 4,
+                original_bytes: 40_000,
+                encoded_bytes: 16_000,
+                decomp_us: 900,
+                ..Default::default()
+            },
+        );
+        let b = snap(
+            false,
+            DirectionStatsSnapshot {
+                blocks: 2,
+                original_bytes: 500,
+                ..Default::default()
+            },
+            Default::default(),
+        );
+        let line = format_compression_stats_line(&[a, b]);
+        assert!(line.contains("bonds=2"), "{line}");
+        assert!(line.contains("negotiated_bonds=1"), "{line}");
+        assert!(line.contains("send_blocks=12"), "{line}");
+        assert!(line.contains("send_compressed=7"), "{line}");
+        assert!(line.contains("send_stored=3"), "{line}");
+        assert!(line.contains("send_original=100500"), "{line}");
+        assert!(line.contains("send_encoded=40000"), "{line}");
+        assert!(line.contains("send_metadata=70"), "{line}");
+        assert!(line.contains("send_bypass_small=1"), "{line}");
+        assert!(line.contains("send_comp_us=5000"), "{line}");
+        assert!(line.contains("recv_blocks=4"), "{line}");
+        assert!(line.contains("recv_original=40000"), "{line}");
+        assert!(line.contains("recv_decomp_us=900"), "{line}");
+        // Empty state is a well-formed zero line, not a panic.
+        let empty = format_compression_stats_line(&[]);
+        assert!(
+            empty.contains("bonds=0") && empty.contains("send_blocks=0"),
+            "{empty}"
+        );
+    }
 
     #[tokio::test]
     async fn serve_binds_and_shuts_down() {

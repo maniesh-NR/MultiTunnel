@@ -1188,14 +1188,16 @@ impl Endpoint {
             // dial, but nothing proves the merge daemon receives frames.
             let seq = self.next_ping_seq.fetch_add(1, Ordering::Relaxed);
             lock(&self.pending_verify).insert(seq, idx);
-            // E72: a compression-enabled client rides its offer on the
-            // verify ping (trailing bytes >= 16; legacy peers echo them
-            // harmlessly). Rate is unmeasured at verify time (0).
-            let mut ping_payload = now_millis().to_le_bytes().to_vec();
-            if let Some(offer) = self.current_offer(0) {
-                ping_payload.extend_from_slice(&0u64.to_le_bytes());
-                ping_payload.extend_from_slice(&compression::offer_ext_bytes(&offer));
-            }
+            // E73 Track C: the verify ping stays PLAIN (no compression
+            // offer). E72 rode the offer here with rate 0 (unmeasured at
+            // verify time), which froze the server's adaptive envelope
+            // at the slow-link ceiling before any measurement existed.
+            // The first offer now rides the first sweeper ping, whose
+            // ext carries the AGGREGATE measured inbound goodput across
+            // carriers (see the sweeper). Negotiation settles within
+            // ~1 sweep; sessions opened meanwhile keep legacy snapshots
+            // by design (and the GUI honestly shows Pending).
+            let ping_payload = now_millis().to_le_bytes().to_vec();
             let ping = Frame::control(Kind::Ping, self.bond_id, seq, ping_payload).encode_to_vec();
             if carrier.tx.send(ping).await.is_err() {
                 let _ = self.death_tx.send((idx, generation, "verify ping failed"));
@@ -2977,6 +2979,12 @@ impl Endpoint {
             //     payload carries [ts_ms, inbound_bps] — this end's
             //     measured receive rate on THAT carrier, which the peer's
             //     scheduler scores as the carrier's delivery capacity.
+            // E73 Track C: the compression OFFER ext instead carries the
+            // AGGREGATE inbound goodput summed across carriers (a
+            // measured-goodput proxy for the envelope, never a claimed
+            // capacity estimate; 0 = nothing measured yet, which the
+            // server treats as documented unknown-rate handling).
+            let aggregate_inbound_bps: u64 = reports.iter().map(|(_, bps)| *bps).sum();
             for (idx, inbound_bps) in reports {
                 let Some(c) = self.carrier_of(idx) else {
                     continue;
@@ -3000,7 +3008,10 @@ impl Endpoint {
                 // E72 (client): while negotiation is Pending, re-offer on
                 // every sweep ping (a respawned carrier or a late daemon
                 // start still converges); the ACCEPT installs first-wins.
-                if let Some(offer) = self.current_offer(inbound_bps) {
+                // E73: the ext rate is the aggregate (above), not this
+                // carrier's own inbound_bps (which stays in the report
+                // field for the peer scheduler, unchanged).
+                if let Some(offer) = self.current_offer(aggregate_inbound_bps) {
                     payload.extend_from_slice(&compression::offer_ext_bytes(&offer));
                 }
                 let ping = Frame::control(Kind::Ping, self.bond_id, seq, payload).encode_to_vec();
