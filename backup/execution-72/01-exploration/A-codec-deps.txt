@@ -1,0 +1,333 @@
+EXECUTION 72 — TRACK A EXPLORATION: PRODUCTION COMPRESSION CODEC DEPENDENCIES
+Production worktree: C:\Users\Maniesh\multitunnel-72-compression @ b7603cc (clean)
+E71 prototype:        C:\Users\Maniesh\multitunnel-checkpoint-71-native-compression-prototype\prototype
+Mode: READ-ONLY investigation. No builds run (lead serializes builds). No existing files modified.
+
+================================================================================
+1. PRODUCTION DEP STRUCTURE / CI / RELEASE
+================================================================================
+
+Where codec deps belong
+-----------------------
+- Add BOTH codec deps to crates/mt-bond/Cargo.toml [dependencies] ONLY
+  (currently lines 17-25: mt-net, tokio, async-trait, anyhow, tracing, socket2).
+- There is NO [workspace.dependencies] convention in this repo: root Cargo.toml
+  is members=["crates/*"], resolver="2", rust-version="1.97", and every crate
+  pins its own deps. Do not introduce workspace.dependencies for this change.
+- One placement covers both binaries:
+  * Root `multitunnel` bin depends on mt-bond by path and uses
+    mt_bond::BondOutbound (src/real_service.rs:119).
+  * `mt-merge-server` is the [[bin]] inside mt-bond (Cargo.toml lines 13-15,
+    src/bin/mt_merge_server.rs uses mt_bond::daemon).
+  So codecs in mt-bond's [dependencies] link into both executables; root
+  Cargo.toml needs no change. Payload cap context: bond frame MAX_PAYLOAD =
+  16*1024 (crates/mt-bond/src/frame.rs:38), frame VERSION=1 (frame.rs:33) —
+  codec input is a single <=16 KiB block per frame.
+
+Pin style
+---------
+- House style today is caret ranges (tokio = "1", socket2 = "0.6").
+- Recommendation for this first production introduction of C codecs: EXACT
+  pins (`=0.13.6`, `=1.28.1`, see sections 2-3) plus a committed, updated
+  Cargo.lock. Rationale: NO workflow passes --locked (ci.yml:20,49,56,74;
+  release.yml:23,28-30,93-95,105 are all plain cargo invocations), so a
+  caret range can silently drift on any fresh resolve. Exact pins make the
+  reviewed versions the only resolvable ones for the top-level crates.
+
+CI contexts that will now compile C code (all must pass with cc-built deps)
+----------------------------------------------------------------------------
+.github/workflows/ci.yml:
+- `test` job (ubuntu-latest + windows-latest matrix): `cargo test --workspace`
+  (line 20), vendored iced tests (line 22), ubuntu GUI smoke. Windows leg is
+  MSVC — cc crate builds there are routine.
+- `lint` job (ubuntu): `cargo fmt --all --check`, `cargo clippy --workspace
+  --all-targets -- -D warnings` (line 49), PLUS windows-gnu clippy via
+  goto-bus-stop/setup-zig@v2 (line 44) + scripts/mingw-zig-shims.sh exporting
+  CC_x86_64_pc_windows_gnu / CXX / AR (lines 52-56). zstd-sys and lz4-sys will
+  compile their C under `zig cc` here — same pattern already proven by ring
+  (scripts/mingw-zig-shims.sh exists for exactly this), but zstd-sys is a much
+  larger C build than ring; first CI run is the real test.
+- `cross-check` job (ubuntu): `cargo zigbuild --workspace --target
+  x86_64-pc-windows-gnu` (line 74), zig 0.17.1 pinned. Same zig-cc C compile
+  requirement as above.
+
+Release (.github/workflows/release.yml)
+---------------------------------------
+- windows-latest: fmt/clippy/test gates, then `cargo build --release`
+  (line 30). Packages ONLY multitunnel.exe + multitunnel-tray.exe + docs —
+  no separate DLLs ship, so codecs MUST link statically. Both candidates do
+  (cc-built static archives; see below). On MSVC, lz4-sys honors CRT_STATIC;
+  zstd-sys links the same CRT as the rest of the binary. No codec DLL either
+  way.
+- linux-daemon (ubuntu): x86_64 `cargo build --release -p mt-bond --bin
+  mt-merge-server` (line 95), and aarch64 cross: rustup target add
+  aarch64-unknown-linux-gnu + apt gcc-aarch64-linux-gnu +
+  CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc,
+  plain `cargo build --target aarch64-unknown-linux-gnu` (lines 103-105).
+  *** MANDATORY RELEASE EDIT ***: that leg currently sets only the LINKER
+  (its comment notes "tokio has no C dependencies"). Once cc-built C codecs
+  enter mt-bond, cc will invoke the HOST gcc for aarch64 unless told
+  otherwise -> wrong-arch objects -> link failure. release.yml must also set:
+      CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+      AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
+  zigbuild is NOT used on this leg; plain cargo + gcc cross is the mechanism.
+
+Licensing / notices
+-------------------
+- After updating Cargo.lock, regenerate THIRD_PARTY_NOTICES.md with
+  scripts/gen_notices.py (walks Cargo.lock registry packages, license from
+  registry Cargo.toml or crates.io API, grouped by license).
+- New entries expected: zstd (BSD-3-Clause), zstd-safe (BSD-3-Clause),
+  zstd-sys (BSD-3-Clause AND BSD-2-Clause — script captures the single
+  license string fine), lz4 (MIT), lz4-sys (MIT), libc (already present).
+- Nuance: gen_notices.py reads only the Cargo.toml `license` field. lz4-sys
+  declares MIT but its vendored C (liblz4/*.c) is BSD-2-Clause (headers in
+  lz4frame.h/lz4hc.h). If lead wants the notices legally complete for the C
+  code, add a manual BSD-2-Clause note for vendored liblz4 alongside the
+  generated MIT entry.
+- Precedent already in tree: production Cargo.lock already contains cc
+  1.11.2 + pkg-config (via ring), so C build tooling is not a new class of
+  dependency for this repo.
+
+================================================================================
+2. ZSTD RECOMMENDATION
+================================================================================
+
+RECOMMENDATION: zstd = "=0.13.6" in crates/mt-bond/Cargo.toml.
+
+Exactly the prototype-proven stack (E71 prototype Cargo.lock):
+  zstd 0.13.6  ->  zstd-safe 7.4.2  ->  zstd-sys 2.2.0+zstd.1.6.0
+  (vendored C zstd 1.6.0, compiled by cc from sources inside the crate)
+Prototype exe measured 771,072 bytes total including zstd + lz4_flex + serde,
+so static-link size impact is demonstrably modest.
+
+Why not the latest zstd 0.14.5 (2026-11-24)?
+- 0.14.5 still depends on zstd-sys 2.2.0+zstd.1.6.0 — SAME vendored C zstd
+  1.6.0. Only the Rust wrapper moved (zstd-safe 8.4.0). No codec gain.
+- 0.14.x changed the `decompress_to_buffer` signature (bulk `decompress()`
+  unchanged), i.e. new wrapper = new re-test surface for zero benefit.
+- The API the prototype uses exists in both: `zstd::bulk::compress(...)` and
+  `bulk::Decompressor::window_log_max(u32)` (verified on docs.rs for 0.13.6
+  and 0.14.5). Revisit 0.14.x later if upstream ever bumps the vendored C.
+
+Features
+--------
+0.13.6 defaults: legacy, arrays, zdict_builder.
+RECOMMENDED production features:
+    zstd = { version = "=0.13.6", default-features = false, features = ["arrays"] }
+- `legacy` OFF: do not decode pre-1.0 legacy zstd frames. Smaller binary,
+  smaller decoder attack surface on a WAN-facing daemon. Wire peers are only
+  our own current-format encoder, so no interop loss. (Prototype ran with
+  defaults = legacy ON; lead to confirm — keeping defaults verbatim is the
+  zero-retest alternative.)
+- `zdict_builder` OFF: dictionary building unused by the codec module.
+- `arrays` ON: required by nothing critical but harmless/cheap; keep.
+- `zstdmt` OFF: multithreaded compression is pointless for single <=16 KiB
+  blocks and would spawn worker threads per call site.
+- `thin` OFF initially: thin-LTO only helps if/when lto is enabled in the
+  release profile (it currently is not); revisit with any future LTO change.
+- `pkg-config` OFF (default): use vendored C. zstd-sys crate `include` ships
+  /zstd/lib/**/*.c|h|S — offline builds work with no system zstd and no
+  pkg-config dependency at build time.
+- rust-version of zstd 0.13.6 is 1.64 << workspace 1.97. No issue.
+
+API recipe (port from prototype src/lib.rs, unchanged surface):
+- Encode: zstd::bulk::compress(payload, level)  (prototype caps level at 10;
+  MAX_ZSTD_LEVEL=10, MAX_BLOCK_OUT=16*1024).
+- Decode: zstd::bulk::Decompressor::new()?.window_log_max(15)? then
+  decompress with an explicit capacity cap (window_log_max(15) = 32 KiB max
+  window — comfortably above the 16 KiB payload cap, bounds decoder memory).
+
+Evidence:
+- https://docs.rs/zstd/0.13.6/zstd/
+- https://docs.rs/crate/zstd/0.13.6/source/Cargo.toml.orig
+- https://docs.rs/crate/zstd-sys/2.2.0+zstd.1.6.0/source/Cargo.toml.orig
+- https://docs.rs/zstd/0.14.5/zstd/bulk/struct.Decompressor.html
+
+================================================================================
+3. LZ4 FRAME GATE: GO (conditional)
+================================================================================
+
+RECOMMENDATION: lz4 = "=1.28.1" in crates/mt-bond/Cargo.toml. NO features
+(the crate defines none; its features page is empty). No direct lz4-sys pin
+needed when using the safe API — lz4 1.28.1 (2025-01-07, MIT) depends on
+lz4-sys = "1.11.1+lz4-1.10.0", and pinning lz4 exactly pins that chain
+(lz4-sys latest, 2024-09-26; sole dep libc 0.2).
+
+What it is
+----------
+- Real LZ4 Frame format bindings over vendored C LZ4 1.10.0. lz4-sys
+  build.rs compiles liblz4/lib/{lz4,lz4frame,lz4hc,xxhash}.c with cc at
+  opt-level 3 into a STATIC liblz4.a (plus copied headers in OUT_DIR).
+  No system liblz4, no pkg-config, offline-capable. On MSVC it honors
+  CRT_STATIC=TRUE -> static_crt(true).
+- EncoderBuilder.build() calls LZ4F_createCompressionContext /
+  LZ4F_compressBegin / LZ4F_compressUpdate / LZ4F_compressEnd
+  (src/encoder.rs) — i.e. genuine frame output (magic 0x184D2204),
+  interoperable with any LZ4 Frame decoder including the prototype's
+  lz4_flex-produced frames.
+
+Level semantics — VERIFIED IN C SOURCE (corrects the naive ">0 = HC" guess)
+----------------------------------------------------------------------------
+In lz4 v1.10.0 lib/lz4frame.c, LZ4F_selectCompression() and
+LZ4F_initStream() dispatch on `compressionLevel < LZ4HC_CLEVEL_MIN`:
+- LZ4HC_CLEVEL_MIN = 2, LZ4HC_CLEVEL_DEFAULT = 9, LZ4HC_CLEVEL_OPT_MIN = 10,
+  LZ4HC_CLEVEL_MAX = 12 (lib/lz4hc.h defines).
+- level 0 and 1  -> fast path: LZ4_compress_default / LZ4_compress_fast_continue.
+- level 2..12    -> HC path: LZ4_compress_HC_continue /
+  LZ4_compress_HC_extStateHC_fastReset, with
+  LZ4_setCompressionLevel(level); level > 12 behaves as 12.
+- favor_dec_speed is applied via LZ4_favorDecompressionSpeed only in HC
+  mode; the Rust doc says it requires level >= 10 (OPT_MIN).
+- The lz4-rs encoder comment "values above 16 count as 16" is STALE vs the
+  C (clamp is 12) — harmless, but do not document 16 as max in our code.
+- Note lz4-rs's own tests use .level(1) — that is FAST mode, not HC.
+Conclusion: EncoderBuilder::level(n) DOES reach the HC compressor for
+n >= 2. Gate condition satisfied, with the mapping above to be stated in
+our codec config docs (e.g. an "lz4 level" of 1 in any config means fast).
+
+Encode recipe for <=16 KiB payloads
+-----------------------------------
+    let mut enc = lz4::EncoderBuilder::new().level(lvl).build(Vec::new())?;
+    enc.write_all(payload)?;
+    let (frame_bytes, result) = enc.finish(); result?;
+- Streaming Write into a Vec; finish() flushes the single partial block.
+  Default BlockSize::Default = ID 4 (64 KiB max block) is fine — a 16 KiB
+  write emits one block regardless of the declared max.
+- Frame overhead ≈ 7-15 B header + 4 B block header + 4 B endmark, plus
+  (defaults ON in EncoderBuilder::new()) 4 B block checksum + 4 B content
+  checksum = up to ~27 B worst case. Disabling both checksums via
+  .block_checksum(BlockChecksum::NoChecksum).checksum(ContentChecksum::
+  NoChecksum) saves 8 B/frame if bond-frame integrity already suffices —
+  lead's call; recommend keeping defaults ON initially (cheap corruption
+  detection on the wire) unless bandwidth accounting says otherwise.
+- BlockMode::Linked (default) vs Independent is irrelevant for single-block
+  frames.
+
+Bounded decode recipe (the safe API exposes NO bounds — caller must bound)
+--------------------------------------------------------------------------
+lz4::Decoder<R: Read> is a streaming reader over LZ4F_decompress with a
+fixed 32 KiB internal buffer (src/decoder.rs, BUFFER_SIZE = 32*1024, i.e.
+2x our max payload). It has NO frame-info query and NO output cap. Bound
+in the caller:
+    use std::io::Read;
+    let mut dec = lz4::Decoder::new(Cursor::new(&bytes[..]))?;
+    let mut out = Vec::new();
+    let n = dec.take((MAX_PAYLOAD + 1) as u64).read_to_end(&mut out)?;
+    // reject if n > MAX_PAYLOAD; then:
+    let (_, res) = dec.finish(); res?;   // errors if frame not fully consumed
+`.take(cap+1)` hard-bounds output allocation (read_to_end on a Take never
+grows past the limit), and finish() catches truncated frames.
+Residual risk: the C decompression context sizes its internal scratch from
+the header's Block Maximum Size ID (up to 4 MiB for ID 7) BEFORE any output
+is produced, so a crafted header can force up to 4 MiB scratch per
+concurrent decode regardless of take(). Cheap pre-validation from the
+frame format (doc/lz4_Frame_format.md: BD byte at offset 5, bits 6-4 =
+Block Maximum Size ID; 4=64KB, 5=256KB, 6=1MB, 7=4MB):
+    bytes[0..4] == [0x04,0x22,0x4D,0x18]  (magic LE 0x184D2204)
+    ((bytes[5] >> 4) & 0x7) <= 4           (reject >64 KiB blocks)
+    (optional: FLG content-size flag bit 3 set => content size field
+     present; if our encoder sets content_size(), reject values >16 KiB)
+RECOMMENDED: implement BOTH the BD-byte pre-check and the take() bound in
+the mt-bond codec module. (Raw lz4-sys LZ4F_getFrameInfo exists as an
+alternative but adds a direct unsafe dep + pin for no extra safety over the
+byte pre-check at our fixed 16 KiB cap.)
+
+Rejected alternatives
+---------------------
+- lz4_flex frame module (prototype used 0.11.7): FrameEncoder/FrameInfo
+  exist and are pure-Rust, BUT there is no compression-level/HC option at
+  all (crate README lists "High compression" under TODO). Fails the level
+  requirement; also note docs.rs reported a failed build for lz4_flex
+  0.11.7 (0.14.2 builds fine). Rejected for production if levels are
+  configurable; would be acceptable ONLY if lead drops the LZ4 level knob.
+- `lz4-frame` crate: does not exist (crates.io API 404; docs.rs 404).
+- lz4::block module (compress_to_buffer / CompressionMode::HIGHCOMPRESSION):
+  raw LZ4 blocks, not Frame format — no magic/checksums/streaming. Viable
+  fallback only if Frame overhead is rejected; wire format would then be
+  our own framing, breaking frame-format interop with the prototype.
+
+Conditions for GO (all cheap, none blocking)
+--------------------------------------------
+(a) Codec config/docs state the true level mapping (0-1 fast, 2-12 HC,
+    >12 clamped to 12).
+(b) mt-bond codec module implements the bounded-decode recipe above
+    (BD pre-check + take(cap+1) + finish() check); never bare read_to_end.
+(c) release.yml aarch64 leg gains CC_/AR_ env (section 1) — shared with zstd.
+(d) Add an mt-bond test: decode a frame produced by lz4_flex FrameEncoder
+    (prototype format) with lz4::Decoder and vice versa — both are standard
+    LZ4 Frame, this proves prototype wire compatibility before removal of
+    lz4_flex from the tree. (Verify-only; builds/tests are lead-serialized.)
+
+Evidence:
+- https://docs.rs/crate/lz4/1.28.1/source/src/encoder.rs
+- https://docs.rs/crate/lz4/1.28.1/source/src/decoder.rs
+- https://docs.rs/crate/lz4/1.28.1/source/src/lib.rs
+- https://raw.githubusercontent.com/lz4/lz4/v1.10.0/lib/lz4frame.c
+  (LZ4F_selectCompression, LZ4F_initStream, LZ4F_compressionLevel_max)
+- https://raw.githubusercontent.com/lz4/lz4/v1.10.0/lib/lz4frame.h
+  (LZ4FPreferences.compressionLevel semantics)
+- https://raw.githubusercontent.com/lz4/lz4/v1.10.0/lib/lz4hc.h
+  (LZ4HC_CLEVEL_MIN=2, _MAX=12, _OPT_MIN=10)
+- https://raw.githubusercontent.com/lz4/lz4/v1.10.0/doc/lz4_Frame_format.md
+  (FLG/BD layout, Block Maximum Size table)
+- https://crates.io/api/v1/crates/lz4-sys  (latest 1.11.1+lz4-1.10.0)
+- https://crates.io/api/v1/crates/lz4-frame  (404 — crate does not exist)
+- https://docs.rs/lz4_flex/0.11.7/lz4_flex/frame/struct.FrameEncoder.html
+- https://docs.rs/lz4/1.28.1/lz4/enum.BlockSize.html
+
+================================================================================
+4. RISKS
+================================================================================
+
+R1. aarch64 release leg breaks deterministically without the CC_/AR_
+    addition (section 1). Highest-certainty risk; trivial fix, but it MUST
+    land in the same change or the linux-daemon aarch64 artifact fails.
+R2. C compilation under zig cc (windows-gnu clippy + zigbuild cross-check)
+    is unproven for zstd-sys's large C codebase (ring precedent covers a
+    much smaller build). First CI run on the dep-adding PR is the test;
+    budget for shim tweaks in scripts/mingw-zig-shims.sh if zig cc trips on
+    anything (e.g. asm files behind zstd's default features — if problems
+    appear, `no_asm` feature exists as escape hatch).
+R3. Build-time growth: zstd-sys compiles ~50 C files; expect roughly
+    +30-90 s per build context (6 contexts: ubuntu test, windows-msvc test,
+    windows-gnu clippy, windows-gnu zigbuild, windows release, linux x86_64
+    + aarch64). UNMEASURED — builds were forbidden on this track.
+R4. No --locked anywhere: transitive drift (cc, libc) possible on fresh
+    resolves. Mitigated by exact top-level pins + committing the lockfile;
+    transitive exactness would require follow-up policy (out of scope here).
+R5. Decompression attack surface on the WAN-facing daemon: bounded by
+    window_log_max(15) (zstd), BD pre-check + take() (lz4) IF implemented
+    as specified. The lz4 4 MiB-scratch-per-decode residual (pre-check
+    caps it at 64 KiB scratch) is the reason condition (b) matters.
+R6. Upstream dormancy: lz4 1.28.1 (Jan 2025) / lz4-sys 1.11.1 (Sep 2024),
+    10xGenomics-maintained, stable and widely used (lz4-sys alone ~118M
+    downloads). Vendored C zstd is 1.6.0 (2022) in BOTH zstd 0.13.6 and
+    0.14.5 — old but heavily deployed; no newer-C option exists in the
+    0.13/0.14 lines.
+R7. Binary size: static C zstd (~150-250 KB est.) + liblz4 (~50 KB est.)
+    added to multitunnel.exe, multitunnel-tray.exe, mt-merge-server.
+    Prototype total was 771,072 B with both codecs' Rust layers included,
+    so this is acceptable; exact prod-profile sizes unmeasured.
+R8. License-notices completeness: lz4-sys Cargo.toml says MIT while the
+    vendored C is BSD-2-Clause; gen_notices.py will emit only MIT. Decide
+    whether to hand-add the BSD-2 note (section 1).
+R9. If lead later moves zstd 0.13.6 -> 0.14.x: `decompress_to_buffer`
+    signature changed and feature set grew (vendored/cmake/rust-backend) —
+    treat as a separate reviewed bump, not a lockfile refresh.
+
+OPEN QUESTIONS FOR LEAD
+-----------------------
+Q1. zstd features: accept default-features=false + ["arrays"] (legacy off),
+    or keep prototype defaults (legacy on) for zero re-test?
+Q2. LZ4 checksums: keep builder defaults (block+content checksums, ~8 B
+    extra/frame) or disable for bandwidth?
+Q3. LZ4 level defaults/mapping in config: confirm HC levels (2..12) are the
+    intended operating range, and expose favor_dec_speed only at >=10?
+Q4. BD-byte pre-validation in scope for the codec module, or accept
+    take()-only bounding (up to 4 MiB scratch per hostile decode)?
+
+Exact Cargo.toml additions proposed (crates/mt-bond/Cargo.toml):
+    zstd = { version = "=0.13.6", default-features = false, features = ["arrays"] }
+    lz4 = "=1.28.1"
+(If Q1 resolves to prototype defaults: zstd = "=0.13.6" plain.)

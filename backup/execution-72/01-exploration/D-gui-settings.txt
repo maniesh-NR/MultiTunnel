@@ -1,0 +1,400 @@
+TRACK D EXPLORATION — Execution 72 (settings / GUI / telemetry)
+Production worktree: C:\Users\Maniesh\multitunnel-72-compression  (baseline main b7603cc, clean)
+Read-only investigation. No files modified, no cargo run. All refs are file:line in that worktree
+unless prefixed E69/E70 (checkpoint reports) or iced_widget-0.13.4 (vendored registry source).
+
+VERDICT IN ONE LINE: the settings chain is uniform and boring (good) — 4 new SettingsView fields
+ride every existing path with only additive edits; the status chain can carry client-side
+compression counters with one additive StatusSnapshot field; the two real risks are (a) no
+daemon query surface exists for server-side counters, and (b) E70 Q2 (auto-reconnect vs defer)
+is still open and changes one service line + one GUI button's semantics.
+
+================================================================================
+1. SETTINGS PLUMBING (model -> file -> service -> app -> import/export -> mock)
+================================================================================
+
+1.1 The model: crates/mt-service/src/lib.rs
+- SettingsView struct: lib.rs:757-878. New fields append at the END (after
+  listener_max_conns lib.rs:876-877, struct closes :878) — E69 did exactly this
+  (engine_log_max_bytes :866-867, engine_log_retained :871-872, listener_max_conns :876-877).
+- Serde-default conventions (three styles, pick per field type):
+    bool flag      -> plain #[serde(default)]  (= false)          e.g. qos_fair :849-850
+    String w/ stock-> #[serde(default = "default_x")] + fn        e.g. bond_mode :781-782, fn :950-952
+    numeric w/stock-> #[serde(default = "default_x")] + fn        e.g. engine_log_retained :871-872, fn :987-989
+                      (default fns cluster lib.rs:950-989; E69's at :983-989)
+  E70 4-field spec maps cleanly: compression_enabled #[serde(default)] bool;
+  compression_mode #[serde(default="default_compression_mode")] "automatic";
+  compression_algorithm likewise "automatic"; compression_strength u8
+  #[serde(default="default_compression_strength")] = 50.
+- Default impl: lib.rs:991-1032 MUST equal the serde defaults field-for-field
+  (doc comment :992-997 says so explicitly). This is the "Reset to defaults" target
+  (app ResetSettingsPressed applies SettingsView::default()).
+- Pinning tests (extend, don't replace):
+    settings_defaults_match_serde_defaults lib.rs:1917 (absent-keys JSON == default())
+    e69_rotation_and_max_conns_defaults_and_roundtrip lib.rs:1877-1897
+      (absent key -> default; explicit values serialize+roundtrip) — clone this shape.
+
+1.2 Persistence: src/real_service.rs
+- SettingsFile real_service.rs:620-630 wraps SettingsView; settings_version :628-629
+  exists for migrations but E70 requires NO bump (serde defaults are the migration,
+  D8 precedent in every field doc from :805 onward).
+- RealService::set_settings real_service.rs:2102-2316:
+    revision guard + settings_mtx :2103-2109 (stale snapshots dropped silently)
+    VALIDATION BLOCK :2116-2152 (before persist, fail-loud, no partial writes):
+      socks!=http ports :2116-2118, log_level whitelist :2119-2124,
+      bond_mode {per-connection|stream} :2125-2127, merge_policy :2128-2133,
+      URLs :2134-2146, probe_target :2147-2152.
+      -> insert compression whitelist + strength<=100 reject HERE.
+    dataplane_changed :2156-2161 = {socks_port, http_port, allow_lan, bond_mode,
+      merge_port, merge_policy} — the auto-reconnect set (see §4).
+    bonded_adapters anti-clobber :2184 (GUI copy never overwrites server-side list)
+      — compression fields need no such guard (GUI is the only writer).
+    persist :2185-2188 (sync_legacy + save)
+    reconnect gate :2244-2254 (only when Connected; disconnect().await; connect().await)
+    qos_fair live flip :2255-2276 — the "immediate class" precedent: mutate the
+      attached session via lock(&core.session)...server.qos() :2259-2264.
+- settings() getter real_service.rs:2042-2044 (fresh load from disk every call).
+
+1.3 App-side save flow: crates/mt-app/src/app.rs
+- save_settings_with :1345-1360 — the ONE funnel: disarms pending reset :1352,
+  shadows legacy dark_mode :1357, Task::perform(svc.set_settings) :1359 ->
+  Message::SettingsSaved (variant :346; handler :1902-1922 sets settings_status
+  "settings saved" / "save failed: {e}"). There is NO Apply button anywhere on
+  Settings: every control mutates app.settings then saves the whole clone.
+- Message precedents to clone (enum :255-518):
+    QosToggled(bool) :471 -> handler :2417-2420 (set flag, save)
+    BondModePicked(String) :410 -> handler :2281-2284 (set, save)
+    EngineLogMaxChanged(String) :403 / EngineLogRetainedChanged :405 /
+    ListenerMaxConnsChanged :407 (numeric text fields; handlers :2245-2272)
+- Numeric helpers: advanced_number_field :1307-1329 (empty=0; unparseable ->
+  settings_status error, NOT persisted; downstream clamps at apply: retained
+  .min(16) :2257, listener .min(100_000) :2267). Compression strength twin field
+  reuses this with .min(100).
+- Allowed-value consts live in app.rs: MERGE_POLICIES :624, BOND_MODES :632,
+  LOG_LEVELS :634 -> add COMPRESSION_MODES / COMPRESSION_ALGORITHMS beside them.
+
+1.4 Portable import/export: crates/mt-app/src/settings_io.rs
+- validate_settings :382-458 mirrors service whitelists (bond_mode :403-409,
+  log_level :410-416, merge_policy :396-402) -> add compression checks here too
+  (mode/algorithm membership, strength<=100).
+- EXCLUDED_FIELDS :39-52 = {bonded_adapters, profiles, routing_rules} ONLY.
+  export_json :97-129 serializes the WHOLE SettingsView minus excluded, so the
+  4 compression fields become portable AUTOMATICALLY. Do not add them to excluded.
+- known_settings_fields :460-468 derives the import allow-list from
+  serde_json::to_value(SettingsView::default()) keys -> new fields become
+  "known" automatically once in the model. SETTINGS_SCHEMA_VERSION=1 :36;
+  parse_preview accepts schema <= current :187-190 -> NO version bump needed.
+- Import test precedent: bond_mode rejection settings_io.rs:828-839.
+
+1.5 Mock: crates/mt-app/src/mock.rs
+- set_settings :736-759 stores verbatim (failure injection :737-744
+  settings_save_failures; settings_save_error :746-748). NOTE: mock does NOT
+  fake a reconnect on set_settings — only set_bonded_adapters bumps gen/restarts
+  (:797-802). GUI tests therefore cannot assert service-side reconnect via mock;
+  they assert draft/status derivation (see §5).
+- status() :470-483 constructs StatusSnapshot literally — must gain the new field.
+
+================================================================================
+2. GUI STRUCTURE (Settings screen + Status screen)
+================================================================================
+
+2.1 Settings screen: pub fn settings screens.rs:2206; page column assembled
+screens.rs:3067-3101 (each card = container(...).padding(16)
+.style(t3::card(s, s.surface_container_low)).width(Fill); advanced at :3076-3079).
+- Advanced column built screens.rs:2687-2805 (.spacing(10)):
+    section_heading("Advanced") :2688, mux note :2689,
+    port_field SOCKS :2690, port_field HTTP :2691, port_exclusion_card :2692,
+    port_field merge port :2693, bond_mode_row :2694, bond-mode caption :2695-2709,
+    log_level_row :2710,
+    E69 number_fields :2713-2715 (engine log x2, max conns),
+    allow_lan toggler row :2716-2730,
+    probe/exit/speed/upload text rows :2731-2802, footer note :2803.
+  INSERTION POINT (E70 §11): "Tunnel Performance" card_heading + compression block
+  between :2715 and :2716 — after E69 rows, before allow LAN.
+- Row idioms:
+    port_field :2477-2497 / number_field :2500-2520 — Row[210px label, 110px
+      text_input, padding 6, t3::text_field], spacing 10, align Center.
+    bond_mode_row :2646-2666 — 210px label + help_icon + pick_list(width 190,
+      padding 6, t3::pick_list_style / t3::menu_style). Clone for mode/algorithm.
+    Toggler (allow_lan :2717-2721, qos_fair :2406-2412):
+      toggler(v).label(...).size(28.0).on_toggle(Message::X(bool)).style(t3::switch(s))
+      + help_icon(...) theme.rs:702 (hover-only tooltip).
+- Disabled state: iced 0.13.4 pick_list and Slider have NO disabled API (verified
+  in vendored iced_widget-0.13.4: slider new :117 / on_release :161 / width :167 /
+  step :179 — no enabled()). Project idiom for buttons: m3_button screens.rs:430-452
+  omits on_press when disabled -> disabled_container theme.rs:183-185.
+  E70 approach stands: render subordinate rows greyed when OFF (plain text rows),
+  and guard update() handlers with early-return when !compression_enabled.
+- Slider availability: iced_widget lib.rs:30 `pub mod slider`, :75 re-export —
+  unconditional, no feature gate; mt-app enables only tokio/tiny-skia/canvas/
+  image-without-codecs (Cargo.toml:15-18) and slider still compiles. First-compile
+  check still advised. API: slider(0.0..=100.0, v, on_change).step(1.0)
+  .width(220).on_release(commit_msg) — on_release exists (:161), enabling the
+  draft-on-drag / commit-on-release pattern that immediate-save demands.
+- No "Tunnel Performance" heading exists yet; card_heading theme.rs:759 is used
+  sparingly (screens.rs:1384, :3015). section_heading is the Advanced-card idiom;
+  E70 specifies card_heading for the sub-block heading — either fits, prefer
+  section_heading for in-card consistency unless lead wants visual separation.
+- Ephemeral GUI state precedent: App fields reset_armed/settings_reset_pending
+  app.rs:781-786 -> add compression_compare_open: bool + strength draft
+  (Option<u8>) beside them. Draft must NOT be in SettingsView (not persisted
+  per-tick; committed on release via save_settings funnel).
+
+2.2 Status screen: pub fn status screens.rs:494.
+- Layout contract (D19/D22, comments :364-367, :488-493): FIXED connection frame
+  on top (never scrolls), then ONE page scrollable :1079-1081 containing
+  diag_card (pushed :1077) then bottom_card Links/Adapters (pushed :1078).
+- diag_card = container(diag_col).padding(16) :900-902; diag_col headed
+  "Exit & speed" :680 with the two-column UPLOAD/DOWNLOAD split (:700-703 comment,
+  columns built from :704). diag_col .spacing(8).
+  INSERTION POINT: new "Tunnel compression" card pushed between :1077 and :1078
+  (sibling card), OR appended into diag_col before its wrap at :900 — sibling card
+  is cleaner (own container style, mirrors diag_card).
+- Link chips: chip() screens.rs:417; fmt via util::fmt_bytes (rows :947-962).
+- Text style helpers theme.rs: card_heading :759, metadata_text :789,
+  warning_text :809, error_text :817, success_text :825 — all exist; no new
+  theme work needed for compat/reconnect indicators.
+================================================================================
+3. STATUS / TELEMETRY CHAIN — VERDICT: VIABLE client-side; server-side blocked today
+================================================================================
+
+3.1 Poll chain (exists, 1 s):
+  iced::time::every(1s) app.rs:3361 -> Message::Tick handler :1396-1432
+  -> refresh_status() :1121-1124 (Task::perform svc.status()) -> Message::StatusLoaded
+  handler :1532-1550 (sample_adapter_rates :1222, then self.status = Some(s) :1549).
+  A new CompressionStatus rides this unchanged; GUI cost = one struct clone per tick.
+
+3.2 RealService::status real_service.rs:1775-1832:
+  session cloned under lock :1785-1795 (bond: Option<Arc<BondOutbound>> field
+  real_service.rs:786). STREAM mode: bond.carrier_snapshot() :1801 -> per-carrier
+  LinkStatus :1803-1813. PER-CONNECTION: server.health_snapshot() :1816-1821.
+  -> compression stats attach in the bond branch; in per-connection mode fill
+     CompressionStatus::Off/unsupported (compression is a bond-layer feature).
+  BondOutbound::carrier_snapshot outbound.rs:233-236 is a pure pass-through to
+  Endpoint — the telemetry accessor clones this exact wrapper shape.
+
+3.3 Where counters can live:
+  Endpoint (mt-bond/src/endpoint.rs:751-...) runs BOTH client (is_server=false,
+  client_with_policy :813-823) and daemon (:851-856 server(bond_id)). Carrier
+  byte counters: CarrierSnapshot endpoint.rs:157-167 built in carrier_snapshot()
+  :2647-2665 from per-Carrier AtomicU64s (bytes_up/down). Client-endpoint counters
+  work for BOTH directions: upload counted in client send path, download counted
+  in client receive path (client Endpoint decompresses). EWMA inbound rates are
+  already reported peer-to-peer in 1 s PINGs (endpoint.rs:745-748).
+  BLOCKER: daemon.rs has NO status/query surface. Accept loop daemon.rs:142-180
+  reads HELLO (:144-151; payload = carrier NAME, daemon.rs:150), builds
+  Endpoint::server(bond_id) :161, pumps sessions. There is no request/response
+  channel by which the client could ask the daemon for ITS counters (daemon CPU,
+  server-side bypass decisions). v1 telemetry = client-Endpoint-local only;
+  server-side counters need a protocol addition (Track B decision).
+
+3.4 Negotiation surface (requested-vs-negotiated readout dependency):
+  HELLO is built endpoint.rs:924-931: Frame::session(Kind::Hello, bond_id,
+  CONTROL_SESSION=0, 0, carrier.name bytes). Payload is name-only; daemon treats
+  whole payload as name String::from_utf8_lossy (daemon.rs:150).
+  Kind enum frame.rs:45-61 uses 1..7 (Hello..Pong); wire version byte = 1
+  (frame.rs:11). Values 8+ are numerically free BUT decode of unknown kind maps
+  to None -> InvalidData (frame.rs:215) — a NEW client frame reaching an OLD
+  daemon may kill the carrier (verify reader-task handling before choosing a new
+  Kind). Safer carriers for negotiation: HELLO payload extension (append after
+  name; old daemon only cosmetically mislabels the carrier) or OPEN payload.
+  Either way the NEGOTIATED state must land in StatusSnapshot (service-side) for
+  the GUI readout; the app today knows only REQUESTED bond_mode
+  (settings.bond_mode, screens.rs:2657) — actual stream->per-connection fallback
+  is visible only as a LogLine (real_service.rs:1193-1201).
+
+3.5 StatusSnapshot change: mt-service lib.rs:31-37 {state, active_profile,
+  up_since, restarts, links}. Add #[serde(default)] compression field (additive;
+  trait is in-process so serde skew is belt-and-braces). Every Rust literal must
+  be updated: real_service.rs:1825-1831, mock.rs:472-482, app.rs test snaps
+  :3980, :4020, :4555. Mock fills Off (demo fixture may seed counters later).
+
+================================================================================
+4. CONNECT / RECONNECT BEHAVIOR
+================================================================================
+
+4.1 GUI: Message::ConnectToggle(bool) app.rs:266; handler :1505-1531 reads current
+  state, no-ops unless (on && Disconnected|Failed) or (!on && Connected|Connecting),
+  Task::perform -> Tick. Tray reuses it (app.rs:2845-2850). is_connected() :3176-3181
+  is state-only. IMPORTANT for a future "Reconnect now" button: while Connected,
+  ConnectToggle(true) is a NO-OP (:1512 guard) — a single-click reconnect needs
+  either a two-message sequence (false then true on completion) or, preferably,
+  the service-side precedent below.
+
+4.2 Service: connect() real_service.rs:1834-1839 -> begin_connect() :1012-1025
+  (Disconnected|Failed -> Connecting, clears stale disconnect_requested) ->
+  connect_flow() :1035ff. Bond build :1150-1207: stream iff
+  settings.bond_mode=="stream" && !links.is_empty() :1157;
+  BondOutbound::with_policy(links, merge_target, policy) :1164
+  (outbound.rs:67-86 -> Endpoint::client_with_policy endpoint.rs:813);
+  ensure_carriers :1165; on failure fall back to per-connection with WARN LogLine
+  :1191-1203 (never black-hole, D17 §5).
+  ProxyServer builder :1208-1220: with_max_conns :1213 (session-build-only,
+  read from settings, NO reconnect trigger — silent class), with_qos :1217-1219
+  (ALWAYS attached so the toggle can flip live — the pattern compression config
+  should copy: attach compression config at bond build :1164 so later strength/
+  bypass tweaks can flip live without rebuild).
+
+4.3 Timing classes (precedent table — E70 placement decisions map onto these):
+  AUTO-RECONNECT class: dataplane_changed (:2156-2161) -> disconnect+connect
+    :2244-2254 after persist, Connected only. Also adapters re-selection
+    (set_bonded_adapters :2363-2373, service-side) and diagnostics-enable-live
+    (:2177-2179, :2244).
+  LIVE-FLIP class: qos_fair (:2255-2276) mutates attached session atomics.
+  SESSION-BUILD-ONLY (silent): listener_max_conns (:1213) — picked up next
+    manual connect, no log line (arguably a UX bug; do NOT copy the silence).
+  E70 recommendation for compression (toggle/mode/algorithm/strength =
+  reconnect-required; bypass/adaptive = live within envelope) fits class 1 for
+  the four persisted fields IF the lead picks auto-reconnect (Q2, still open).
+  If defer-mode wins: GUI shows reconnect-required indicator (derive:
+  status.compression.negotiated != settings.compression_* in view) + "Reconnect
+  now" button — which needs the §4.1 two-step or a service-side reconnect call.
+
+4.4 Mock caveat: mock set_settings does not change state (§1.5); mock connect()
+  exists (mock.rs:485ff) but GUI tests driving ConnectToggle assert draft state,
+  not wire effects.
+
+================================================================================
+5. GUI TESTS / SMOKE CONVENTIONS
+================================================================================
+
+- Smoke: run_smoke app.rs:3449-3471+ — per tick: pump_events, update(Tick),
+  rotate Screen::ALL, build view; --smoke flag main.rs:25-42 exits 0 (CI gate);
+  flag parse test app.rs:3890-3896. Consequence: EVERY new view branch must
+  construct under mock defaults (disconnected, CompressionStatus::Off) or smoke
+  panics. This is the cheapest regression net for the new Status card.
+- App tests are in-module #[cfg(test)] in app.rs (no tests/ dir), gated
+  #[cfg(feature="mock")] (e.g. s23_reset_settings_two_click_flow :4796-4848).
+  Template: MockService::new() + App::init_async + drive update(Message::...) +
+  assert app fields. The s23 test is the exact shape for compression handler
+  tests (dirty settings -> message -> assert draft + armed/disarmed flags).
+- Roundtrip template: close_to_tray_settings_roundtrip app.rs:4524-4533
+  (service.settings() -> mutate -> set_settings -> settings() reloaded).
+- Rate-sampler tests app.rs:3949 (adapter_rate_sampling...), :4552 — construct
+  StatusSnapshot literals (:3980/:4020/:4555) — ALL must be updated for the new
+  field or tests stop compiling (compile error = free reminder).
+- View tests: screens.rs:3284 status_empty_fixture_* (build app via mock, call
+  view fns directly). Model for "compression card renders Off/empty states".
+- settings_io tests in-module (:638 envelope, :698 future-schema rejection,
+  :828 bond_mode rejection) — add compression import-rejection cases there.
+- mt-service tests: defaults pinning lib.rs:1917 + E69 roundtrip :1877 (§1.1).
+- GUI-RIG eprintln hooks app.rs:1500-1504, :1534-1548 (MockSettingsScrolled /
+  StatusLoaded diagnostics under mock_diagnostics) — optional extension point
+  if the lead wants rig-visible compression state; not required.
+
+================================================================================
+6. ORDERED IMPLEMENTATION PLAN (4 fields + UI + telemetry)
+================================================================================
+
+Step 1 — Model (mt-service lib.rs):
+  a. Append 4 fields after listener_max_conns (:877): compression_enabled: bool
+     #[serde(default)]; compression_mode/compression_algorithm: String
+     #[serde(default="default_compression_*")] = "automatic";
+     compression_strength: u8 #[serde(default="default_compression_strength")] = 50.
+  b. Default fns after :987-989; Default impl entries after lib.rs:1029.
+  c. CompressionStatus struct (per E70 §8: per-direction stats, all
+     #[serde(default)]) + field on StatusSnapshot (:31-37).
+  d. Tests: extend settings_defaults_match_serde_defaults (:1917); clone E69
+     roundtrip test (:1877) for absent-key + explicit-value cases.
+
+Step 2 — Service validation + timing (real_service.rs):
+  a. set_settings validation after :2133: mode in {automatic, manual};
+     algorithm in {automatic, lz4, zstd} (production set per E70 FEASIBILITY —
+     narrower than INTERFACE candidate list); strength <= 100 else Err.
+  b. Q2 DECISION GATE: if auto-reconnect, add the 4 fields to dataplane_changed
+     (:2156-2161) — reconnect machinery :2244-2254 then handles everything,
+     incl. the "data-plane settings changed" LogLine. If defer, skip (b) and
+     rely on Step 5's indicator + button.
+  c. Thread config at bond build: BondOutbound::with_policy call :1164 gains
+     compression config (new arg or with_compression builder mirroring
+     with_qos :1217-1219 always-attach).
+
+Step 3 — Portable IO (settings_io.rs): validate_settings additions after :409
+  (mode/algorithm membership, strength<=100); NO schema bump, NO EXCLUDED_FIELDS
+  change (§1.4). Tests mirroring :828-839.
+
+Step 4 — App consts + state + messages (app.rs):
+  a. COMPRESSION_MODES / COMPRESSION_ALGORITHMS consts near :632-634.
+  b. App fields near :781-786: compression_compare_open: bool,
+     compression_strength_draft: Option<u8>.
+  c. Messages near :471: CompressionToggled(bool), CompressionModePicked(String),
+     CompressionAlgorithmPicked(String), CompressionStrengthDraft(u8) [draft-only],
+     CompressionStrengthCommitted [save], CompressionCompareToggled.
+  d. Handlers near :2281-2284 / :2417: mutate + save_settings funnel; guards:
+     if !compression_enabled { strength/mode/algorithm messages no-op }
+     (toggler itself always allowed); strength clamp .min(100) at commit
+     (precedent :2257); draft message touches ONLY the draft field.
+
+Step 5 — Settings UI (screens.rs): build block between number_fields (:2715)
+  and allow_lan row (:2716):
+  a. Heading text "Tunnel Performance" (card_heading theme.rs:759 or
+     section_heading) + sub-heading "Tunnel compression".
+  b. Master toggler (= allow_lan idiom :2717-2727) bound to
+     app.settings.compression_enabled; while OFF, mode/algorithm/strength rows
+     render as greyed text placeholders (no disabled pick_list/slider exists).
+  c. Mode pick_list + algorithm pick_list (bond_mode_row idiom :2657-2663).
+  d. Strength: slider(0.0..=100.0, draft.unwrap_or(settings), draft msg)
+     .step(1.0).width(220).on_release(Committed) + numeric twin via
+     number_field pattern (:2500-2520) writing the same commit message;
+     band label (Fastest/Balanced/Strongest per E70 §3) from committed value.
+  e. Description panel (secondary_text idiom :2695-2709), security warning_text
+     (theme.rs:809), expandable comparison table keyed on
+     app.compression_compare_open, requested-vs-negotiated lines from
+     app.status.compression (Step 7), server-compat indicator
+     (success_text :825 / warning_text :809), reconnect-required indicator +
+     optional "Reconnect now" button (m3_button :430; semantics per §4.1/§4.3).
+
+Step 6 — Bond plumbing (mt-bond): config type consumed at
+  Endpoint::client_with_policy (endpoint.rs:813-823) via outbound.rs:67-86
+  signature growth; counters in Endpoint send/receive paths (Track B/C
+  placement); accessor mirroring carrier_snapshot (outbound.rs:233-236).
+  Negotiation encoding per Track B (§3.4 — HELLO extension preferred).
+
+Step 7 — Status fill: RealService::status bond branch (real_service.rs:1800-1813)
+  populates compression (negotiated + counters); per-connection branch fills Off.
+  MockService::status (mock.rs:470-483) fills Off. Fix app.rs test snap literals
+  (:3980, :4020, :4555).
+
+Step 8 — Status screen card (screens.rs): push between diag_card (:1077) and
+  bottom_card (:1078): "Tunnel compression" heading, UPLOAD/DOWNLOAD columns
+  (mirror :700-703), rows via util::fmt_bytes + chip idiom (:417); must render
+  sane under Off/disconnected (smoke gate, §5).
+
+Step 9 — Tests: mt-service defaults/roundtrip (Step 1d); real_service validation
+  rejects (bad mode/algorithm, strength 101); app handler tests (toggle persists
+  prefs while OFF — prefs preserved per E70; draft does not save until commit;
+  OFF-guard ignores stray messages; clamp); settings_io import rejects;
+  screens view test for Off state; run --smoke green.
+
+================================================================================
+7. RISKS / OPEN DECISIONS FOR THE LEAD
+================================================================================
+
+R1. Q2 (auto-reconnect vs defer) unresolved in E70 — one service line
+    (dataplane_changed membership, real_service.rs:2156-2161) decides it, but
+    the GUI differs: defer needs a working single-click reconnect (§4.1 guard
+    makes naive ConnectToggle(true) a no-op while Connected). Recommend
+    auto-reconnect (matches bond_mode pick exposure today, :2281-2284).
+R2. Server-side (daemon) counters unreachable (§3.3) — v1 telemetry is
+    client-Endpoint-local. If E70 §8 expects daemon CPU/bypass counters, that
+    is protocol work (Track B), not GUI work; UI should label columns honestly.
+R3. New frame Kind risk (§3.4): unknown-kind decode -> InvalidData
+    (frame.rs:215); verify old-daemon reader behavior before any new Kind ships.
+    HELLO-payload extension is the low-risk negotiation carrier.
+R4. Immediate-save exposure: every pick/toggle saves instantly and (under R1
+    auto-reconnect) reconnects a live tunnel — a fat-fingered algorithm pick
+    bounces the user's connection. Precedented by bond_mode today; slider is
+    protected by draft/commit, pick_lists are not. Accept or add confirm —
+    lead's call, flagging only.
+R5. Mock fidelity gap (§1.5/§4.4): mock set_settings has no reconnect side
+    effect, so GUI tests assert derivation, not behavior; production reconnect
+    timing needs a real_service test (pattern: existing connect/disconnect
+    integration tests real_service.rs:3385ff).
+R6. Slider focus/keyboard: numeric twin is the typed path (number_field);
+    slider keyboard behavior in iced 0.13.4 is not claimed (matches E70 §1.3).
+R7. StatusSnapshot literal breakage is compile-wide (3 test sites + 2 impls,
+    §3.5) — trivial but must be in the same commit as the field or CI is red
+    between steps; order Step 1c/7 together.
+
+END OF TRACK D REPORT.
+

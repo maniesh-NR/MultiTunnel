@@ -1,0 +1,820 @@
+EXECUTION 72 — TRACK B EXPLORATION: PRODUCTION COMPRESSION PROTOCOL + mt-bond INTEGRATION
+Read-only exploration. Production tree: C:\Users\Maniesh\multitunnel-72-compression
+Prototype: C:\Users\Maniesh\multitunnel-checkpoint-71-native-compression-prototype\prototype\src\lib.rs
+E70: ...\multitunnel-checkpoint-70-compression-feasibility\02-final\FEASIBILITY-REPORT.md
+     ...\multitunnel-checkpoint-69-reliability-features\06-compression\feasibility70\INTERFACE-AND-CONFIG.md
+E72 draft prompt (no section 27 found in either checkpoint tree; matrix mapped from its
+Validation + entry (e) lists, EXECUTION-72-PROMPT.md:31-61): used for section 5 below.
+
+================================================================================
+VERDICT SUMMARY
+================================================================================
+Extension mechanism: NO new Kind, NO VERSION bump, NO frozen-header change.
+Capability exchange rides TRAILING BYTES on the existing PING/PONG payloads
+(offset >= 16, after the S14 [ts_ms|inbound_bps] prefix), using the verify-PING
+at carrier attach as the client OFFER and its PONG echo (same carrier) as the
+server ACCEPT/DECLINE answer. A 6+ byte bind tag rides trailing bytes of the
+OPEN payload (after the target address+port), which the legacy target decoder
+already ignores. DATA payloads in negotiated sessions gain a 1-byte
+payload-local codec discriminator (prototype Block{id,data}, lib.rs:127-150).
+
+Main risks:
+ R1 (fatal if violated): unknown Kind or VERSION != 1 kills the CARRIER on a
+    legacy peer (frame.rs:209-220 -> reader_task endpoint.rs:1113-1122 ->
+    carrier_died). Any design needing those = DESIGN REVISION.
+ R2: discriminator pushes a full 16 KiB chunk to 16385 payload bytes, which
+    decode_header rejects (frame.rs:227-231). Negotiated chunking MUST be
+    MAX_PAYLOAD-1 (16383) logical bytes.
+ R3: session_inbound computes the cumulative ACK from reorder.expected()
+    inside the same reorder-lock scope as delivery (endpoint.rs:1426-1465).
+    Decode MUST be inserted between reorder delivery and that ACK computation,
+    or ACK will advance over undecodable DATA and sender-side half-close flush
+    can false-complete. This is an invasive edit to the locked delivery loop.
+ R4: backlog accounting must switch from encoded to decoded length at the
+    delivery point (endpoint.rs:1389-1400) or account_read (Session:673-675,
+    fetch_sub) underflows AtomicUsize and the sweeper backlog cap (2639-2641)
+    misfires permanently.
+
+================================================================================
+0. FROZEN WIRE FACTS (evidence)
+================================================================================
+frame.rs:
+ - HEADER_LEN=24 (35); layout magic u16 0x4D54 "MT" (10,31), version u8=1
+   (11,33), kind u8 (12), bond_id u32 LE (13), session u32 LE (14),
+   seq u64 LE (15), length u32 LE payload bytes (16). CONTROL_SESSION=0 (40).
+ - MAX_PAYLOAD = 16*1024 (38). decode_header rejects len > MAX_PAYLOAD (227-231).
+ - Kind: Hello=1 Open=2 Data=3 Close=4 Ack=5 Ping=6 Pong=7 (45-61);
+   Kind::from_u8 returns None for anything else (63-76).
+ - decode_header strictness (201-234): magic mismatch -> InvalidData (203-207);
+   buf[2] != VERSION -> InvalidData (209-214); unknown kind -> InvalidData
+   (215-220); len > MAX_PAYLOAD -> InvalidData (227-231). STRICT, no skip.
+ - encode paths: Frame::encode/encode_to_vec (180-197) and
+   encode_session_borrowed (154-172) always write VERSION + kind as u8.
+ - OPEN payload = encode_target (275-294): ATYP(1) + host + port u16 BE at END.
+   decode_target (297-347) parses prefix and RETURNS after the 2 port bytes
+   (344-346) WITHOUT checking for trailing bytes. Trailing bytes after a valid
+   OPEN target are silently IGNORED by a legacy peer. (Key interop fact.)
+ - CLOSE payload = exactly 1 CloseReason byte (22-23); CloseReason::from_u8
+   maps unknown -> Error (94-103). ACK payload = empty (endpoint.rs:1453-1460).
+
+endpoint.rs handle_frame (1157-1263) dispatch:
+ - Hello: ignored (1163) — first HELLO is consumed by daemon accept loop.
+ - Ping (1164-1192): if payload.len() >= 16, reads inbound_bps from bytes
+   8..16 (1170-1176); shorter/8-byte payloads carry no report and are ignored.
+   Flushes pending ACKs (1186), then echoes the ENTIRE payload verbatim in a
+   Pong on the SAME carrier (1187-1191). Trailing bytes >= 16 are ignored
+   semantically and echoed. THIS IS THE EXTENSION CHANNEL (S14 precedent:
+   8-byte legacy ping -> 16-byte ping, code comments 1165-1169, 1194-1195).
+ - Pong (1193-1212): if len >= 8 reads ts (1196-1202); matches seq against
+   pending_verify to mark carrier verified (1206-1212). Trailing ignored.
+ - Open|Data -> session_inbound (1214-1216). Ack (1217-1233): payload ignored;
+   seq validated by Session::acknowledge (659-665: monotonic, < admitted
+   frontier) then unacked retained >= confirmed (1226-1229).
+ - Close (1234-1260): reason from payload[0]; flushes our pending ACK first
+   (1242); server+EOF+not-closed = half-close (1243-1255), else close_session
+   no-notify-back (1256-1259).
+ reader_task (1097-1134): ANY read_frame error (bad magic/version/kind/len or
+ EOF) -> death report "read failed" (1115-1122) and task break. decode_header
+ errors are therefore CARRIER-FATAL, not frame-skippable. carrier_died
+ (2297-2342): generation-checked (2306-2315), marks alive=false (2316), replays
+ stranded (2324-2327), client-only respawn (2328-2341). A legacy peer receiving
+ an unknown Kind/version/len>16KiB loses the carrier; client respawns into the
+ same failure loop, server drops the carrier, sessions park (PARKED_CARRIER,
+ 114-121) then stall-close. => Unknown-kind or version-bump designs cannot
+ degrade; they break the bond. DESIGN REVISION trigger.
+
+HELLO / carrier establishment:
+ - attach_carrier (894-973): writer writes HELLO synchronously before draining
+   the queue (924-945), payload = carrier.name bytes (929), session 0, seq 0.
+   Server: verified=true at attach (948-951). Client: queues verify PING
+   (8-byte ts only, 961-967) behind HELLO; carrier usable only when PONG with
+   that seq returns (1206-1212); usable() = alive && verified (291-293).
+ - daemon handle_conn (daemon.rs:143-183): FIRST frame must be Hello within
+   HELLO_TIMEOUT (144-149); payload -> from_utf8_lossy name (150); bond_id from
+   header (151); join-or-create Endpoint::server(bond_id) (153-176); then
+   endpoint.attach_carrier sends the server's own HELLO (name echoed).
+ - await_verified (1002-1019) polls usable() every 50ms; BondOutbound::
+   ensure_carriers (outbound.rs:101-216) dials all links, attaches, awaits
+   verified (188-191), spawns sweeper only after live>0 (212-214).
+
+Session sequencing: client->server seq0=OPEN, DATA from 1; server->client DATA
+from 0 (endpoint.rs:10-16). open_remote admits seq0 (1752-1761). Session IDs
+never reused (1566-1573). create_remote_session fires on ANY first frame for an
+unknown id on the server (1270-1274, 1532-1553) — DATA can arrive before OPEN
+across carriers; reorder restores order.
+
+================================================================================
+1. CAPABILITY EXCHANGE
+================================================================================
+1.1 Rejected carriers for the extension bytes (with legacy evidence):
+ (a) New Kind (e.g. 8=DataCompressed or 8=Capability): legacy decode_header
+     Err (frame.rs:215-220) -> carrier death (endpoint.rs:1113-1122). FATAL.
+ (b) VERSION bump to 2: legacy Err (209-214) -> carrier death. FATAL — the
+     peer cannot even reach a fallback path. Frozen VERSION=1 is REQUIRED,
+     not merely sufficient.
+ (c) HELLO payload trailing as primary channel: legacy-safe (daemon name =
+     from_utf8_lossy whole payload, daemon.rs:150; client ignores Hello,
+     endpoint.rs:1163) BUT poor: (i) carrier display name polluted with binary
+     on legacy status surfaces; (ii) daemon consumes first HELLO outside the
+     Endpoint (daemon.rs:144-151) so caps must be plumbed through handle_conn
+     before attach — extra plumbing vs Ping path which lives wholly in
+     Endpoint; (iii) HELLO repeats per respawn carrier (attach_carrier:924)
+     with no answer channel (server HELLO is written by its writer task
+     before any client offer on that carrier could be answered in-band);
+     (iv) HELLO is liveness/grouping only — prompt requires binding beyond
+     HELLO liveness (see 1.4 snapshot). Verdict: do not use as primary.
+ (d) OPEN payload trailing as SOLE channel: legacy-safe (decode_target
+     ignores trailing, frame.rs:344-346) and truly per-session, BUT no timely
+     answer: cumulative ACK for OPEN seq0 is payload-empty today
+     (endpoint.rs:1453-1460) and handle Ack ignores payload (1217-1233);
+     BondStream can write DATA immediately after open_remote returns
+     (outbound.rs:254-255) with no OPEN-ack gate. Gating poll_write on an
+     OPEN-ACK answer would add a second Pending reason entangled with the
+     E60 capacity reservation. Verdict: use OPEN trailing only as the session
+     BIND tag (1.4), not as negotiator.
+ (e) ACK payload trailing: legacy ignores payload (1217-1233) — safe, but ACK
+     is coalesced/delayed (ACK_COALESCE_FRAMES=8 / 20ms, 100-104; flush on
+     Ping/CLOSE, 1186,1242) and cumulative-ACK seq semantics would be abused
+     as a negotiation channel. Rejected for v1.
+ (f) PING/PONG trailing >= offset 16: legacy reads ts[0..8]+rate[8..16],
+     ignores rest, echoes verbatim (1164-1192, 1194-1212). S14 already proved
+     this extension shape in production (8->16 bytes). CHOSEN.
+
+1.2 Wire format (all inside existing Ping/Pong payloads, session=0, existing
+header; payload len ~32B << MAX_PAYLOAD):
+ PING payload := ts_ms u64 LE [0..8] | inbound_bps u64 LE [8..16] | ext [16..]
+ ext := magic "MTC1" (4B) | tag u8 | ver u8 (=1) | body
+   tag 1=OFFER (new client -> any server, in verify PING and sweeper PINGs)
+   tag 2=ACCEPT (new server -> client, ONLY as modified PONG echo, see below)
+   tag 3=DECLINE (new server -> client, ONLY as modified PONG echo)
+ OFFER body:  pref_codec u8 (0=none/auto,1=zstd,2=lz4)
+              caps_mask u8 (bit1=zstd, bit2=lz4 — client send/receive caps)
+              strength_pct u8 (0..100 slider, manual pref)
+              zstd_level u8 (already-clamped client ceiling, 1..=10)
+              lz4_min_saving u16 LE
+ ACCEPT body: status u8 (=0) | codec_up u8 | codec_down u8 |
+              zstd_level_up u8 | zstd_level_down u8 |
+              stored_only_up u8 | stored_only_down u8 | lz4_min_saving u16 LE
+              (codec 0 in a direction = that direction stays legacy-stored
+               without discriminator; v1 SHOULD set both directions equal —
+               prototype negotiate() is single-codec (lib.rs:106-121) — the
+               split fields reserve per-direction divergence for free.)
+ DECLINE body: reason u8 (1=server-disabled, 2=no-common-algorithm,
+              3=unsupported-ext-version)
+ Builders/parsers: pure fns in the new compression module (or endpoint.rs
+ ping-construction sites): build_ping_ext_*, parse_ping_ext(&[u8])->Option<Ext>
+ requiring len>=16+6 and magic match; malformed/unknown ext -> None -> treat
+ as legacy. NEVER an error: optional feature must not break a session
+ (FEASIBILITY-REPORT.md §7/§6.3 "unsupported => legacy behavior, never error";
+ INTERFACE §6.3 same).
+ CRITICAL: bytes 8..16 MUST remain a valid inbound_bps on offer pings (legacy
+ server stores it as deliver_bps, endpoint.rs:1170-1176). Client verify PING
+ today is 8 bytes (961-967): new offer ping = ts(8) + rate=0(8) + OFFER ext.
+ Rate 0 = "no report yet" -> scheduler probes at PROBE_BPS (359) — identical
+ outcome to today's 8-byte ping (deliver_bps untouched/0).
+
+1.3 Exchange flow (exact code points):
+ CLIENT attach (Endpoint::attach_carrier client branch, 952-971): if endpoint
+   bond-state is NotOffered and client request enabled (1.5), set state=Pending
+   under the state mutex, build verify ping payload = ts+0-rate+OFFER (instead
+   of 8-byte ts). OFF request => byte-identical legacy 8-byte ping.
+ SERVER Ping handler (1164-1192): after rate read (1170-1176) and ACK flush
+   (1186), parse ext. If tag==OFFER:
+     - compute Negotiated via production negotiate() = prototype
+       negotiate(client_pref, server_caps, manual_slider, envelope)
+       (lib.rs:106-121): intersection only; server caps from Endpoint config
+       (1.5); level = slider->envelope->clamp(1,10) (policy.rs via lib.rs:115);
+       stored_only from envelope (116). No common codec or server disabled ->
+       DECLINE (no state install).
+     - INSTALL endpoint bond-state = Negotiated(...) FIRST (first-wins, see
+       1.4) and ONLY THEN build pong_payload = payload[0..16] || ACCEPT ext
+       (preserving ts+rate so client RTT/rate semantics are unchanged).
+       This ordering is load-bearing (1.4 race note).
+     - If no OFFER ext (incl. legacy 8/16-byte pings): verbatim echo exactly
+       as today (1187). Legacy clients are completely untouched.
+ CLIENT Pong handler (1193-1212): parse ext BEFORE the verified store:
+     - ACCEPT: validate codec in offered caps_mask, levels <= offered ceiling,
+       status==0. Install bond-state=Negotiated (first-wins) under mutex,
+       THEN existing verified.store(true) (1208-1210). If invalid -> ignore
+       ext (treat as legacy echo), still verify carrier.
+     - DECLINE: set bond-state=Unsupported(reason); negotiated stays None;
+       still verify carrier (support is optional; connection must proceed).
+     - OFFER echo (tag==1 seen in a Pong): old server echoed our offer
+       verbatim — it does not understand ext. Set bond-state=
+       Unsupported(LegacyEcho) if still None/Pending. Definitive from the
+       first PONG on any carrier (all carriers terminate at the same daemon
+       Endpoint per bond, daemon.rs:153-159). No timeout wait added.
+     - no ext: legacy path unchanged.
+ CLIENT sweeper pings (2593-2596, ts+rate16 today): append OFFER ext while
+   state==Pending (idempotent re-offer every 1s covers a lost PONG); after
+   Negotiated/Unsupported install, append nothing (legacy 16B ping) — server
+   Ping handler then takes the verbatim-echo branch. NOTE the sweeper is
+   shared client/server code (sweeper_task 2482+): gate ext append on
+   !is_server && client-request-enabled && state==Pending.
+ SERVER sweeper pings: remain legacy 16B in v1 (no unsolicited advertise ext).
+   The PONG-answer is the only ACCEPT channel; this prevents installing
+   negotiated state frommere advertisement/liveness (prompt requirement).
+ Respawn carriers (respawn_carrier 2427-2478 -> attach_carrier replace_idx ->
+   verify ping): re-offer happens naturally; server re-answers identical
+   ACCEPT (deterministic from static caps + same offer); client first-wins
+   install ignores duplicates. Conflicting later ACCEPT (server restarted
+   mid-bond is impossible without carrier/bond death: daemon process restart
+   kills carriers; bond_id is per-BondOutbound hash outbound.rs:72-84, server
+   Endpoint lives in BondTable until GC/idle daemon.rs:496-514) -> ignore +
+   trace log.
+
+1.4 Binding negotiation to the established session (not HELLO liveness):
+ Bond-state lives on Endpoint: `compression: Mutex<CompressionBondState>`
+   enum { NotOffered, Pending, Negotiated(Negotiated), Unsupported(u8) }.
+   Endpoint::server starts NotOffered (server caps stored separately,
+   immutable config field). Endpoint::client starts NotOffered.
+ Session snapshot (THE binding): Session::new (615-638) gains immutable fields
+   `negotiated: Option<Negotiated>` (Copy) taken under the bond-state mutex at
+   creation: open_local_session (1563-1580, client) and create_remote_session
+   (1532-1553, server, fired by first frame of a session 1270-1274). Snapshot
+   is NEVER mutated for the life of the Session object. Decode/encode branch
+   ONLY on session.negotiated (section 2/3), never on live endpoint state.
+   Liveness (HELLO/verified) only makes carriers schedulable (usable(),
+   291-293); it cannot create a negotiated session — only an ACCEPT/DECLINE
+   processed in the Pong handler (client) or an OFFER processed in the Ping
+   handler (server) installs bond-state, and only sessions created after
+   install snapshot Some(_). Sessions created during Pending snapshot None
+   and stay legacy for life (safe degradation, status reports Pending->
+   may resolve to Negotiated for FUTURE sessions; reconnect guidance in UI).
+ Race proof: client installs Negotiated BEFORE verified.store(true)
+   (Pong handler order above); await_verified polls usable() (1002-1019) so
+   ensure_carriers (outbound.rs:188-191) can only return after install;
+   open_local_session therefore snapshots Some. Server installs BEFORE
+   enqueueing ACCEPT Pong on the same handler invocation, so any session
+   the client opens afterwards snapshots Some on the server too. A session
+   whose DATA beats OPEN across carriers still snapshots at
+   create_remote_session on that first frame — endpoint state already final.
+ OPEN bind tag (defense-in-depth + early fail): open_remote payload :=
+   encode_target(target) || bind, bind = "MTB1"(4B) | codec_id u8 (session
+   snapshot send-codec or 0) | level u8. Legacy server: decode_target stops
+   after port (frame.rs:344-346) -> ignores bind, session proceeds legacy.
+   New server OPEN branch (1349-1387): after decode_target Ok, compute
+   target_len = encode_target(&target).len(), parse trailing bind if magic
+   matches. If bind present and bind.codec != session snapshot codec ->
+   terminal startup failure via existing handoff_failed path (warn +
+   handoff_failed=true at 1362 pattern; finish_close(Error,notify) at
+   1476-1479) BEFORE Opened is queued/dialed — honest early error instead
+   of mid-stream decode failure after target received a prefix. If bind
+   absent (legacy client): no check, snapshot must be None already
+   (legacy client never offered -> server never installed -> consistent).
+   Mismatch is impossible in correct flow by the install-before-answer
+   ordering above; the tag converts any residual race into a cheap startup
+   error on a session that has carried no app bytes yet.
+
+1.5 Fallback: new client ON vs old server.
+ First verify PONG echoes OFFER verbatim -> client marks Unsupported
+ (LegacyEcho), negotiated stays None FOREVER for this bond. Every session
+ snapshots None -> encode emits raw payload with NO discriminator ->
+ byte-identical legacy frames (Frame::encode_session_borrowed unchanged,
+ wire-identical test frame.rs:391-403 applies). Session proceeds normally;
+ status = "server unsupported -> legacy uncompressed" (FEASIBILITY §1/§7;
+ INTERFACE §6.3). Manual prefs are NEVER rewritten (INTERFACE §6.4;
+ prototype negotiate fallback lib.rs:119 Negotiated::legacy()).
+ New client vs new server DECLINE (disabled/no-common): same stored path,
+   status distinguishes reason. New server vs old client: 8-byte verify ping
+   -> no ext -> verbatim echo (1187); sweeper 16B pings read rate only;
+   old client DATA -> server sessions snapshot None (no offer ever arrived)
+   -> delivered raw; server DOWN direction snapshots None -> send_data emits
+   raw (no discriminator). Symmetric legacy.
+ OFF (default) both ends: NotOffered, 8B verify ping, 16B sweeper pings,
+   raw DATA — zero wire difference from today. This is the default path and
+   must be covered by existing integration tests unmodified.
+
+1.6 Server-side permission input point (what exists today):
+ NONE. mt-merge-server binary (bin/mt_merge_server.rs:15-55) parses ONLY
+ --listen; daemon::serve(listen, shutdown) (daemon.rs:93) takes no options;
+ Endpoint::server(bond_id) (851-875) hardcodes Balanced, no caps;
+ handle_conn creates it at daemon.rs:161. Callers of serve(): binary (55),
+ tests/e2e_real_xray.rs:355, src/real_service.rs:3325 (test daemon).
+ Required addition (smallest existing-idiom change):
+   - bin/mt_merge_server.rs: --compression {off|auto|zstd|lz4} (default off)
+     parsed exactly like --listen (19-26), plus optional
+     MT_COMPRESSION env fallback read in main if flag absent.
+   - daemon::serve(listen, shutdown, server_caps: ServerCompressionCaps)
+     with serve() kept as OFF-default wrapper for existing callers/tests.
+   - Endpoint::server_with_caps(bond_id, caps) (server() = wrapper OFF);
+     caps stored immutable on Endpoint; handle_conn passes caps at
+     daemon.rs:161 creation (BondEntry 83-87 unchanged).
+   - Server install logic in Ping handler reads caps: disabled -> DECLINE(1);
+     enabled caps list = intersection source for negotiate().
+ Client-side input point (for completeness — settings track owns fields):
+   SettingsView has NO compression fields today (grep: none). Entry point is
+   connect_flow reading settings fresh (real_service.rs:1061) and the single
+   BondOutbound::with_policy construction (1164). Add request param there ->
+   BondOutbound::with_policy_and_compression(...) -> Endpoint::
+   client_with_policy(..., client_request) (813-842). Endpoint constructors
+   gain the param; existing with_policy/new keep OFF defaults.
+
+================================================================================
+2. DATA FRAMING WHEN NEGOTIATED
+================================================================================
+2.1 Chosen: 1-byte payload-local discriminator inside the DATA payload.
+ Production frame payload (Kind::Data unchanged) :=
+   negotiated session: [codec_id u8][encoded block]
+     0 = stored/raw (bypass or stored_only; block = original bytes verbatim)
+     1 = zstd block      2 = lz4 block
+   legacy/OFF session (snapshot None): payload = original bytes, NO byte added
+     (byte-identical to today — proven by frame.rs wire-identical test 391-403).
+ This is prototype Block{id,data} (lib.rs:132-150) flattened into the frame:
+ id first byte, data = rest. overhead() = 1 (148). Per-block independent: no
+ cross-block dictionary/state; zstd bulk::compress per block (168), lz4_flex
+ compress_prepend_size per block (170); test independent_blocks_no_dictionary
+ (lib.rs:496-504). Any block decodes alone -> reorder/replay-safe (INTERFACE
+ §4.1 gate: codec byte IN the block, independently decodable, raw=0).
+2.2 Rejected: Kind bits / new Kinds. Kind is a full u8 matched exactly in
+ from_u8 (frame.rs:63-76) and exhaustively in handle_frame (1162). Any new
+ value (8, or 0x83-style bit packing) is "unknown kind" to legacy ->
+ InvalidData (215-220) -> carrier death (1113-1122). Also breaks the
+ one-fixed-header stateless decode model (frame.rs:1-6). REJECTED outright.
+2.3 Original/encoded length fields: NOT needed, do not add.
+ - Encoded boundary = frame header length field (bytes 20..24, frame.rs:16)
+   which already delimits payload incl. discriminator. Decoder receives
+   exactly payload[1..].
+ - Original length is self-describing inside each codec block: zstd frame
+   header carries content size; prototype decodes with hard cap
+   decompress(data, cap) (lib.rs:224-228). LZ4 (lz4_flex) prepends u32 LE
+   original size (170); prototype validates declared <= cap BEFORE allocating
+   (238-246). Stored: original = payload-1 by construction.
+ - An explicit u16/u32 orig_len would duplicate codec-internal lengths and
+   add a mismatch surface (declared vs actual) for zero safety gain: cap
+   overflow already fails closed (TooLarge|Corrupt both terminal, §3.3).
+ FROZEN HEADER VERDICT: SUFFICIENT — provided (i) capability rides Ping/Pong
+ trailing (existing kinds), (ii) discriminator is payload-local, (iii) chunk
+ cap adjustment in 2.4. Header carries everything framing needs: kind=Data,
+ seq (per-direction logical sequence, unchanged), length (encoded bytes).
+ No VERSION change (would be fatal, §1.1b), no header growth (24B stays).
+2.4 THE MAX_PAYLOAD TRAP (must-fix in integration, R2):
+ decode_header rejects payload > 16384 (frame.rs:227-231). A negotiated
+ stored block from a 16384-byte logical chunk frames to 16385 -> peer rejects
+ -> carrier death (even new-vs-new). Therefore in negotiated sessions the
+ LOGICAL chunk cap is MAX_PAYLOAD - 1 = 16383:
+   - BondStream::poll_write clamp n = buf.len().min(effective_chunk_max)
+     replaces outbound.rs:410 constant clamp (session snapshot read; §3.1).
+   - Endpoint::send_data split (1763-1783) uses effective chunk per session
+     (daemon down pump reads up to 16384 into its buf, daemon.rs:414; send_data
+     re-splits 16383+1 — correct, one tiny trailing frame worst case).
+   - Prototype MAX_BLOCK_OUT stays 16384 (lib.rs:17) as decoder cap; sender
+     never emits logical >16383 negotiated, <=16384 legacy. No conflict.
+   - accept_with_slot/accept_parked/send_tracked_slice: debug_assert framed
+     payload len <= MAX_PAYLOAD after discriminator prepend.
+2.5 Stored representation overhead accounting:
+ - Negotiated stored frame: +1B vs raw (discriminator). Compressed candidate
+   charged identically in bypass math: prototype needed = compressed.len()
+   + 1 + min_saving > payload.len() -> store (lib.rs:180-188). Zstd
+   min_saving=1, LZ4 = slider-derived lz4_min_saving (176-179).
+ - Size gate: payload < MIN_COMPRESS_BLOCK=256 -> always stored (lib.rs:19,
+   161-163). stored_only (CPU envelope) -> stored (161-162). No codec
+   (snapshot None is NOT this path — None sessions emit no discriminator at
+   all, §2.1) — encode_block's codec==None->stored branch (164-166) applies
+   only to a negotiated-but-codec-less direction config if ACCEPT sets
+   codec=0 for one direction; that direction frames [0][raw] (+1B) OR should
+   be represented as snapshot-direction None? DESIGN CHOICE: use per-direction
+   Option<CodecKind> in production Negotiated; encoder branch: dir codec
+   None -> emit RAW WITHOUT discriminator and decoder dir None -> deliver
+   payload as-is. (Avoids paying +1B for a direction that never compresses,
+   and keeps "no discriminator" == "legacy bytes" invariant per direction.)
+   The 1-byte-discriminator-always variant (INTERFACE §6.2 note) is also
+   safe; pick the per-direction-None variant and pin it in tests (§5).
+ - Telemetry metadata_bytes counts discriminator (+codec internal headers
+   already inside compressed.len()).
+2.6 What is NEVER compressed: OPEN (seq0 target+bind, sec.1.4), CLOSE (1B),
+ ACK (empty), PING/PONG (ts/rate/ext above). Only Kind::Data payloads in
+ sessions whose snapshot has a send-direction codec. First server-side
+ in-order payload is Opened, not Data (1349-1387) — discriminator logic lives
+ exclusively in the else/Data branch (§3.3).
+
+================================================================================
+3. ADMISSION INTEGRATION (send), REPLAY, ACCOUNTING, DECODE (receive)
+================================================================================
+3.1 Send path A — BondStream poll_write (client app writes; E60 contract):
+ Current chain: BondStream::poll_write (outbound.rs:387-418) clamps
+ n=min(buf.len,MAX_PAYLOAD) (410), calls endpoint.poll_accept_frame(session,
+ &mut pending_capacity, cx, &buf[..n]) (413), returns Ready(Ok(n)) (414).
+ poll_accept_frame (endpoint.rs:1804-1862) has two phases:
+   WAITING: PendingCapacity fut (193-195) owns ONLY a cloned tx + reserve_owned
+   permit future (1833-1845); no payload, no seq (1846-1855). Poll::Pending
+   returns at 1855 with reservation stored in BondStream.pending_capacity
+   (outbound.rs:308-313). Dropping it (flush 420-429, shutdown 431-447,
+   Drop 450-463, discard_pending_capacity 338-340) commits nothing.
+   ACCEPTANCE (single Ready poll): slot ready -> accept_with_slot (1859);
+   no carrier/death-storm -> accept_parked (1828-1829, 1861).
+ accept_with_slot (1869-1890): admit_seq (1875) -> encode_session_borrowed
+   (1876-1877) -> track_unconfirmed clone into replay map (1878) -> charge
+   queued/assigned (1882-1887) -> permit.send (1888).
+ accept_parked (1894-1906): closed check -> admit_seq (1902) -> encode (1903)
+   -> park_frame (1905; cap logic 1681-1709, claim_close+finish_close Error).
+ REQUIRED insertion (compress exactly once, only in the Ready poll):
+   In accept_with_slot AND accept_parked, BEFORE admit_seq:
+     framed = encode_block(payload, &session.send_cfg_snapshot()) mapped to
+              wire payload: if dir codec None -> payload.to_vec() (legacy);
+              else [id]||block.data (prototype Block, lib.rs:157-193).
+              Map any encode error (prototype BlockError::Corrupt from zstd
+              at 169) to STORED fallback [0]||payload (counted bypass reason
+              encode_error) — compression is an optimisation; an encoder
+              hiccup must never fail or stall the app write. TooLarge is
+              impossible after the §2.4 clamp (assert instead).
+     seq = admit_seq(session)?   // (1730-1736: admission-lock, bails if sealed)
+     bytes = encode_session_borrowed(Data, bond, session.id, seq, &framed)
+     ... rest unchanged (track_unconfirmed, charges, permit.send / park).
+   Why encode-before-admit: encode-first means a failed/late admission (sealed
+   by racing half_close claim_close 1717-1724 / seal_boundary 1741-1749)
+   consumes NO sequence and drops the reserved permit (slot dropped on Err;
+   caller gets Ready(Err) via poll_write 415 — never silent success, cf.
+   F3 closed check 1815-1821). Admit-first would gap the sequence on any
+   encode error path.
+   Cancellation contract preserved verbatim: compression runs ONLY inside the
+   poll that returns Ready, synchronously, on the caller's current buffer.
+   While Pending, NOTHING is compressed, copied, or retained (PendingCapacity
+   stays payload-free, 187-195 doc). A cancelled pending write followed by a
+   shorter buffer re-evaluates the new buffer at its own Ready poll. No work
+   is parked across Pending; no async compression task (which would need to
+   retain caller bytes — forbidden by E60 design, outbound.rs:402-409).
+   Locks during compress: NONE held. Sequence: pick_carrier's RwLock read is
+   released when it returns Arc<Carrier> (2192-2230); session snapshot is an
+   immutable Copy field (no lock); encode precedes admit_seq (admission
+   Mutex), track_unconfirmed (unacked Mutex, 180-184) and any carrier charge.
+   Compression CPU (bounded: <=16383B in, level<=10, window<=32KiB) executes
+   lock-free in the caller's poll. NOTE residual risk R?: synchronous CPU in
+   poll_write blocks the executor worker for the encode duration (~sub-ms to
+   few ms at capped levels, E71); accepted by design (async offload would
+   violate the no-retained-buffer contract) and bounded by level cap +
+   stored_only envelope. Same for send_data path below.
+   Return count: UNCHANGED semantics — poll_write returns n = ORIGINAL bytes
+   of this poll's buffer prefix (outbound.rs:410-414), where n clamp becomes
+   effective_chunk_max(session) (§2.4: 16383 negotiated / 16384 legacy).
+   Compressed size never leaks into the AsyncWrite count. Empty write ->
+   Ok(0) before any of this (399-401, 1811-1814).
+3.2 Send path B — daemon downstream + OPEN (async fns, no poll contract):
+ Endpoint::send_data (1764-1783): splits into <=MAX_PAYLOAD chunks (1774),
+ admit_seq per chunk (1775), send_tracked_slice(session,Data,seq,&slice)
+ (1778; encodes borrowed once 1632, clones once for replay map 1637-1644).
+ Change: chunk size = effective_chunk_max(session); per chunk
+   framed_owned = encode_block(slice, send_cfg) -> wire payload (§3.1);
+   THEN admit_seq; then send_tracked_slice(..., &framed_owned).
+ (send_tracked_slice re-encodes header around owned framed payload — one
+ extra copy of the small compressed block vs legacy slice path; acceptable,
+ note in perf review. NOT via send_tracked(Vec) shim 1610-1618 if avoidable.)
+ open_remote (1752-1761): payload = encode_target || bind (§1.4); NEVER
+ compressed; send_tracked unchanged otherwise.
+3.3 Replay map — stores encoded bytes unchanged (zero changes needed):
+ track_unconfirmed (180-185) stores (carrier idx, generation, Vec<u8>) where
+ bytes = FULL encoded frame (header+framed payload). replay_stranded
+ (2358-2424) removes and resends bytes.clone() verbatim on a new carrier
+ (2407-2415) or re-parks PARKED_CARRIER (2417-2421) — it never re-encodes,
+ never re-compresses. Park path park_frame (1681-1709) same. Cumulative ACK
+ retirement (1226-1229) and confirmed_through frontier (668-670, acknowledge
+ 659-665) are seq-based, codec-agnostic. Compress-once-at-admission +
+ replay-identical-by-storage is exactly prototype stored_block_replay test
+ (lib.rs:481-493) and INTERFACE §4.2.1-2. Telemetry counts once at admission
+ (§4), replay never recounts (INTERFACE §8.3).
+3.4 Carrier/backlog accounting — what is charged where (audit):
+ CHARGED ON ENCODED (physical) BYTES — correct, keep unchanged:
+   - Carrier.queued / assigned: send_bytes charges bytes.len() pre-send
+     (2249-2254); accept_with_slot charges framed bytes.len() (1882-1887);
+     writer_task decrements queued by batch wire total (1070,1083) and credits
+     bytes_up (1085). Scheduler scores (carrier_score/ecf 325-339, pick
+     394-505) and sweeper EWMA differencing of assigned/bytes_down (2555-2568)
+     therefore see PHYSICAL compressed rates — desired (capacity-proportional
+     spreading on what the wire actually carries). PRIORITY_QUEUE_HIGH_WATER
+     512KiB (354) likewise physical. No change.
+   - WRITER_QUEUE=256 channel slots/carrier (65, 900): poll_accept reservation
+     is per-FRAME (reserve_owned 1834). Compressed frames occupy one slot with
+     fewer bytes: backpressure now binds at 256 frames of logical data
+     (~4MiB logical/carrier max) — same frame-count semantics as legacy. OK.
+   - PARKED_FRAME_CAP=1024 (135): park_frame counts parked FRAMES
+     (1687-1690), not bytes; comment bounds ≈1024×MAX_PAYLOAD≈16MiB (128-134,
+     1696-1699). Negotiated framed payload <=16384 still (header+disc+block
+     <=16384+24 by §2.4 clamp), so the byte bound is unchanged; logical bytes
+     parked shrink slightly. No change needed; update comment if quoted.
+   - reader_task bytes_down += frame.wire_len() (1125-1129): physical. Keep.
+ CHARGED ON DECODED (logical) BYTES — MUST CHANGE at delivery (§3.5):
+   - Session.backlog (548): added payload.len() at delivery (1390), subtracted
+     by account_read(n) in BondStream::poll_read (outbound.rs:359) and daemon
+     up-pump (daemon.rs:293,362). Sweeper closes session Error when
+     backlog > APP_BACKLOG_CAP 16MiB (2639-2641). With compression, delivery
+     len = decoded len; encoded len would under-subtract forever (fetch_sub
+     wrap, 673-675) -> false Error close + wrapped counter. Fix at §3.5 point.
+   - ReorderBuffer.buffered (reorder.rs:43,104,115-119): counts ENCODED
+     payload bytes buffered past expected seq; cap REORDER_CAP 16MiB (55);
+     would_overflow probe (85-87) + insert (92-121) + session_inbound pause
+     loop (1326-1474). This bounds MEMORY HELD (encoded Vecs in buf) — keep
+     encoded accounting inside reorder.rs unchanged. Logical expansion is
+     bounded downstream by backlog cap on decoded bytes + per-block decode
+     cap 16384 (a 16MiB encoded reorder backlog can decode to at most
+     frames×16384 logical ≈ same order since each frame >=1B discriminator
+     +codec frame; worst theoretical ratio is codec-bounded per block by
+     cap×frames — backlog sweeper is the backstop, unchanged semantics).
+3.5 Receive path — decode placement + ACK correctness (CRITICAL):
+ Current session_inbound (1266-1488) under ONE reorder-lock scope (1321-1468):
+   would_overflow probe (1326) -> reorder.insert(seq,payload) (1338) ->
+   for payload in delivered.0 (1346): OPEN branch decode_target+Opened send
+   (1349-1387) or Data branch backlog+=len + Inbound::Data(payload) send
+   (1388-1413) -> last_progress (1421-1423) -> ACK from reorder.expected()
+   (1426-1465: ack_seq=expected-1, coalescer pending or flush_now bytes) ->
+   lock released -> handoff_failed/overflow handling (1476-1483) ->
+   schedule_bytes(ack) (1484-1486).
+ Duplicates are dropped INSIDE insert (seq<expected or buffered dup keeps
+ first copy, reorder.rs:93-114) BEFORE delivery — decode-after-insert thus
+ decodes each logical block exactly once after dedup (INTERFACE §4.2.3).
+ REQUIRED change — decode in the Data delivery branch, BEFORE
+ backlog/channel-send and BEFORE the ACK computation, still under the reorder
+ guard (decode is pure sync CPU, no await, no locks taken inside codec):
+   else-branch per payload (replacing 1389-1391):
+     decoded = match decode_wire_payload(&payload, &session.negotiated_recv_cfg())
+       Ok(v) => v,   // dir None -> payload as-is (legacy, no strip)
+                     // dir Some -> strip id, decode_block gate (lib.rs:202-256):
+                     //   id0 stored ok; id matches negotiated codec ok;
+                     //   wrong/unnegotiated codec -> UnsupportedForNegotiation;
+                     //   unknown id -> UnknownCodec; corrupt/oversize -> Corrupt/
+                     //   TooLarge (all BlockError, lib.rs:36-41). Caps clamped
+                     //   to MAX_BLOCK_OUT internally (207); zstd window_log_max
+                     //   15 (222); lz4 declared-size precheck (241-246).
+       Err(e) => { handoff_failed = true; trace warn(session,error);
+                   break; }   // same shape as malformed-OPEN arm (1352-1364)
+     len = decoded.len(); session.backlog.fetch_add(len); send Inbound::Data(decoded)
+   Existing handoff_failed tail machinery then does exactly the right thing:
+   session.closed.store(true) is set UNDER the lock before break (1415-1420,
+   comment: "insert advanced expected... claim the error close before another
+   reader can ACK that frontier") — reuse verbatim: on decode failure also
+   set closed=true under guard, break delivery loop, SKIP ACK computation
+   (ack_bytes_opt stays None because break exits before 1426 block... verify:
+   handoff_failed break at 1402/1419 exits for-loop then `if handoff_failed
+   { ...; break; }` at 1415-1420 breaks the outer loop — ACK block 1424-1465
+   is after that if, unreachable. CONFIRM in implementation diff.)
+   After lock: finish_close(Error, notify_peer=true) (1476-1479) — terminal,
+   honest session error (FEASIBILITY §10 "decompression failure = fatal honest
+   session error"; E72 scope item 1). Peer gets CLOSE(Error): its
+   handle_frame Close arm (1256-1259) close_session(Error,false) reaps its
+   half; its flush_then_close converts unconfirmed tail to Error anyway
+   (2074-2078). Local consumer gets Inbound::Eof(Error) from finish_close
+   (1952): BondStream poll_read -> ConnectionReset eof_error (outbound.rs:
+   363-368); daemon up-pump: non-Eof reason -> abort_target RST + forget
+   (daemon.rs:330-337) — truncated stream never looks clean to the target.
+   Valid prefix delivered earlier IN THE SAME delivered run (iterations
+   before the corrupt one) already queued to inbound_tx — correct in-order
+   prefix, then Eof(Error) aborts. Never deliver corrupt/later payloads.
+ ACK-must-not-advance proof: ack_seq derives solely from reorder.expected()
+   (1426-1430) which insert() already advanced past the corrupt seq. Three
+   barriers prevent that advance reaching the peer: (1) ack computation is
+   skipped on handoff_failed (above); (2) ack_coalesce.pending is only set in
+   that skipped block (1447) or flush paths read pending (1492-1503) — a
+   PRIOR pending ACK from earlier good frames may still flush via Ping
+   handler flush_all_pending_acks (1186) / Close flush (1242) but its seq is
+   <= last good seq < corrupt seq (monotonic coalescer, 577-584) — safe;
+   (3) session.closed=true under guard makes concurrent session_inbound
+   return at 1323-1325 and session_of still resolves during finish_close
+   flush window, but Close(Error) to peer supersedes any tail ACK race —
+   peer close_session is idempotent first-claim (1935-1938 claim_close).
+   Sender-side half-close flush waits confirmed_through >= boundary
+   (2034-2066): corrupt seq never confirms, flush expires to Error
+   CLOSE (2074-2078) — never a false clean EOF. REQUIRED test (§5).
+ ALTERNATIVES REJECTED: decode in consumer (BondStream::poll_read
+   outbound.rs:343-385 / daemon session_pump up-loop daemon.rs:284-409)
+   — ACK already computed+schedulable at delivery (1484-1486) before consumer
+   runs; sender could retire replay entries and half-close-complete cleanly
+   over undecodable data. Decode pre-insert (before reorder) — decodes
+   duplicates (pre-dedup) wasted + wrong: a buffered future frame decoded
+   early then reordered is fine functionally but corrupt future frame would
+   need error deferral until its seq becomes deliverable; complexity + the
+   overflow-pause loop (1311-1474) holds the ENCODED payload across sleeps
+   (1290) — decoding before the loop would hold decoded bytes in the reader
+   task instead; rejected in favour of post-insert decode (bounded CPU under
+   per-session lock; other sessions' readers unaffected; same-session other
+   carriers block briefly on reorder lock — no await held, no deadlock:
+   decode_block takes no locks).
+ Lock-hold note: reorder -> last_progress -> ack_coalesce hierarchy (1318-
+ 1320) unchanged; decode adds CPU inside reorder guard but takes no locks,
+   sends on unbounded channel only (1320 rationale still holds: send never
+   awaits). Document in code + test with concurrent carriers (§5).
+3.6 OPEN/Data-before-OPEN ordering interplay: decode only in Data branch;
+ OPEN first-delivery identity tracked by opened_delivered (552,1349,1387)
+ unchanged. A compressed DATA seq1 delivered in same run after OPEN in same
+ insert batch (reorder.rs:98-108 drain) decodes normally. DATA-before-OPEN
+ at daemon pump (daemon.rs:228-237 terminal Error) unchanged — decode never
+ precedes Opened delivery to the pump because reorder delivers OPEN first in
+ seq order and Data branch only runs after opened_delivered (server) — on
+ client (is_server=false) OPEN never arrives, all payloads are Data branch.
+
+================================================================================
+4. EFFECTIVE-STATE DISTINCTIONS -> CODE LOCATIONS
+================================================================================
+Production Negotiated (adapted from prototype lib.rs:64-72,101-121; add
+per-direction cfgs per sections 1.2/2.5): { codec_up, codec_down:
+Option<CodecKind>, zstd_level_up/down clamped 1..=10, stored_only_up/down,
+lz4_min_saving }. CodecKind {Zstd=1, Lz4=2} (lib.rs:29-33).
+ #  State            Meaning                                   Code location(s)
+ 1  Requested        User/settings intent, pre-negotiation.    SettingsView fields (NEW, mt-service; E70 sec.7.1 serde-default OFF/auto/50; none exist today) -> real_service connect_flow read (1061) -> BondOutbound request field (NEW param at 1164 site) -> Endpoint client_request (813-842 ctor). GUI derives requested purely from settings (INTERFACE 3.3). Never rewritten by negotiation failure (lib.rs:119).
+ 2  Pending          Offer sent, no ACCEPT/DECLINE yet.         Endpoint bond-state = Pending (set in attach_carrier client branch 952-971 when offer ping built; sec.1.3). Sessions snapshot None meanwhile. Sweeper re-offers (2593-2596 ext append gated on Pending). Status reports "negotiating" (INTERFACE 3.3) - never Active before acceptance processed.
+ 3  Negotiated       Bond-state installed (ACCEPT on client /   Client: Pong handler install-before-verified (sec.1.3, cf. 1193-1212). Server: Ping handler install-before-PONG-send (sec.1.3, cf. 1164-1192). negotiate() pure fn (lib.rs:106-121): Some(k) iff k in server_caps else legacy; level via policy::effective_zstd_level (lib.rs:115) clamped MAX_ZSTD_LEVEL=10 (lib.rs:23,168); ceiling re-clamped at encode (lib.rs:168) so hand-built states cannot widen.
+ 4  Unsupported       Terminal-for-this-bond legacy.            Bond-state=Unsupported(reason): DECLINE(1 disabled|2 no-common|3 bad-ver) from Pong parse; LegacyEcho when Pong ext tag==OFFER echoed (sec.1.3). Also per-connection mode (no bond endpoint pair - FEASIBILITY sec.7, INTERFACE 6.1) and snapshot-None sessions on a Pending bond pre-resolution. Status copy per INTERFACE 6.3; session proceeds stored/raw, never error.
+ 5  Policy            Reconnect-bound inputs (mode/algorithm/   INTERFACE 3.2 table; set_settings dataplane_changed precedent (real_service.rs:2156-2161 per INTERFACE 0.5). Production hook: settings-change -> disconnect/reconnect (service track); protocol side: new BondOutbound=bond_id hash (outbound.rs:72-84) = new Endpoint = fresh negotiation. In-flight replay across reconnect impossible (new bond).
+ 6  Stored-only       Negotiated codec Some, but stored_only   Snapshot field from negotiate() env.stored_only (lib.rs:116; envelope(95pct CPU)->stored_only test lib.rs:332-347). Encode: stored_only -> id0 always (lib.rs:161-162). Decode: still accepts id0 AND (codec-matching) compressed ids - decode_block never tests stored_only (lib.rs:202-256): receiver lenient, sender strict.
+                      initial=true (CPU envelope at negotiate
+                      time) OR adaptive decision per block.
+ 7  Effective OFF     No compression processing on wire for a   (a) snapshot None (legacy/pending/unsupported session): NO discriminator, payload verbatim (sec.2.1) - byte-identical. (b) snapshot Some(dir codec) but every block bypasses (size<256 lib.rs:161, no-saving lib.rs:186-188): frames [0]||raw (+1B), decode strips id0. Telemetry bypass counters by reason (INTERFACE 5.1/8.2). Distinguish (a) vs (b): (a) negotiated=None; (b) negotiated=Some, compressed_blocks=0.
+                      session/direction. Two sub-cases.
+ Session snapshot field `negotiated` (sec.1.4) is the single source for
+ encode-branch (send cfg), decode-branch (recv cfg), effective_chunk_max
+ (sec.2.4), OPEN bind codec (sec.1.4), and telemetry algorithm/strength
+ display. Endpoint bond-state is consulted ONLY at Session::new (1563-1580,
+ 1532-1553) and in Ping/Pong handlers (1164-1212). Nowhere else - grep-audit.
+ Adaptive note (optional v1): per-session AtomicBool stored_only + AtomicU8
+ send_level initialised from snapshot; moves stored<->compressed and level
+ within envelope are sender-local per-block (INTERFACE 3.2 immediate class).
+ Codec/level-ceiling in snapshot stay immutable either way.
+
+================================================================================
+5. TEST PLAN - E72 matrix mapped to existing harness
+================================================================================
+No section-27 text exists in the checkpoint trees searched (E72 draft prompt
+EXECUTION-72-PROMPT.md:31-61 has Validation + entry (e) only). Matrix below =
+E72-prompt Validation items + entry-(e) in-situ requirements, each mapped to a
+NAMED existing harness.
+Existing harnesses: (H1) outbound.rs gated-queue tests - GatedStream/
+GatedBond/gated_bond/fill_queue/release_gate/wire_contains/data_payloads
+(519-673), cancellation trio (675-832), repeated-poll (834-878), partial-
+acceptance (886-921), termination-while-pending (923-964), real-waker
+(966-1029). (H2) endpoint.rs unit tests - poll_accept_frame direct (3792+),
+track/ACK/flush tests (~3300-3986). (H3) daemon.rs ordering_probe (517-1187) -
+read_ordering_probe duplex feeder (538-542,1147-1154), wait_removed
+(736-744), pump tests. (H4) crates/mt-bond/tests/integration.rs - spawn_daemon
+(61), spawn_echo (79), bond_links (153), echo_roundtrip_1mib_two_carriers
+(187), concurrent_sessions (228), carrier_death (268), simultaneous_death
+(502), healthy_close (948), final_data_eof_ordering (1031),
+response_after_request_eof (1095), refused_target (874). (H5) frame.rs unit
+tests (349-498) + reorder.rs tests (124-248). (H6) prototype lib.rs tests
+(290-505) - port into production compression module.
+
+ T1 OFF byte-identical (default path, both dirs):
+   H5 wire-identical pattern (frame.rs:391-403) + H4 echo_roundtrip (187)
+   UNCHANGED must pass; add capture assert: Ping ext absent (8B verify, 16B
+   sweep), DATA payloads == app bytes (H1 data_payloads helper 655-666).
+ T2 Negotiated round-trip compressible (both dirs, zstd + lz4):
+   H4 new echo_compressed_roundtrip (spawn_daemon with caps sec.1.6; client
+   BondOutbound request ON): 1MiB text echo == sent; capture wire via
+   H1-style gated carrier assert id bytes 1|2 seen, payloads < logical.
+   Unit: H6 roundtrip_all_codecs (291-298) + incompressible_and_small_are_
+   stored (301-307) ported.
+ T3 Legacy fallback new-client-ON vs old-server (echo-offer):
+   H4 with serve() OFF-default daemon (spawn_daemon unchanged 61-77):
+   echo_roundtrip passes; client bond-state==Unsupported(LegacyEcho);
+   captured DATA payloads raw (no discriminator) - H1 data_payloads.
+   Mirror: old-client frames (raw DATA via H3 reader feeder + 8B ping) into
+   NEW server Endpoint (caps on): delivered raw, bond-state stays
+   NotOffered, no ACCEPT ever sent (assert Pong payload == 8B ping).
+ T4 Cancellation-during-pending WITH compression ON (entry (e) core):
+   H1 clones with negotiated session: cancelled_write_then_shorter_buffer
+   (681), _then_flush (754), _then_shutdown_seals_only_accepted (792),
+   repeated_polling (837), partial_acceptance (890; expect 16383 prefix when
+   negotiated), session_termination_while_pending (928), real_waker (972 -
+   real executor park completes via wakeup, no manual repoll). Assertions:
+   wire contains only accepted decoded bytes exactly once; seqs contiguous
+   (740-746 pattern); outstanding_frames unchanged by cancelled op (780-784).
+ T5 Replay across carrier death sends STORED encoded block (never re-encode):
+   H4 carrier_death (268) + simultaneous_death (502) with compression ON,
+   compressible payload: echo == sent exactly; H2 replay_stranded unit:
+   capture frame bytes pre-death == bytes post-replay (byte-identical,
+   H6 stored_block_replay_needs_no_reencode 482-493 pattern).
+ T6 ACK must not advance over undecodable DATA:
+   H3/H2: feed via read_ordering_probe (1147-1154): OPEN + corrupt DATA
+   (truncated zstd / unknown id 9 / wrong-codec id / oversize declared lz4 -
+   H6 corrupt cases 435-460,378-432) -> assert: no Inbound::Data for corrupt
+   seq, consumer gets Eof(Error), session reaped (wait_removed 736-744), peer
+   receives CLOSE(Error) (capture carrier), sender confirmed_through does NOT
+   pass corrupt seq (Session::confirmed_through 668-670), sender half-close
+   flush ends Error not clean EOF (flush_then_close 2074-2078). Valid-prefix-
+   then-corrupt in one reorder run: prefix delivered, then Eof.
+ T7 Decode failure isolation: bad session reaped, independent session OK -
+   H3 a_failed_startup_does_not_block_an_independent_session (803-851)
+   pattern with corrupt compressed DATA on BAD session.
+ T8 Negotiation unit (pure): parse/build ping ext round-trip; short (<22B),
+   bad magic, unknown tag/ver -> None (legacy); offer bytes 8..16 == rate
+   preserved; ACCEPT install-before-verified ordering (H2 Pong handler test
+   with duplex carrier pair, cf. attach_probe_carrier daemon.rs:548-559);
+   DECLINE reasons; duplicate ACCEPT idempotent; conflicting ACCEPT ignored.
+   negotiate() matrix ported: legacy_negotiation (310-320), slider/envelope/
+   ceiling (323-348 incl. rogue hand-built struct re-clamp 341-347).
+ T9 OPEN bind: H3 ordering_probe with trailing bind fed via reader():
+   legacy decode_target still Ok (H5 target tests 443-488 + trailing-ignored
+   assert); new server bind-mismatch -> startup reap (malformed_open test
+   930-945 pattern); bind-ok -> normal dial/pump (normal_open control 747-751).
+ T10 Chunking edge: negotiated logical 16383/16384/32766B writes -> frames
+   payload <=16384 always (H1 partial_acceptance variant; H4 echo 1MiB
+   covers), peer decode_header never rejects (capture + read_frame parse,
+   H1 data_payloads 655-666).
+ T11 Backlog accounting: slow consumer + compressible flood -> either clean
+   delivery with backlog returning to 0 (decoded adds == account_read
+   subtracts) or Error at APP_BACKLOG_CAP - never wrap/hang (H4 echo with
+   delayed reader; assert session not closed spuriously mid-transfer).
+ T12 Decoder safety (entry (c) fuzz gate): H6 decoder_cap_rejects_oversize_
+   zstd (378-399), oversized_window (402-420, window_log 20), huge lz4 size
+   (423-432), decoder_rejects_unnegotiated (351-375) ported to production
+   decode_block; SEPARATE fuzz target does not exist yet in prod tree -
+   BLOCKER before activation per entry (c): cargo-fuzz corpora for zstd+lz4
+   malformed frames.
+ T13 Close/EOF semantics with compression ON: H4 healthy_close (948),
+   final_data_eof_ordering (1031), response_after_request_eof (1095),
+   established_target_reset (1135) re-run negotiated variant (spawn_daemon
+   caps + client request): clean EOF only when tail confirmed (2034-2066).
+ T14 Per-connection mode honestly legacy: no bond -> no offer sent (assert
+   via capture T1; bond_mode!=stream path real_service.rs:1205-1206;
+   protocol-level: Endpoint never constructed for per-connection mode).
+   Covered by service-track tests; protocol assertion = no ext bytes on any
+   carrier.
+
+================================================================================
+6. RISKS / BLOCKERS - DESIGN REVISION TRIGGERS
+================================================================================
+BLOCKER (revision required if design insists):
+ B1 Unknown Kind / VERSION bump / header growth: legacy carrier death loop
+    (frame.rs:209-220 + endpoint.rs:1113-1122,2297-2342). No fallback exists.
+    -> sec.1 design avoids entirely. Any reviewer proposal here = revision.
+ B2 Negotiated logical chunk = 16384 (discriminator overflow): peer
+    decode_header reject (frame.rs:227-231) -> carrier death new-vs-new.
+    -> sec.2.4 16383 clamp is MANDATORY at BOTH poll_write (outbound.rs:410)
+    and send_data (endpoint.rs:1774).
+ B3 ACK-before-decode: current ACK computation inside delivery lock scope
+    (endpoint.rs:1426-1465) precedes any consumer-side decode. If decode goes
+    in BondStream/daemon pump, ACK advances over corrupt DATA, replay entries
+    retire (1226-1229), sender half-close can complete clean (2063-2065).
+    -> sec.3.5 placement (post-insert, pre-ACK, under guard, handoff_failed
+    reuse) is mandatory; re-run H3 ordering_probe suite (daemon.rs:589-734
+    guard OPEN-before-DATA publication under same lock).
+ B4 Backlog decoded-vs-encoded mismatch underflow (endpoint.rs:1390 vs
+    account_read 673-675 + poll_read outbound.rs:359 + daemon.rs:293): silent
+    counter wrap -> permanent false backlog Error or never trips.
+    -> sec.3.5 fix + T11 test. Audit other payload.len() accounting: reorder
+    buffered stays encoded BY DESIGN (sec.3.4) - do not "fix" reorder.rs.
+RISK (manageable, needs explicit decision/test):
+ R5 Synchronous compress in poll_write Ready path: blocks executor worker per
+    encode (level-capped, <=16383B). Mitigation = adaptive stored_only
+    (policy track); no async offload possible without breaking E60
+    no-retained-buffer contract (outbound.rs:402-409, endpoint.rs:1785-1803).
+    Perf gate: measure poll latency at zstd level 10.
+ R6 CPU-under-reorder-lock in decode (sec.3.5): same-session carrier readers
+    serialize behind bounded decode; cross-session unaffected. Alternative
+    (decode-before-insert with deferred errors) is substantially more
+    invasive; flag early if reviewers reject lock-held CPU.
+ R7 Multi-carrier negotiation races: first-wins install (sec.1.3) +
+    install-before-verified/answer ordering (sec.1.4) close snapshot races;
+    residual: sessions opened during Pending stay legacy for life (safe by
+    design) - status must not claim Active for them.
+ R8 PING ext spoofing/confusion: ext unauthenticated like all bond traffic
+    behind REALITY edge (daemon trust model daemon.rs:12-14). ACCEPT
+    validation (sec.1.3: codec in offered caps, level <= ceiling, first-wins)
+    bounds a confused peer to stored fallback. Corrupt ext -> None -> legacy
+    (fail-open to raw, never fail carrier).
+ R9 Dependency shape feeds decoder format: lz4_flex size-prepend assumption
+    (prototype lib.rs:170,238-246) vs C lz4 frame binding (entry (b)
+    undecided) changes block internals + window handling; discriminator/
+    negotiation design survives, decode_block impl does not. Zstd C binding
+    similarly (window_log_max API, lib.rs:222). Freeze codec binding choice
+    BEFORE writing production decode; keep ids 1/2 stable regardless.
+ R10 Telemetry conflation: logical (original/decoded) vs physical
+    (encoded/wire) counters must stay separate (INTERFACE 8.2-8.3; carrier
+    counters already physical sec.3.4). Count once at admission/decode-
+    delivery only; replay must never recount (sec.3.3).
+ R11 Daemon down-pump 16384 read buf (daemon.rs:414) + send_data re-split
+    (sec.2.4): correct but 16383+1 framing on exact-16KiB reads adds a tiny
+    frame per 16KiB in negotiated mode - negligible; do not change buf size
+    (same daemon serves legacy sessions).
+ R12 Empty/tiny DATA: poll_write empty -> Ok(0) (outbound.rs:399-401),
+    send_data empty -> Ok (endpoint.rs:1769): no zero-length DATA frames
+    exist to hit discriminator-strip on empty. Decoder must still Err (not
+    panic) on empty payload in negotiated session (defensive, T6 case).
+ R13 Rolling-upgrade sweeper PINGs: new server sends plain 16B (no ext,
+    sec.1.3) so old clients unaffected. New client + old server: sweeper
+    re-offer ext echoed every 1s - Pong handler must no-op repeated OFFER
+    echoes after first (state already Unsupported). Covered T3/T8.
+
+IMPLEMENTATION TOUCH LIST (for parent design synthesis):
+ frame.rs: NONE (frozen). Optional: decode_target stays as-is; bind parse in
+   endpoint OPEN branch via encode_target len recompute.
+ endpoint.rs: CompressionBondState + Negotiated snapshot fields (Endpoint
+   ~751-797, Session ~512-569, Session::new 615-638); ctors client_with_
+   policy/server + _with_caps variants (813-875); attach verify ping ext
+   (952-971); Ping handler ext parse/install/ACCEPT-echo (1164-1192); Pong
+   handler ACCEPT/DECLINE/echo install-before-verified (1193-1212); sweeper
+   ping ext (2593-2596); session_inbound decode+backlog+handoff (1388-1413,
+   1426 gate); send_data chunk+encode (1764-1783); accept_with_slot/
+   accept_parked encode-before-admit (1869-1906); open_remote bind
+   (1752-1761); snapshot reads at open_local_session/create_remote_session.
+ outbound.rs: BondStream::poll_write effective clamp (410); BondOutbound
+   request plumbing (52-95 ctors; connect_stream 248-265 unchanged).
+ daemon.rs: serve() caps param + wrapper (93-109); handle_conn caps pass
+   (161); session_pump NONE (decode upstream in endpoint; account_read
+   already decoded-len via Inbound::Data).
+ bin/mt_merge_server.rs: --compression flag (15-43).
+ real_service.rs: settings read -> BondOutbound request (1061,1164) [service
+   track owns SettingsView fields/GUI wiring].
+ NEW module (mt-bond compression.rs or endpoint-local): CodecKind,
+   Negotiated+DirCfg, negotiate(), encode_block/decode_block (port prototype
+   lib.rs:29-256 incl. caps/window/size-precheck), ping ext build/parse,
+   open bind build/parse. Deps per entry (b) decision (R9).
+
+
