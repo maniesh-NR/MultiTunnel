@@ -1018,13 +1018,34 @@ impl Endpoint {
 
     /// Client: build + remember the current offer (rate = the measured
     /// inbound bps the ping already reports). None when not Pending.
+    /// The FIRST-offer timestamp is preserved across re-offers (Track E
+    /// P1): re-stamping on every sweep ping would make the legacy-echo
+    /// timeout unreachable while carriers are usable.
     fn current_offer(&self, rate_bps: u64) -> Option<compression::Offer> {
         if !self.comp_request.enabled || !self.comp_state().is_pending() {
             return None;
         }
         let offer = compression::build_offer(&self.comp_request, rate_bps);
-        *lock(&self.last_offer) = Some((offer, Instant::now()));
+        let mut slot = lock(&self.last_offer);
+        let first_seen = slot.as_ref().map_or_else(Instant::now, |(_, t)| *t);
+        *slot = Some((offer, first_seen));
         Some(offer)
+    }
+
+    /// E72 (client): an offer echoed back WITHOUT ACCEPT/DECLINE for a
+    /// sustained window (15s from the FIRST offer) means a legacy peer —
+    /// terminalize honestly instead of reporting "pending" forever.
+    /// Sessions already created keep their legacy snapshots either way.
+    fn check_comp_offer_expiry(&self) {
+        if self.is_server || !self.comp_state().is_pending() {
+            return;
+        }
+        let expired = lock(&self.last_offer)
+            .as_ref()
+            .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(15));
+        if expired {
+            self.install_comp_unsupported(BondCompression::REASON_LEGACY_ECHO);
+        }
     }
 
     /// Status surface (mt-service polls this): bond state + counters +
@@ -1642,17 +1663,20 @@ impl Endpoint {
                             // E72: decide this session's compression snapshot
                             // from the OPEN bind tag (legacy peers send none).
                             // A tag is valid only against an installed
-                            // negotiation with the same codec — anything else
-                            // is a startup error via the handoff_failed path.
+                            // negotiation with the same codec AND level —
+                            // anything else is a startup error via the
+                            // handoff_failed path (Track E P2: the level
+                            // byte is checked, not ignored).
                             {
                                 let target_len = frame::encode_target(&target).len();
-                                if let Some((codec_id, _level)) =
+                                if let Some((codec_id, level)) =
                                     compression::parse_open_bind(&payload, target_len)
                                 {
                                     match self.comp_state() {
                                         BondCompression::Negotiated(neg)
                                             if neg.up.codec.map_or(0, |k| k.wire_id())
-                                                == codec_id =>
+                                                == codec_id
+                                                && neg.up.max_level == level =>
                                         {
                                             session.set_comp_snapshot(neg, self.is_server);
                                         }
@@ -1739,6 +1763,17 @@ impl Endpoint {
                                 });
                             if sent.is_err() {
                                 session.backlog.fetch_sub(len, Ordering::Relaxed);
+                                if expected.is_some() {
+                                    // Track E P2: telemetry must not count
+                                    // bytes that were never delivered.
+                                    self.comp_recv_counters.rollback_recv(
+                                        len,
+                                        wire_len.saturating_sub(1),
+                                        1,
+                                        was_compressed,
+                                        decomp_us,
+                                    );
+                                }
                                 handoff_failed = true;
                                 break;
                             }
@@ -2935,18 +2970,9 @@ impl Endpoint {
                     })
                     .collect()
             };
-            // E72 (client): an offer echoed back WITHOUT ACCEPT/DECLINE
-            // for a sustained window means a legacy peer — terminalize
-            // honestly instead of reporting "pending" forever. Sessions
-            // already created keep their legacy snapshots either way.
-            if !self.is_server && self.comp_state().is_pending() {
-                let expired = lock(&self.last_offer)
-                    .as_ref()
-                    .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(15));
-                if expired {
-                    self.install_comp_unsupported(BondCompression::REASON_LEGACY_ECHO);
-                }
-            }
+            // E72 (client): legacy-echo terminalization (see
+            // `check_comp_offer_expiry`; measured from the FIRST offer).
+            self.check_comp_offer_expiry();
             // 1b) Ping every live carrier (RTT + keepalive); since S14 the
             //     payload carries [ts_ms, inbound_bps] — this end's
             //     measured receive rate on THAT carrier, which the peer's
@@ -3115,6 +3141,51 @@ mod scheduling_tests {
     fn pick1(policy: mt_net::MergePolicy, slots: &[CarrierSlot]) -> Option<usize> {
         let mut cursor = 0u64;
         pick_carrier_index(policy, slots, &mut cursor)
+    }
+
+    /// Track E P1 regression: the legacy-echo timeout is measured from
+    /// the FIRST offer — per-sweep re-offers must not re-stamp it, or a
+    /// pre-E72 server leaves the bond Pending forever.
+    #[test]
+    fn comp_offer_expiry_terminalizes_legacy_peer() {
+        let req = CompressionRequest {
+            enabled: true,
+            pref: None,
+            adaptive: true,
+            slider: 50,
+        };
+        let ep = Endpoint::client_with_policy_compression(
+            99,
+            Vec::new(),
+            mt_net::TargetAddr {
+                host: mt_net::Host::Domain("example.com".into()),
+                port: 443,
+            },
+            mt_net::MergePolicy::RoundRobin,
+            req,
+        );
+        assert!(ep.comp_state().is_pending());
+        assert!(ep.current_offer(0).is_some());
+        ep.check_comp_offer_expiry();
+        assert!(ep.comp_state().is_pending(), "fresh offer must not expire");
+
+        // Simulate 16s of unanswered (echoed) offers: backdate the
+        // first-offer stamp, then re-offer as the sweeper would.
+        {
+            let mut slot = lock(&ep.last_offer);
+            let (offer, _) = *slot.as_ref().unwrap();
+            *slot = Some((offer, Instant::now() - Duration::from_secs(16)));
+        }
+        assert!(
+            ep.current_offer(0).is_some(),
+            "still pending before expiry check"
+        );
+        ep.check_comp_offer_expiry();
+        assert_eq!(
+            ep.comp_state(),
+            BondCompression::Unsupported(BondCompression::REASON_LEGACY_ECHO),
+            "echoed offer older than 15s must terminalize as legacy"
+        );
     }
 
     #[test]

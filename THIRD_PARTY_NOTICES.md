@@ -271,12 +271,14 @@ Two compression codecs link vendored C libraries statically (via
 `zstd-sys` and `lz4-sys`); both are permissively licensed:
 
 - **Zstandard C library 1.6.0** (inside `zstd-sys 2.2.0+zstd.1.6.0`):
-  dual-licensed BSD-2-Clause / GPL-2.0; this project uses it under
-  **BSD-2-Clause** (the `lib/legacy` decoders carry their own BSD-2
-  text, Copyright (C) 2013-2016 Yann Collet, reproduced in the crate's
-  `LICENSE.BSD-2-Clause`; the main library is BSD-3-Clause, Copyright
-  (c) Meta Platforms, Inc. and affiliates — Mr. Collet's upstream
-  texts apply verbatim). Legacy-format decode is compiled OFF.
+  the upstream library is dual-licensed BSD-2-Clause / GPL-2.0 with
+  parts under BSD-3-Clause (crate expression `BSD-3-Clause AND
+  BSD-2-Clause`); this project links it under the BSD terms only —
+  the `lib/legacy` decoders carry their own BSD-2 text (Copyright
+  (C) 2013–2016 Yann Collet, crate `LICENSE.BSD-2-Clause`) and the
+  main library carries the BSD-3 text (Copyright (c) Meta
+  Platforms, Inc. and affiliates, crate `LICENSE.BSD-3-Clause`).
+  Legacy-format decode is compiled OFF.
 - **LZ4 library 1.10.0** (inside `lz4-sys 1.11.1+lz4-1.10.0`, crate
   wrapper MIT, Copyright (c) 2015 Artem V. Navrotskiy): the `lib/`
   sources are BSD-2-Clause:

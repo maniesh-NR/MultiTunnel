@@ -543,6 +543,11 @@ pub fn server_negotiate(offer: &Offer, caps: &ServerCaps) -> Result<Negotiated, 
         // Link-rate estimate from the offer ping's report field (0 at
         // verify time -> slow-link ceiling; sender-local adaptation
         // steps down/up by measured block latency thereafter).
+        // Track E P2 (accepted, documented): the first offer usually
+        // rides the verify ping at rate 0, so this envelope normally
+        // yields the slow-link ceiling and the CPU branch (passed 0.0)
+        // never bites — the operative protection is sender-local
+        // AdaptiveState latency stepping, bounded by these ceilings.
         let env = envelope(offer.rate_bps as f64 * 8.0 / 1_000_000.0, 0.0);
         let max = match codec {
             CodecKind::Zstd => (env.max_zstd_level as u8).clamp(1, MAX_ZSTD_LEVEL as u8),
@@ -719,6 +724,9 @@ pub fn encode_wire_payload(payload: &[u8], dir: &DirCfg, level: u8) -> Result<Ve
 }
 
 fn decode_zstd_frame(data: &[u8], cap: usize) -> Result<Vec<u8>, BlockError> {
+    if data.is_empty() {
+        return Err(BlockError::Corrupt);
+    }
     let mut dec = zstd::stream::Decoder::new(Cursor::new(data))
         .map_err(|_| BlockError::Corrupt)?
         .single_frame();
@@ -1064,6 +1072,43 @@ impl DirectionCounters {
         self.decomp_us.fetch_add(decomp_us, Ordering::Relaxed);
     }
 
+    /// Undo one `record_recv` (handoff failure after recording: the
+    /// bytes were never delivered, so telemetry must not count them).
+    pub fn rollback_recv(
+        &self,
+        logical_len: usize,
+        encoded_len: usize,
+        metadata_len: usize,
+        compressed: bool,
+        decomp_us: u64,
+    ) {
+        fn sub(counter: &AtomicU64, by: u64) {
+            let mut current = counter.load(Ordering::Relaxed);
+            loop {
+                let next = current.saturating_sub(by);
+                match counter.compare_exchange_weak(
+                    current,
+                    next,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(actual) => current = actual,
+                }
+            }
+        }
+        sub(&self.original_bytes, logical_len as u64);
+        sub(&self.encoded_bytes, encoded_len as u64);
+        sub(&self.metadata_bytes, metadata_len as u64);
+        sub(&self.blocks, 1);
+        if compressed {
+            sub(&self.compressed_blocks, 1);
+        } else {
+            sub(&self.stored_blocks, 1);
+        }
+        sub(&self.decomp_us, decomp_us);
+    }
+
     pub fn snapshot(&self) -> DirectionStatsSnapshot {
         DirectionStatsSnapshot {
             original_bytes: self.original_bytes.load(Ordering::Relaxed),
@@ -1230,8 +1275,11 @@ mod tests {
             decode_block(&b, Some(CodecKind::Zstd), MAX_BLOCK_OUT),
             Err(BlockError::TooLarge) | Err(BlockError::Corrupt)
         ));
-        // Oversized window descriptor (1 MiB window) rejected by ceiling.
-        let data = vec![0u8; 256 * 1024];
+        // Oversized window descriptor (1 MiB window) rejected by the
+        // window ceiling — isolated from the output cap by using only
+        // 8 KiB of content (Track E P2: the old 256 KiB corpus passed
+        // via the output cap alone, even with no window limit).
+        let data = text(8192);
         let mut enc = zstd::stream::Encoder::new(Vec::new(), 3).unwrap();
         enc.window_log(20).unwrap();
         enc.write_all(&data).unwrap();
@@ -1240,10 +1288,25 @@ mod tests {
             id: ID_ZSTD,
             data: compressed,
         };
-        assert!(matches!(
+        assert_eq!(
             decode_block(&b, Some(CodecKind::Zstd), MAX_BLOCK_OUT),
-            Err(BlockError::TooLarge) | Err(BlockError::Corrupt)
-        ));
+            Err(BlockError::Corrupt),
+            "window > 32 KiB must be rejected by the ceiling, not the output cap"
+        );
+        // Empty compressed blocks are explicit Corrupt for both codecs
+        // (Track E P2: never rely on backend behaviour for empty input).
+        for (id, codec) in [(ID_ZSTD, CodecKind::Zstd), (ID_LZ4, CodecKind::Lz4)] {
+            let b = Block {
+                id,
+                data: Vec::new(),
+            };
+            assert_eq!(
+                decode_block(&b, Some(codec), MAX_BLOCK_OUT),
+                Err(BlockError::Corrupt),
+                "empty {} block must be rejected",
+                codec.name()
+            );
+        }
         // Truncated zstd.
         let payload = text(4096);
         let zd = dir(CodecKind::Zstd, 3);
@@ -1463,6 +1526,19 @@ mod tests {
         assert_eq!(s.compressed_blocks, 1);
         assert_eq!(s.bypass_too_small, 1);
         assert_eq!(s.bytes_saved(), 4196 - 1100 - 2);
+    }
+
+    #[test]
+    fn rollback_recv_undoes_record() {
+        // Track E P2: recv telemetry recorded before a failed handoff
+        // must be removable so undelivered bytes are not counted.
+        let c = DirectionCounters::default();
+        c.record_recv(4096, 1000, 1, true, 700);
+        c.rollback_recv(4096, 1000, 1, true, 700);
+        assert_eq!(c.snapshot(), DirectionStatsSnapshot::default());
+        // Saturating: rolling back more than recorded stays at zero.
+        c.rollback_recv(10, 10, 1, false, 5);
+        assert_eq!(c.snapshot(), DirectionStatsSnapshot::default());
     }
 
     #[test]

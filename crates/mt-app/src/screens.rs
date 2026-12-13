@@ -2860,12 +2860,23 @@ pub fn settings(app: &App) -> Element<'_> {
         .compression_strength_draft
         .unwrap_or(app.settings.compression_strength);
     let comp_requested_line = if comp_enabled {
+        // Track E P2: in automatic mode the slider is a remembered
+        // manual preference — label it as such, never as effective.
+        let strength_note = if app.settings.compression_mode == "automatic" {
+            format!(
+                "strength {} (applies in manual mode)",
+                app.settings.compression_strength
+            )
+        } else {
+            format!(
+                "strength {} ({})",
+                app.settings.compression_strength,
+                compression_strength_band(app.settings.compression_strength)
+            )
+        };
         format!(
-            "requested: {} · {} · strength {} ({})",
-            app.settings.compression_algorithm,
-            app.settings.compression_mode,
-            app.settings.compression_strength,
-            compression_strength_band(app.settings.compression_strength)
+            "requested: {} · {} · {}",
+            app.settings.compression_algorithm, app.settings.compression_mode, strength_note
         )
     } else {
         "requested: off".to_string()
