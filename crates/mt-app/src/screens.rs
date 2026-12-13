@@ -8,21 +8,21 @@
 
 use iced::widget::{
     button, canvas, checkbox, column, combo_box, container, horizontal_space, image, mouse_area,
-    pick_list, row, scrollable, stack, text, text_input, toggler, vertical_space, Canvas,
+    pick_list, row, scrollable, slider, stack, text, text_input, toggler, vertical_space, Canvas,
 };
 use iced::{Length, Padding};
-use mt_service::{ProfileView, ServiceState, ThemeMode};
+use mt_service::{CompressionState, CompressionStatus, ProfileView, ServiceState, ThemeMode};
 
 use crate::app::{
     App, EditField, LatencyState, LocalPortKind, LogFilter, Message, RuleRow, Screen,
-    TitleMenuItem, BOND_MODES, LOG_LEVELS, MERGE_POLICIES, RATE_HISTORY_LEN, RULE_ACTIONS,
-    RULE_KINDS,
+    TitleMenuItem, BOND_MODES, COMPRESSION_ALGORITHMS, COMPRESSION_MODES, LOG_LEVELS,
+    MERGE_POLICIES, RATE_HISTORY_LEN, RULE_ACTIONS, RULE_KINDS,
 };
 use crate::graph::{RateGraph, RateGraphStyle};
 use crate::theme as t3;
 use crate::theme::{
     card_heading, error_text, help_icon, hint_text, metadata_text, primary_text, screen_title,
-    secondary_text, section_heading, small_metadata_text, warning_text,
+    secondary_text, section_heading, small_metadata_text, success_text, warning_text,
 };
 use crate::util;
 use crate::Element;
@@ -482,6 +482,121 @@ pub(crate) fn status_empty_state(
     })
 }
 
+/// E72: human label for a bond DECLINE/legacy reason code (mirrors the
+/// mt-bond `REASON_*` wire constants 1–4).
+fn compression_reason_label(reason: u8) -> String {
+    match reason {
+        1 => "server permission is off (mt-merge-server --compression)".to_string(),
+        2 => "no common codec with the server".to_string(),
+        3 => "server negotiation version mismatch".to_string(),
+        4 => "legacy server without compression support".to_string(),
+        other => format!("unsupported by the server (reason {other})"),
+    }
+}
+
+/// E72: one honest negotiated-state line shared by the Settings block
+/// and the Status card. Never claims OFF while compression is active.
+fn compression_negotiated_line(bond_mode: &str, status: &CompressionStatus) -> String {
+    match status.state {
+        CompressionState::Off => {
+            if bond_mode == "stream" {
+                "off — not negotiated on this bond".to_string()
+            } else {
+                "inactive — compression applies to stream bonding only".to_string()
+            }
+        }
+        CompressionState::Pending => "negotiating with the server…".to_string(),
+        CompressionState::Active => format!(
+            "active: {} level {}{}",
+            status.codec.as_deref().unwrap_or("?"),
+            status
+                .level
+                .map_or_else(|| "?".to_string(), |l| l.to_string()),
+            if status.adaptive {
+                " · adaptive"
+            } else {
+                " · manual"
+            }
+        ),
+        CompressionState::Unsupported => {
+            format!(
+                "unsupported: {}",
+                compression_reason_label(status.reason.unwrap_or(0))
+            )
+        }
+    }
+}
+
+/// E72: signed byte-saving rendering (a negative saving is shown, never
+/// hidden — stored bypass should keep it at most the 1-byte tag).
+fn fmt_saved_bytes(saved: i64) -> String {
+    if saved >= 0 {
+        util::fmt_bytes(saved as u64)
+    } else {
+        format!("-{}", util::fmt_bytes(saved.unsigned_abs()))
+    }
+}
+
+/// E72: strength-band label for the 0–100 slider (bands mirror the
+/// codec ladders; the top band selects the operating cap, never a
+/// codec maximum).
+fn compression_strength_band(value: u8) -> &'static str {
+    match value.min(100) {
+        0..=24 => "fastest",
+        25..=44 => "balanced",
+        45..=64 => "strong",
+        _ => "strongest (operating cap)",
+    }
+}
+
+/// E72: one direction column of the Status compression card.
+fn compression_direction_column<'a>(
+    app: &'a App,
+    title: &'a str,
+    d: &mt_service::CompressionDirectionStats,
+) -> Element<'a> {
+    let saved = d.bytes_saved();
+    let pct = if d.original_bytes == 0 {
+        0.0
+    } else {
+        100.0 * saved as f64 / d.original_bytes as f64
+    };
+    column![
+        metadata_text(app, title),
+        secondary_text(
+            app,
+            format!(
+                "original {} · encoded {} (+{} metadata)",
+                util::fmt_bytes(d.original_bytes),
+                util::fmt_bytes(d.encoded_bytes),
+                util::fmt_bytes(d.metadata_bytes)
+            )
+        ),
+        secondary_text(app, format!("saved {} ({pct:.1}%)", fmt_saved_bytes(saved))),
+        secondary_text(
+            app,
+            format!(
+                "compressed {}/{} blocks · stored {}",
+                d.compressed_blocks, d.blocks, d.stored_blocks
+            )
+        ),
+        secondary_text(
+            app,
+            format!(
+                "bypass small/incompressible/cpu {}/{}/{}",
+                d.bypass_too_small, d.bypass_incompressible, d.bypass_cpu
+            )
+        ),
+        secondary_text(
+            app,
+            format!("encode {} µs · decode {} µs", d.comp_us, d.decomp_us)
+        ),
+    ]
+    .spacing(4)
+    .width(Length::Fill)
+    .into()
+}
+
 /// Status screen (S9 / D19, D22, S13): ONE connection frame on top —
 /// tunnel state text, the connect toggle and the server picker stacked
 /// in a fixed-width left column, with the global bandwidth graph filling
@@ -901,6 +1016,43 @@ pub fn status(app: &App) -> Element<'_> {
         .style(t3::card(s, s.surface_container_low))
         .width(Length::Fill);
 
+    // E72: tunnel-compression telemetry card (dedicated card; renders
+    // sane while Off/disconnected — the smoke gate builds this view).
+    // Counters are the CLIENT bond's totals (the daemon has no query
+    // surface in v1) and are labelled as such.
+    let comp_status = snap
+        .as_ref()
+        .map(|x| x.compression.clone())
+        .unwrap_or_default();
+    let comp_state_line = compression_negotiated_line(&app.settings.bond_mode, &comp_status);
+    let compression_card = container(
+        column![
+            section_heading(app, "Tunnel compression"),
+            match comp_status.state {
+                CompressionState::Active => success_text(app, comp_state_line.clone()),
+                CompressionState::Unsupported => error_text(app, comp_state_line.clone()),
+                _ => secondary_text(app, comp_state_line.clone()),
+            }
+            .width(Length::Fill),
+            secondary_text(
+                app,
+                "client bond counters — upload is what this client sends, \
+                 download is what it receives (counted once per block; \
+                 retransmits are not double-counted)"
+            )
+            .width(Length::Fill),
+            row![
+                compression_direction_column(app, "Upload", &comp_status.upload),
+                compression_direction_column(app, "Download", &comp_status.download),
+            ]
+            .spacing(16),
+        ]
+        .spacing(8)
+        .padding(16),
+    )
+    .style(t3::card(s, s.surface_container_low))
+    .width(Length::Fill);
+
     // --- links (scrollable) -------------------------------------------------
     let mut links_col = column![].spacing(8);
     match snap.as_ref().map(|x| x.links.as_slice()) {
@@ -1075,6 +1227,7 @@ pub fn status(app: &App) -> Element<'_> {
         );
     }
     below = below.push(diag_card);
+    below = below.push(compression_card);
     below = below.push(bottom_card);
     let page_scroll = scrollable(container(below).width(Length::Fill))
         .width(Length::Fill)
@@ -2684,6 +2837,249 @@ pub fn settings(app: &App) -> Element<'_> {
     ]
     .spacing(10)
     .align_y(iced::Alignment::Center);
+    // E72: tunnel-compression controls (stream bonding only, default
+    // OFF). Changes persist immediately (Q2) but do not auto-reconnect:
+    // the block shows requested-vs-negotiated state plus a
+    // pending-reconnect indicator with "Reconnect now" while the live
+    // bond still runs the previous request. The master OFF toggle
+    // asks the service to reconnect safely (see set_settings).
+    let comp_enabled = app.settings.compression_enabled;
+    let comp_status_now = app
+        .status
+        .as_ref()
+        .map(|x| x.compression.clone())
+        .unwrap_or_default();
+    let comp_connected = app
+        .status
+        .as_ref()
+        .is_some_and(|x| x.state == ServiceState::Connected);
+    let comp_pending_reconnect = app.settings.bond_mode == "stream"
+        && comp_connected
+        && mt_service::compression_pending_reconnect(&app.settings, &comp_status_now);
+    let comp_strength_value = app
+        .compression_strength_draft
+        .unwrap_or(app.settings.compression_strength);
+    let comp_requested_line = if comp_enabled {
+        format!(
+            "requested: {} · {} · strength {} ({})",
+            app.settings.compression_algorithm,
+            app.settings.compression_mode,
+            app.settings.compression_strength,
+            compression_strength_band(app.settings.compression_strength)
+        )
+    } else {
+        "requested: off".to_string()
+    };
+    let comp_mode_row: Element<'_> = if comp_enabled {
+        row![
+            text("compression mode")
+                .size(ts.body_m.size)
+                .color(s.on_surface_variant)
+                .width(Length::Fixed(210.0)),
+            help_icon(
+                "automatic: each sender adapts its compression level to measured encode cost and link rate. manual: the strength slider's level is fixed.",
+                app
+            ),
+            pick_list(
+                COMPRESSION_MODES,
+                Some(app.settings.compression_mode.as_str()),
+                |m| Message::CompressionModePicked(m.to_string())
+            )
+            .width(Length::Fixed(190.0))
+            .padding(6)
+            .style(t3::pick_list_style(s))
+            .menu_style(t3::menu_style(s)),
+        ]
+        .spacing(10)
+        .align_y(iced::Alignment::Center)
+        .into()
+    } else {
+        row![
+            text("compression mode")
+                .size(ts.body_m.size)
+                .color(s.on_surface_variant)
+                .width(Length::Fixed(210.0)),
+            text(format!(
+                "{} (enable compression to change)",
+                app.settings.compression_mode
+            ))
+            .size(ts.body_m.size)
+            .color(s.on_surface_variant),
+        ]
+        .spacing(10)
+        .align_y(iced::Alignment::Center)
+        .into()
+    };
+    let comp_algorithm_row: Element<'_> = if comp_enabled {
+        row![
+            text("algorithm")
+                .size(ts.body_m.size)
+                .color(s.on_surface_variant)
+                .width(Length::Fixed(210.0)),
+            help_icon(
+                "automatic prefers Zstandard. Production v1 approves only Zstandard and LZ4 Frame. Compression negotiates only when the server operator also permits it (mt-merge-server --compression).",
+                app
+            ),
+            pick_list(
+                COMPRESSION_ALGORITHMS,
+                Some(app.settings.compression_algorithm.as_str()),
+                |a| Message::CompressionAlgorithmPicked(a.to_string())
+            )
+            .width(Length::Fixed(190.0))
+            .padding(6)
+            .style(t3::pick_list_style(s))
+            .menu_style(t3::menu_style(s)),
+        ]
+        .spacing(10)
+        .align_y(iced::Alignment::Center)
+        .into()
+    } else {
+        row![
+            text("algorithm")
+                .size(ts.body_m.size)
+                .color(s.on_surface_variant)
+                .width(Length::Fixed(210.0)),
+            text(format!(
+                "{} (enable compression to change)",
+                app.settings.compression_algorithm
+            ))
+            .size(ts.body_m.size)
+            .color(s.on_surface_variant),
+        ]
+        .spacing(10)
+        .align_y(iced::Alignment::Center)
+        .into()
+    };
+    let comp_strength_row: Element<'_> = if comp_enabled {
+        row![
+            text("strength")
+                .size(ts.body_m.size)
+                .color(s.on_surface_variant)
+                .width(Length::Fixed(210.0)),
+            slider(0.0..=100.0, f32::from(comp_strength_value), |v| {
+                Message::CompressionStrengthDraft(v.round().clamp(0.0, 100.0) as u8)
+            })
+            .step(1.0_f32)
+            .width(Length::Fixed(220.0))
+            .on_release(Message::CompressionStrengthCommitted),
+            text(format!(
+                "{} · {}",
+                comp_strength_value,
+                compression_strength_band(comp_strength_value)
+            ))
+            .size(ts.body_m.size)
+            .color(s.on_surface_variant),
+        ]
+        .spacing(10)
+        .align_y(iced::Alignment::Center)
+        .into()
+    } else {
+        row![
+            text("strength")
+                .size(ts.body_m.size)
+                .color(s.on_surface_variant)
+                .width(Length::Fixed(210.0)),
+            text(format!(
+                "{} · {} (enable compression to change)",
+                comp_strength_value,
+                compression_strength_band(comp_strength_value)
+            ))
+            .size(ts.body_m.size)
+            .color(s.on_surface_variant),
+        ]
+        .spacing(10)
+        .align_y(iced::Alignment::Center)
+        .into()
+    };
+    let mut compression_block = column![
+        section_heading(app, "Tunnel compression"),
+        row![
+            toggler(app.settings.compression_enabled)
+                .label("compress tunnel traffic (stream bonding)")
+                .size(28.0)
+                .on_toggle(Message::CompressionToggled)
+                .style(t3::switch(s)),
+            help_icon(
+                "Optional negotiated compression for stream-bonded traffic. Default OFF. Needs the server operator's permission too (mt-merge-server --compression auto|zstd|lz4); either side off means plain traffic. In per-connection mode compression stays inactive.",
+                app
+            ),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
+        secondary_text(
+            app,
+            "Compresses each bonded block independently before it crosses the tunnel; \
+             tiny or incompressible blocks are sent stored, so compression never \
+             makes a block grow by more than its 1-byte codec tag. Changes apply \
+             at the next connect (or with Reconnect now below)."
+        )
+        .width(Length::Fill),
+        warning_text(
+            app,
+            "Security warning: compression can leak information through traffic \
+             lengths (a compression side channel), even though the tunnel \
+             encrypts the bytes. Stored bypass for tiny or incompressible blocks \
+             does NOT remove that risk. Only enable compression for workloads \
+             you trust on this tunnel, with the server operator's permission.",
+        )
+        .width(Length::Fill),
+        comp_mode_row,
+        comp_algorithm_row,
+        comp_strength_row,
+        secondary_text(app, comp_requested_line.as_str()).width(Length::Fill),
+        secondary_text(
+            app,
+            compression_negotiated_line(&app.settings.bond_mode, &comp_status_now),
+        )
+        .width(Length::Fill),
+        row![m3_button(
+            if app.compression_compare_open {
+                "Hide codec comparison"
+            } else {
+                "Show codec comparison"
+            },
+            true,
+            ButtonKind::Outlined,
+            Message::CompressionCompareToggled,
+            app
+        ),]
+        .spacing(8)
+        .align_y(iced::Alignment::Center),
+    ]
+    .spacing(8);
+    if comp_pending_reconnect {
+        compression_block = compression_block
+            .push(warning_text(
+                app,
+                "Reconnect required — the live bond still uses the previous \
+                 compression request.",
+            ))
+            .push(
+                row![m3_button(
+                    "Reconnect now",
+                    comp_connected,
+                    ButtonKind::Outlined,
+                    Message::ReconnectNow,
+                    app
+                ),]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            );
+    }
+    if app.compression_compare_open {
+        compression_block = compression_block.push(
+            secondary_text(
+                app,
+                "Zstandard: stronger compression, a little more CPU; the strength \
+                 slider caps at level 10 for tunnel block sizes. LZ4 Frame: \
+                 faster and lighter, usually less savings; the slider caps at \
+                 level 9. Automatic: each sender adapts its level to measured \
+                 encode cost and link rate. Manual: the slider level is fixed. \
+                 Tiny or incompressible blocks are sent stored.",
+            )
+            .width(Length::Fill),
+        );
+    }
     let advanced = column![
         section_heading(app, "Advanced"),
         secondary_text(app, "mux stays OFF by design — it would collapse bonding into one stream per link"),
@@ -2713,6 +3109,7 @@ pub fn settings(app: &App) -> Element<'_> {
         number_field(s, &ts, "engine log max bytes (0 = 10 MiB)", app.settings.engine_log_max_bytes, Message::EngineLogMaxChanged),
         number_field(s, &ts, "engine log backups kept (max 16)", u64::from(app.settings.engine_log_retained), Message::EngineLogRetainedChanged),
         number_field(s, &ts, "max conns / listener (0 = ∞)", u64::from(app.settings.listener_max_conns), Message::ListenerMaxConnsChanged),
+        compression_block,
         row![
             toggler(app.settings.allow_lan)
                 .label("allow LAN clients (bind 0.0.0.0 — exposes the proxy)")

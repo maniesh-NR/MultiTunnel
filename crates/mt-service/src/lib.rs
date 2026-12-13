@@ -34,6 +34,150 @@ pub struct StatusSnapshot {
     pub up_since: Option<String>,
     pub restarts: u32,
     pub links: Vec<LinkStatus>,
+    /// E72: negotiated tunnel-compression telemetry (client-bond-local
+    /// counters; `Off` in per-connection mode — compression is a
+    /// stream-bonding-layer feature, default OFF everywhere).
+    #[serde(default)]
+    pub compression: CompressionStatus,
+}
+
+/// E72: bond-level compression negotiation state as the GUI reports it.
+/// `Unsupported` carries the DECLINE/legacy reason in
+/// [`CompressionStatus::reason`] (1 server-disabled, 2 no common codec,
+/// 3 bad ext version, 4 legacy peer echo).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CompressionState {
+    /// Not requested (or per-connection mode): plain legacy framing.
+    #[default]
+    Off,
+    /// Requested; offer in flight, no verdict yet.
+    Pending,
+    /// Negotiated and active on this bond.
+    Active,
+    /// Terminal for this bond: server declined or legacy peer.
+    Unsupported,
+}
+
+/// E72: per-direction compression counters (client endpoint perspective:
+/// upload = direction the client sends, download = direction it receives;
+/// counted once at admission/decode-delivery — replay never recounts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CompressionDirectionStats {
+    pub original_bytes: u64,
+    pub encoded_bytes: u64,
+    pub metadata_bytes: u64,
+    pub blocks: u64,
+    pub compressed_blocks: u64,
+    pub stored_blocks: u64,
+    pub bypass_too_small: u64,
+    pub bypass_incompressible: u64,
+    pub bypass_cpu: u64,
+    pub comp_us: u64,
+    pub decomp_us: u64,
+}
+
+impl CompressionDirectionStats {
+    #[must_use]
+    pub fn bytes_saved(&self) -> i64 {
+        self.original_bytes as i64 - self.encoded_bytes as i64 - self.metadata_bytes as i64
+    }
+}
+
+/// E72: compression status riding the 1 s status poll. Counters are
+/// client-Endpoint-local v1 (the merge daemon has no query surface);
+/// the GUI labels them honestly as such.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CompressionStatus {
+    pub state: CompressionState,
+    /// Negotiated codec name ("zstd" / "lz4") when Active.
+    #[serde(default)]
+    pub codec: Option<String>,
+    /// Negotiated ceiling level (upload direction) when Active.
+    #[serde(default)]
+    pub level: Option<u8>,
+    /// Whether sender-local adaptation is in play (manual never adapts).
+    #[serde(default)]
+    pub adaptive: bool,
+    /// DECLINE/legacy reason code when Unsupported (see [`CompressionState`]).
+    #[serde(default)]
+    pub reason: Option<u8>,
+    pub upload: CompressionDirectionStats,
+    pub download: CompressionDirectionStats,
+}
+
+/// E72: the manual-mode codec level for a 0–100 strength slider.
+/// MIRRORS the mt-bond production ladders (zstd: 0–24→1, 25–44→3,
+/// 45–64→7, 65–100→10 operating cap; lz4: 0–24→1, 25–44→2, 45–64→4,
+/// 65–84→7, 85–100→9) — mt-service intentionally depends on no other
+/// mt-* crate, so the GUI's pending-reconnect derivation uses this
+/// mirror. Anchor-pinned by unit tests on both sides.
+#[must_use]
+pub fn manual_compression_level(algorithm: &str, strength: u8) -> Option<u8> {
+    let s = u32::from(strength.min(100));
+    match algorithm {
+        "zstd" => Some(match s {
+            0..=24 => 1,
+            25..=44 => 3,
+            45..=64 => 7,
+            _ => 10,
+        }),
+        "lz4" => Some(match s {
+            0..=24 => 1,
+            25..=44 => 2,
+            45..=64 => 4,
+            65..=84 => 7,
+            _ => 9,
+        }),
+        _ => None,
+    }
+}
+
+/// E72 (Q2): does the persisted compression request differ from what the
+/// live bond negotiated, so a reconnect is needed for it to take effect?
+/// Pending/Unsupported verdicts are NOT pending-reconnect (negotiation
+/// is in flight / terminally declined — the GUI reports those honestly
+/// instead). Pure derivation from settings + status; the GUI gates the
+/// "Reconnect now" affordance on a live connection.
+#[must_use]
+pub fn compression_pending_reconnect(settings: &SettingsView, status: &CompressionStatus) -> bool {
+    use CompressionState::{Active, Off, Pending, Unsupported};
+    if !settings.compression_enabled {
+        // Requested OFF takes effect only when the bond actually stops
+        // negotiating (the master toggle reconnects immediately; this
+        // covers the in-flight window honestly).
+        return status.state == Active;
+    }
+    match status.state {
+        Pending | Unsupported => false,
+        Off => true,
+        Active => {
+            let negotiated_codec = status.codec.as_deref().unwrap_or("");
+            let wanted_codec = match settings.compression_algorithm.as_str() {
+                "zstd" => "zstd",
+                "lz4" => "lz4",
+                _ => negotiated_codec, // automatic: any negotiated codec matches
+            };
+            if wanted_codec != negotiated_codec {
+                return true;
+            }
+            let want_adaptive = settings.compression_mode != "manual";
+            if want_adaptive != status.adaptive {
+                return true;
+            }
+            if !want_adaptive {
+                if let (Some(want), Some(got)) = (
+                    manual_compression_level(wanted_codec, settings.compression_strength),
+                    status.level,
+                ) {
+                    if want != got {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+    }
 }
 
 /// One aggregated link's live status.
@@ -875,6 +1019,26 @@ pub struct SettingsView {
     /// 0 (D8 version-free migration).
     #[serde(default)]
     pub listener_max_conns: u32,
+    /// E72 (D42/D43): negotiated stream-bonding compression master
+    /// switch. Default OFF — an absent key (pre-E72 file) parses OFF
+    /// (D8 version-free migration). Compression additionally REQUIRES
+    /// the server operator's permission (daemon `--compression`); the
+    /// client toggle alone never compresses.
+    #[serde(default)]
+    pub compression_enabled: bool,
+    /// E72: "automatic" (sender-local adaptive levels) or "manual"
+    /// (fixed slider-mapped level). Absent → "automatic".
+    #[serde(default = "default_compression_mode")]
+    pub compression_mode: String,
+    /// E72: "automatic" (prefer Zstandard), "zstd", or "lz4". Production
+    /// v1 approves only Zstandard + LZ4 Frame. Absent → "automatic".
+    #[serde(default = "default_compression_algorithm")]
+    pub compression_algorithm: String,
+    /// E72: normalized 0–100 strength slider (mapped to codec levels at
+    /// connect; the top band never selects a codec maximum). Absent → 50;
+    /// values above 100 are rejected at save/import validation.
+    #[serde(default = "default_compression_strength")]
+    pub compression_strength: u8,
 }
 
 /// S18: how the app resolves light vs dark appearance. Serialized as
@@ -987,6 +1151,15 @@ fn default_engine_log_max_bytes() -> u64 {
 fn default_engine_log_retained() -> u32 {
     3
 }
+fn default_compression_mode() -> String {
+    "automatic".to_string()
+}
+fn default_compression_algorithm() -> String {
+    "automatic".to_string()
+}
+fn default_compression_strength() -> u8 {
+    50
+}
 
 impl Default for SettingsView {
     /// S23: the STOCK settings — the single source of truth the
@@ -1027,6 +1200,10 @@ impl Default for SettingsView {
             engine_log_max_bytes: default_engine_log_max_bytes(),
             engine_log_retained: default_engine_log_retained(),
             listener_max_conns: 0,
+            compression_enabled: false,
+            compression_mode: default_compression_mode(),
+            compression_algorithm: default_compression_algorithm(),
+            compression_strength: default_compression_strength(),
         }
     }
 }
@@ -1048,6 +1225,12 @@ pub trait MtService: Send + Sync {
     async fn status(&self) -> StatusSnapshot;
     async fn connect(&self);
     async fn disconnect(&self);
+    /// E72: restart the live session so persisted settings that do NOT
+    /// auto-reconnect take effect (compression request changes, Q2 =
+    /// defer). A no-op when nothing is connected — the next connect
+    /// picks the settings up anyway. Never errors visibly: the GUI
+    /// reports via the status poll + log lines.
+    async fn reconnect(&self) -> Result<(), String>;
 
     async fn profiles(&self) -> Vec<ProfileView>;
     /// Parse + store a share link; errors are user-facing Strings that
@@ -1899,6 +2082,103 @@ mod s19_migration_tests {
         assert_eq!(back.engine_log_max_bytes, 1024);
         assert_eq!(back.engine_log_retained, 5);
         assert_eq!(back.listener_max_conns, 250);
+    }
+
+    /// E72: pre-E72 settings files (no compression keys) load OFF/auto/50,
+    /// and explicit choices round-trip. No schema bump (D8 migration).
+    #[test]
+    fn e72_compression_defaults_and_roundtrip() {
+        let json = r#"{
+            "theme_seed": 42,
+            "dark_mode": false,
+            "system_proxy": true,
+            "merge_policy": "balanced",
+            "autostart": false,
+            "log_level": "info"
+        }"#;
+        let v: SettingsView = serde_json::from_str(json).expect("old settings load");
+        assert!(!v.compression_enabled, "absent key → OFF (default)");
+        assert_eq!(v.compression_mode, "automatic");
+        assert_eq!(v.compression_algorithm, "automatic");
+        assert_eq!(v.compression_strength, 50);
+        let mut v = SettingsView::default_settings_for_tests();
+        v.compression_enabled = true;
+        v.compression_mode = "manual".to_string();
+        v.compression_algorithm = "lz4".to_string();
+        v.compression_strength = 80;
+        let json = serde_json::to_string(&v).expect("serialize");
+        assert!(json.contains("\"compression_enabled\":true"));
+        assert!(json.contains("\"compression_algorithm\":\"lz4\""));
+        assert!(json.contains("\"compression_strength\":80"));
+        let back: SettingsView = serde_json::from_str(&json).expect("reload");
+        assert!(back.compression_enabled);
+        assert_eq!(back.compression_mode, "manual");
+        assert_eq!(back.compression_algorithm, "lz4");
+        assert_eq!(back.compression_strength, 80);
+    }
+
+    /// E72: pending-reconnect derivation + ladder anchors (mirrored from
+    /// mt-bond; keep both sides' anchors in sync).
+    #[test]
+    fn e72_pending_reconnect_derivation() {
+        assert_eq!(manual_compression_level("zstd", 0), Some(1));
+        assert_eq!(manual_compression_level("zstd", 24), Some(1));
+        assert_eq!(manual_compression_level("zstd", 25), Some(3));
+        assert_eq!(manual_compression_level("zstd", 50), Some(7));
+        assert_eq!(manual_compression_level("zstd", 100), Some(10));
+        assert_eq!(manual_compression_level("lz4", 0), Some(1));
+        assert_eq!(manual_compression_level("lz4", 30), Some(2));
+        assert_eq!(manual_compression_level("lz4", 100), Some(9));
+        assert_eq!(manual_compression_level("automatic", 50), None);
+
+        let mut settings = SettingsView::default_settings_for_tests();
+        let off = CompressionStatus::default();
+        assert!(!compression_pending_reconnect(&settings, &off));
+
+        settings.compression_enabled = true;
+        assert!(
+            compression_pending_reconnect(&settings, &off),
+            "requested, bond Off"
+        );
+        let pending = CompressionStatus {
+            state: CompressionState::Pending,
+            ..Default::default()
+        };
+        assert!(!compression_pending_reconnect(&settings, &pending));
+        let unsupported = CompressionStatus {
+            state: CompressionState::Unsupported,
+            reason: Some(1),
+            ..Default::default()
+        };
+        assert!(!compression_pending_reconnect(&settings, &unsupported));
+
+        let active_auto_zstd = CompressionStatus {
+            state: CompressionState::Active,
+            codec: Some("zstd".to_string()),
+            level: Some(10),
+            adaptive: true,
+            ..Default::default()
+        };
+        assert!(!compression_pending_reconnect(&settings, &active_auto_zstd));
+        // Algorithm pref mismatch.
+        settings.compression_algorithm = "lz4".to_string();
+        assert!(compression_pending_reconnect(&settings, &active_auto_zstd));
+        settings.compression_algorithm = "automatic".to_string();
+        // Mode mismatch (manual requested, adaptive live).
+        settings.compression_mode = "manual".to_string();
+        assert!(compression_pending_reconnect(&settings, &active_auto_zstd));
+        // Manual level mismatch: slider 50 -> zstd 7 != negotiated 10.
+        let active_manual = CompressionStatus {
+            adaptive: false,
+            ..active_auto_zstd.clone()
+        };
+        assert!(compression_pending_reconnect(&settings, &active_manual));
+        settings.compression_strength = 80; // -> zstd 10 == negotiated
+        assert!(!compression_pending_reconnect(&settings, &active_manual));
+        // Master OFF while still active: pending until the bond drops it.
+        settings.compression_enabled = false;
+        assert!(compression_pending_reconnect(&settings, &active_manual));
+        assert!(!compression_pending_reconnect(&settings, &off));
     }
 }
 

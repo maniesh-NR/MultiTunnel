@@ -479,6 +479,8 @@ impl MtService for MockService {
             up_since: g.up_since.clone(),
             restarts: g.restarts,
             links: g.links.clone(),
+            // E72: the mock carries no bond — honest Off telemetry.
+            compression: Default::default(),
         }
     }
 
@@ -622,6 +624,19 @@ impl MtService for MockService {
                 .tx
                 .send(ServiceEvent::StateChanged(ServiceState::Disconnected));
         }
+    }
+
+    /// E72: demo restart with the same semantics as the real service —
+    /// no-op unless Connected.
+    async fn reconnect(&self) -> Result<(), String> {
+        let connected = matches!(self.inner.lock().await.state, ServiceState::Connected);
+        if !connected {
+            return Ok(());
+        }
+        self.log("INFO", "reconnecting to apply settings (mock)");
+        self.disconnect().await;
+        self.connect().await;
+        Ok(())
     }
 
     async fn profiles(&self) -> Vec<ProfileView> {
