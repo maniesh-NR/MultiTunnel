@@ -19,3 +19,11 @@ No circumvention of destination access controls; benchmark destinations = owner-
 No public unauthenticated proxy (gateway binds 127.0.0.1, token auth). No transparent HTTPS interception.
 No Xray / mt-merge-server / compression changes. No version bump, no release, no branch-protection change.
 No paid subscriptions, no resizing. No credentials in reports/backups. PR #19 preserved.
+
+## Milestone 3 status (backup/execution-75 @ this commit)
+- M3 IN PROGRESS: harness + VM run1/run2 evidence in 03-bench/ (see 03-bench/BENCH-NOTES.md).
+  Run1 exposed a harness bug (probe URLs missing http:// scheme); fixed for run2.
+  Campaign 2 running on the VM: flaresolverr/byparr resource-bound under the 700m container cap
+  on the swapping 952MB VM (2400s bench caps); firecrawl DEFERRED (root compose needs
+  foundationdb/rabbitmq/redis + source builds; infeasible on authorized hardware; no resizing).
+  Local bench token string redacted from all artifacts; no credentials in backups.
