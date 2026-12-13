@@ -19,16 +19,24 @@
 //! - `outbound`— [`BondOutbound`] (the client `mt_net::Outbound`) and the
 //!   app-facing [`outbound::BondStream`].
 //! - `daemon`  — the server half (`mt-merge-server` binary).
+//! - `compression` — E72 negotiated per-block codecs (zstd + LZ4 Frame),
+//!   capability extension, adaptive policy state, telemetry counters.
 //!
-//! The crate is dependency-lean on purpose: tokio + mt-net + anyhow +
-//! tracing only (zero-dep distribution rule).
+//! Dependencies: tokio + mt-net + anyhow + tracing, plus exact-pinned
+//! static vendored-C codec bindings (zstd, lz4) for `compression`.
 
+pub mod compression;
 pub mod daemon;
 mod endpoint;
 mod frame;
 mod outbound;
 mod reorder;
 
+pub use compression::{
+    AcceptBody, AdaptiveState, Block as CompressionBlock, BlockError, BondCompression,
+    BypassReason, CodecKind, CompressionRequest, CompressionSnapshot, DirCfg, DirectionCounters,
+    DirectionStatsSnapshot, Negotiated, Offer, ServerCaps,
+};
 pub use daemon::{serve, BOND_IDLE_GC};
 pub use endpoint::{
     CarrierSnapshot, APP_BACKLOG_CAP, CARRIER_RESPAWN_ATTEMPTS, CARRIER_RESPAWN_BACKOFF,

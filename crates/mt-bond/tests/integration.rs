@@ -1164,3 +1164,293 @@ async fn established_target_reset_after_request_eof_is_an_error() {
     .await
     .expect("established target reset was not propagated");
 }
+
+// ---------------------------------------------------------------------------
+// E72: negotiated stream-bonding compression (default OFF)
+// ---------------------------------------------------------------------------
+
+async fn spawn_daemon_caps(
+    caps: mt_bond::ServerCaps,
+) -> (std::net::SocketAddr, tokio::sync::watch::Sender<bool>) {
+    let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = probe.local_addr().unwrap();
+    drop(probe);
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(daemon::serve_with_caps(addr, rx, caps));
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(addr).await.is_ok() {
+            return (addr, tx);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("daemon listener never came up");
+}
+
+fn compressible_blob(len: usize) -> Vec<u8> {
+    let words: &[&[u8]] = &[
+        b"the", b"quick", b"brown", b"fox", b"tunnel", b"packet", b"stream",
+    ];
+    let mut out = Vec::with_capacity(len);
+    let mut i = 0usize;
+    while out.len() < len {
+        out.extend_from_slice(words[i % words.len()]);
+        out.push(b' ');
+        i += 1;
+    }
+    out.truncate(len);
+    out
+}
+
+fn incompressible_blob(len: usize) -> Vec<u8> {
+    let mut s: u64 = 0x1234_5678_9abc_def1;
+    let mut out = Vec::with_capacity(len);
+    while out.len() < len {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out.truncate(len);
+    out
+}
+
+async fn wait_for_bond_state(bond: &BondOutbound) -> mt_bond::BondCompression {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = bond.compression_snapshot().state;
+        if !matches!(state, mt_bond::BondCompression::Pending) {
+            return state;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "compression negotiation never settled (stuck Pending)"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+async fn echo_roundtrip(bond: &Arc<BondOutbound>, echo: std::net::SocketAddr, payload: &[u8]) {
+    let mut stream = bond.connect(&tcp_target(echo)).await.expect("bond connect");
+    stream.write_all(payload).await.expect("write");
+    stream.shutdown().await.expect("shutdown write side");
+    let mut received = Vec::with_capacity(payload.len());
+    tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut received))
+        .await
+        .expect("echo read timed out")
+        .expect("read to end");
+    assert_eq!(received, payload, "echo content matches byte-for-byte");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn compression_zstd_manual_negotiates_and_carries_data() {
+    let caps = mt_bond::compression::parse_server_caps("auto").unwrap();
+    let (daemon_addr, _daemon) = spawn_daemon_caps(caps).await;
+    let echo = spawn_echo().await;
+    let (links, _a, _b) = bond_links(daemon_addr);
+    let bond = BondOutbound::with_policy_and_compression(
+        links,
+        merge_target(daemon_addr),
+        mt_net::MergePolicy::RoundRobin,
+        mt_bond::CompressionRequest {
+            enabled: true,
+            pref: Some(mt_bond::CodecKind::Zstd),
+            adaptive: false,
+            slider: 80,
+        },
+    );
+    bond.ensure_carriers(Duration::from_secs(5))
+        .await
+        .expect("carriers established");
+    let state = wait_for_bond_state(&bond).await;
+    let neg = state
+        .negotiated()
+        .expect("zstd negotiation must succeed against auto caps");
+    assert_eq!(neg.codec(), Some(mt_bond::CodecKind::Zstd));
+    assert_eq!(neg.up.max_level, 10, "slider 80 manual -> zstd cap 10");
+    assert_eq!(neg.up.init_level, 10, "manual: init == mapped max");
+    assert!(!neg.adaptive);
+
+    echo_roundtrip(&bond, echo, &compressible_blob(1024 * 1024)).await;
+
+    let snap = bond.compression_snapshot();
+    assert!(snap.send.blocks > 0, "send counters must record blocks");
+    assert!(
+        snap.send.compressed_blocks > 0,
+        "compressible traffic must actually compress: {snap:?}"
+    );
+    assert!(snap.send.bytes_saved() > 0, "net saving must be positive");
+    assert!(
+        snap.recv.compressed_blocks > 0,
+        "echo path must compress on the way back too"
+    );
+    bond.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn compression_lz4_manual_negotiates_and_carries_data() {
+    let caps = mt_bond::compression::parse_server_caps("auto").unwrap();
+    let (daemon_addr, _daemon) = spawn_daemon_caps(caps).await;
+    let echo = spawn_echo().await;
+    let (links, _a, _b) = bond_links(daemon_addr);
+    let bond = BondOutbound::with_policy_and_compression(
+        links,
+        merge_target(daemon_addr),
+        mt_net::MergePolicy::RoundRobin,
+        mt_bond::CompressionRequest {
+            enabled: true,
+            pref: Some(mt_bond::CodecKind::Lz4),
+            adaptive: false,
+            slider: 80,
+        },
+    );
+    bond.ensure_carriers(Duration::from_secs(5))
+        .await
+        .expect("carriers established");
+    let state = wait_for_bond_state(&bond).await;
+    let neg = state
+        .negotiated()
+        .expect("lz4 negotiation must succeed against auto caps");
+    assert_eq!(neg.codec(), Some(mt_bond::CodecKind::Lz4));
+    assert_eq!(
+        neg.up.max_level, 7,
+        "slider 80 -> lz4 level 7 (65..=84 band)"
+    );
+
+    echo_roundtrip(&bond, echo, &compressible_blob(512 * 1024)).await;
+
+    let snap = bond.compression_snapshot();
+    assert!(
+        snap.send.compressed_blocks > 0,
+        "lz4 must compress: {snap:?}"
+    );
+    assert!(snap.send.bytes_saved() > 0);
+    bond.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn compression_declined_when_server_permission_off_still_carries_data() {
+    // Default daemon (caps OFF): the client offer must be DECLINEd and
+    // the bond must degrade to honest legacy, never error.
+    let (daemon_addr, _daemon) = spawn_daemon().await;
+    let echo = spawn_echo().await;
+    let (links, _a, _b) = bond_links(daemon_addr);
+    let bond = BondOutbound::with_policy_and_compression(
+        links,
+        merge_target(daemon_addr),
+        mt_net::MergePolicy::RoundRobin,
+        mt_bond::CompressionRequest {
+            enabled: true,
+            pref: Some(mt_bond::CodecKind::Zstd),
+            adaptive: false,
+            slider: 50,
+        },
+    );
+    bond.ensure_carriers(Duration::from_secs(5))
+        .await
+        .expect("carriers established");
+    let state = wait_for_bond_state(&bond).await;
+    assert_eq!(
+        state,
+        mt_bond::BondCompression::Unsupported(mt_bond::BondCompression::REASON_DISABLED),
+        "server permission off -> DECLINE(1)"
+    );
+
+    echo_roundtrip(&bond, echo, &compressible_blob(64 * 1024)).await;
+    let snap = bond.compression_snapshot();
+    assert_eq!(snap.send.blocks, 0, "legacy sessions never touch counters");
+    bond.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn compression_client_off_never_offers_even_when_server_allows() {
+    let caps = mt_bond::compression::parse_server_caps("auto").unwrap();
+    let (daemon_addr, _daemon) = spawn_daemon_caps(caps).await;
+    let echo = spawn_echo().await;
+    let (links, _a, _b) = bond_links(daemon_addr);
+    let bond = BondOutbound::new(links, merge_target(daemon_addr));
+    bond.ensure_carriers(Duration::from_secs(5))
+        .await
+        .expect("carriers established");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        bond.compression_snapshot().state,
+        mt_bond::BondCompression::NotOffered,
+        "default OFF: no offer, no negotiation"
+    );
+
+    echo_roundtrip(&bond, echo, &compressible_blob(64 * 1024)).await;
+    assert_eq!(bond.compression_snapshot().send.blocks, 0);
+    bond.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn compression_incompressible_payloads_fall_back_to_stored() {
+    let caps = mt_bond::compression::parse_server_caps("auto").unwrap();
+    let (daemon_addr, _daemon) = spawn_daemon_caps(caps).await;
+    let echo = spawn_echo().await;
+    let (links, _a, _b) = bond_links(daemon_addr);
+    let bond = BondOutbound::with_policy_and_compression(
+        links,
+        merge_target(daemon_addr),
+        mt_net::MergePolicy::RoundRobin,
+        mt_bond::CompressionRequest {
+            enabled: true,
+            pref: Some(mt_bond::CodecKind::Zstd),
+            adaptive: false,
+            slider: 50,
+        },
+    );
+    bond.ensure_carriers(Duration::from_secs(5))
+        .await
+        .expect("carriers established");
+    wait_for_bond_state(&bond).await;
+
+    echo_roundtrip(&bond, echo, &incompressible_blob(256 * 1024)).await;
+
+    let snap = bond.compression_snapshot();
+    assert_eq!(
+        snap.send.compressed_blocks, 0,
+        "random data must never be force-compressed: {snap:?}"
+    );
+    assert!(snap.send.stored_blocks > 0, "stored fallback must engage");
+    assert!(snap.send.bypass_incompressible > 0);
+    bond.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn compression_adaptive_auto_negotiates_zstd() {
+    let caps = mt_bond::compression::parse_server_caps("auto").unwrap();
+    let (daemon_addr, _daemon) = spawn_daemon_caps(caps).await;
+    let echo = spawn_echo().await;
+    let (links, _a, _b) = bond_links(daemon_addr);
+    let bond = BondOutbound::with_policy_and_compression(
+        links,
+        merge_target(daemon_addr),
+        mt_net::MergePolicy::RoundRobin,
+        mt_bond::CompressionRequest {
+            enabled: true,
+            pref: None,
+            adaptive: true,
+            slider: 50,
+        },
+    );
+    bond.ensure_carriers(Duration::from_secs(5))
+        .await
+        .expect("carriers established");
+    let state = wait_for_bond_state(&bond).await;
+    let neg = state.negotiated().expect("adaptive auto must negotiate");
+    assert_eq!(
+        neg.codec(),
+        Some(mt_bond::CodecKind::Zstd),
+        "auto prefers zstd"
+    );
+    assert!(neg.adaptive);
+    assert_eq!(
+        neg.up.max_level, 10,
+        "rate 0 at verify -> slow-link ceiling"
+    );
+    assert_eq!(neg.up.init_level, 3, "adaptive init level");
+
+    echo_roundtrip(&bond, echo, &compressible_blob(256 * 1024)).await;
+    bond.shutdown();
+}
