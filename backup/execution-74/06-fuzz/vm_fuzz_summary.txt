@@ -1,0 +1,20 @@
+rc=0
+--- stdout ---
+== per-target DONE lines ==
+== fuzz decode_wire_payload ==
+Done 1861853 runs in 241 second(s)
+== fuzz decode_block ==
+Done 1166016 runs in 241 second(s)
+== fuzz parse_ping_ext ==
+Done 5568095 runs in 241 second(s)
+== fuzz parse_open_bind ==
+Done 6528683 runs in 241 second(s)
+== fuzz done ==
+== crash/oom/timeout artifacts ==
+(empty = none)
+== ERROR/panic in log ==
+(empty = none)
+== summary done ==
+
+--- stderr ---
+

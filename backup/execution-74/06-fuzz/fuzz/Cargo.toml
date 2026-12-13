@@ -1,0 +1,39 @@
+[package]
+name = "mt-bond-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+mt-bond = { path = "../crates/mt-bond" }
+libfuzzer-sys = "0.4"
+
+# Detach from the parent workspace (copied into a repo clone on the VM).
+[workspace]
+
+[[bin]]
+name = "decode_wire_payload"
+path = "fuzz_targets/decode_wire_payload.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "decode_block"
+path = "fuzz_targets/decode_block.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "parse_ping_ext"
+path = "fuzz_targets/parse_ping_ext.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "parse_open_bind"
+path = "fuzz_targets/parse_open_bind.rs"
+test = false
+doc = false
