@@ -1253,3 +1253,76 @@ and does not depend on Native REALITY in either direction.
 results, review and the ready-to-paste Execution 72 gate prompt live
 in checkpoint-71 + `backup/execution-71` only. PR #19 remains the sole
 open PR, preserved unmerged; v0.20.0 untouched; S26/S29 remain CLOSED.
+
+## D44 - Production adaptive tunnel compression shipped, default OFF (Execution 72, 2026-12-13)
+
+**Context.** E72 executed the D42/D43 limited implementation under
+explicit owner authorization (production wire extension, Zstandard +
+LZ4 Frame C-binding dependencies, configuration, GUI, telemetry,
+adaptive implementation, security validation/decoder fuzzing,
+controlled local testing, PR integration, GitHub backup, roadmap
+update authorized; per-connection compression, Native REALITY
+implementation, production deadline changes, version update, release,
+live remote deployment, branch-protection modification NOT
+authorized). Owner decisions Q1-Q8 adopted (stream-bonding only;
+persist-without-auto-reconnect with pending indicator + explicit
+Reconnect now and master-OFF explained safe reconnect; global
+settings v1 additive serde; Automatic/Zstandard/LZ4 Frame; 1-second
+status polling with dedicated compression card; default OFF with
+security warning; normalized 0-100 slider with zstd ceiling 10 and
+LZ4 ceiling 9, top band never the codec maximum). Evidence:
+`docs/research/2026-12-13-production-compression.md` plus the sealed
+E72 checkpoint + `backup/execution-72`. PR #27 (head `3b57f1b`)
+passed required CI 4/4 (including windows and cross legs with the
+vendored C codecs compiling) and merged expected-head as `af6064e`;
+post-merge main CI success. Track E independent review:
+merge-with-fixes, no P0; its P1 (legacy-echo timeout unreachable)
+and cheap P2s were fixed before merge.
+
+**Decision.** Stream-bonding compression is production code, default
+OFF on both ends. Activation requires BOTH explicit client opt-in
+AND server-operator permission (`mt-merge-server --compression`,
+default off); absent either side, traffic is byte-identical legacy
+(one end old software also stays safe: peers below E72 see legacy
+framing only). No 24-byte header or VERSION change: negotiation
+rides trailing PING/PONG bytes ("MTC1" extension), the codec is a
+1-byte payload-local discriminator inside `Kind::Data`, and OPEN
+carries an "MTB1" bind tag checked against the installed negotiation
+(codec AND level). Codecs: `zstd =0.13.6` with legacy-format decode
+OFF (operating cap 10, decoder window ceiling 32 KiB, single-frame +
+full-consumption) and `lz4 =1.28.1` (vendored C 1.10.0; operating
+cap 9, frame checksums on, BD/content-size pre-check before the C
+decoder). Transport invariants preserved: encode exactly once at
+admission (OPEN and replay never re-encode; replay resends stored
+bytes), decode post-insert/pre-ACK under the reorder guard,
+malformed compressed DATA = session Error close (never a false ACK,
+never a clean CLOSE for unconfirmed data), backlog charged on
+decoded bytes, per-session negotiated snapshot immutable for the
+session lifetime, cancellation-safe AsyncWrite (E60) and confirmed-
+transmission CLOSE (E58) untouched. Adaptive mode is sender-local
+(EWMA encode-latency stepping inside negotiated ceilings); manual
+mode never adapts. Slider ladders validated on the production encode
+path and kept: zstd 0-24->1, 25-44->3, 45-64->7, 65-100->10; LZ4
+0-24->1, 25-44->2, 45-64->4, 65-84->7, 85-100->9. The eligible-
+workload restriction is enforceable form only: both endpoint
+operators opt in for their own tunnel ("trusted workloads" only);
+bypass/stored fallbacks are CPU/robustness mechanisms, explicitly
+NOT side-channel protection, and the GUI warning says so.
+
+**Consequences.** No version change, tag, release, or live
+deployment in E72; the feature rides the next tagged release.
+`release.yml` aarch64 leg gained `CC_`/`AR_aarch64_unknown_linux_gnu`
+for the vendored C codecs; `THIRD_PARTY_NOTICES.md` gained the five
+new crates plus vendored-C BSD-2 notes (full regeneration deferred:
+the file predates ~79 other lockfile entries, pre-existing).
+Accepted non-blocking follow-ups: in-situ on-wire corrupt-DATA e2e
+test, OPEN bind-mismatch / mixed-session / replay-counter
+integration tests, daemon-side compression telemetry surface
+(client-Endpoint-local counters only in v1), rate/CPU envelope
+wiring (documented inert; sender-local latency adaptation is the
+operative mechanism), master-OFF gate keyed on persisted settings
+(GUI pending-reconnect backstop keeps the UI honest). S26/S29 remain
+CLOSED; S7 remains parked (design complete, spike unexecuted,
+separately authorizable; compression is independent of Native
+REALITY in either direction); PR #19 remains the sole open PR,
+preserved unmerged; v0.20.0 untouched; stash untouched.
