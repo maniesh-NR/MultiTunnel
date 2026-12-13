@@ -1326,3 +1326,37 @@ CLOSED; S7 remains parked (design complete, spike unexecuted,
 separately authorizable; compression is independent of Native
 REALITY in either direction); PR #19 remains the sole open PR,
 preserved unmerged; v0.20.0 untouched; stash untouched.
+
+## D45 - Compression hardening validated; envelope rate on wire, daemon telemetry, live master-OFF gate (Execution 73, 2026-12-13)
+
+**Context.** E72 shipped negotiated stream-bonding compression
+(default OFF). E73 hardened it in place: in-situ MITM transport
+tests, daemon-side telemetry, and two corrections discovered
+against the E72 claims.
+
+**Decision.** Keep the E72 wire shape (MTC1/MTB1, 24-byte header,
+VERSION 1) with one additive change: `Offer.rate_bps` (aggregate
+inbound goodput summed across carriers) is serialized into the
+offer ext body bytes 8..16; parsers prefer the ext value and fall
+back to the per-carrier report field for pre-fix clients, and old
+parsers ignore the trailing bytes — mixed-version pairs converge
+with no EXT_VER bump. The verify ping carries no offer; the first
+offer rides the first sweeper ping. Rate 0 remains documented
+unknown-rate handling (slow band), goodput is never presented as
+capacity, and CPU is still not fabricated at negotiation
+(sender-local latency stepping is the operative bound). Daemon
+telemetry is operator-env opt-in (`MT_COMPRESSION_STATS_SECS`),
+aggregate-only, stderr-only. The master-OFF immediate-reconnect
+gate keys off the LIVE bond snapshot, never persisted settings.
+`mt-merge-server` handles SIGTERM as well as SIGINT on Unix so
+systemd stops run the graceful path (final stats line + teardown).
+
+**Consequences.** No version/tag/release/production change in E73:
+the production VM binary remains the pre-compression build
+(verified by byte scan) until an owner-authorized upgrade +
+REALITY-path validation. Accepted follow-ups: gating the
+pre-existing UP:/DOWN: log spam, first-offer rate-0 suppression
+decision, focused reproduction of the intermittent carrier-kill
+stall family (S19; E73 observed it only under harsher-than-faithful
+mechanisms). S26/S29 CLOSED; S7 parked; PR #19 preserved; v0.20.0
+and stash untouched.
