@@ -13,6 +13,11 @@
 //! operator's permission for negotiated tunnel compression (E72, Q7):
 //! default `off` — no block is ever compressed unless the operator
 //! opts this daemon in AND the client requests it.
+//!
+//! `MT_COMPRESSION_STATS_SECS=<n>` (E73) additionally prints one
+//! aggregate compression-statistics line to this daemon's log every
+//! n seconds (and once at shutdown): operator/SSH-visible telemetry
+//! only, no listener, no payload data. Unset/0 = silent.
 
 use std::net::SocketAddr;
 
