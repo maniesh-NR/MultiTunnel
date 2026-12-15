@@ -23,3 +23,11 @@
   effective fallback ladder = [flaresolverr] only; refresh triggers documented.
 - 07: plugin config prepared + exact owner steps; NOT installed/invoked (no
   authorized exposure); local protocol test explicitly not treated as proof.
+
+## Milestone 06 — companion integration (local evidence; live blocked)
+Local 26/26 smoke covers default OFF/503 master_off, persistence fields, auto vs
+manual, optional fallback, requested-vs-effective backend, health reporting,
+honest unavailable/rejected states, functional-when-enabled, MCP independence.
+Ordinary tunnel unchanged: PR #35 additive default-disabled settings + card,
+tunnel paths untouched (diff-reviewed). Live GUI/prod-settings/under-load checks
+require the VM (blocked) and are not claimed.
