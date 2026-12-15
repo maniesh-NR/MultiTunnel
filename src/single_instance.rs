@@ -38,6 +38,10 @@ pub struct InstanceGuard {
     #[cfg(windows)]
     mutex: windows_sys::Win32::Foundation::HANDLE,
     #[cfg(unix)]
+    // Held open solely to keep the flock; dropping (or process exit) closes the
+    // fd and releases the lock. Intentionally never read (the lock is the
+    // open file description / inode, not file contents) — hence allow(dead_code).
+    #[allow(dead_code)]
     file: std::fs::File,
 }
 
@@ -127,10 +131,15 @@ fn acquire_impl(state_dir: &Path) -> Result<InstanceGuard, String> {
 fn acquire_impl(state_dir: &Path) -> Result<InstanceGuard, String> {
     use std::os::unix::io::AsRawFd;
     let lock_path = state_dir.join("single-instance.lock");
+    // Lock-file content is irrelevant (ownership is the flock on the inode;
+    // diagnostics go to a separate sidecar we never read from this file), so
+    // truncate(true) is safe and makes the open options explicit — the flock
+    // is unaffected by truncation (it is inode-based, not content-based).
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
+        .truncate(true)
         .open(&lock_path)
         .map_err(|e| {
             format!(
