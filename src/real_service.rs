@@ -916,32 +916,51 @@ impl Core {
     }
 }
 
-/// E76 Incident B: probe every link concurrently within an overall budget.
-/// Returns a per-link health mask (true = probe OK); not-yet-finished probes
-/// on overall timeout count as false. Bounded; never panics.
+/// E77 Workstream A (fixes Kilo CRITICAL: "completed probes after a slow
+/// earlier link are discarded on timeout"). Probes every link concurrently
+/// and collects results in COMPLETION order via a `JoinSet`, writing each
+/// link's verdict to its own slot as it finishes — a hung early link can no
+/// longer discard later completed successes. One overall deadline bounds the
+/// collection; on expiry, outstanding tasks are ABORTED (cancelled, not
+/// detached) so they cannot retain engine ownership. A panicking probe
+/// leaves that link's slot unhealthy (false) and never corrupts the mask.
+/// Bounded and deterministic; no long real-network waits.
 async fn probe_links_mask(
     links: &[Arc<dyn Outbound>],
     target: &TargetAddr,
     budget: std::time::Duration,
 ) -> Vec<bool> {
-    let handles: Vec<_> = links
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+    use tokio::task::JoinSet;
+
+    // Per-link verdict slot, written by its own task on completion — the
+    // mask is order-independent (no index-order await).
+    let flags: Arc<Vec<AtomicBool>> =
+        Arc::new(links.iter().map(|_| AtomicBool::new(false)).collect());
+    let mut set: JoinSet<()> = JoinSet::new();
+    for (i, l) in links.iter().enumerate() {
+        let l = Arc::clone(l);
+        let t = target.clone();
+        let flag = Arc::clone(&flags);
+        set.spawn(async move {
+            // The store is synchronous immediately after the probe's final
+            // await, so a completed probe always records before any abort
+            // can interleave; a panic before it leaves the slot false.
+            let ok = l.probe(&t).await.is_ok();
+            flag[i].store(ok, AtomicOrdering::SeqCst);
+        });
+    }
+    // Wait for all tasks OR the overall deadline. Completed slots are already
+    // in `flags` regardless of completion order.
+    let collect = async { while set.join_next().await.is_some() {} };
+    let _ = tokio::time::timeout(budget, collect).await;
+    // Cancel outstanding tasks on deadline (cancel, not detach) so they
+    // cannot retain engine ownership past the budget.
+    set.abort_all();
+    flags
         .iter()
-        .map(|l| {
-            let l = Arc::clone(l);
-            let t = target.clone();
-            tokio::spawn(async move { l.probe(&t).await.is_ok() })
-        })
-        .collect();
-    let mut mask: Vec<bool> = vec![false; links.len()];
-    let probe = async {
-        for (i, h) in handles.into_iter().enumerate() {
-            if let Ok(ok) = h.await {
-                mask[i] = ok;
-            }
-        }
-    };
-    let _ = tokio::time::timeout(budget, probe).await;
-    mask
+        .map(|f| f.load(AtomicOrdering::SeqCst))
+        .collect()
 }
 
 /// E76 Incident B: pure degraded-mode decision (deterministic tests).
@@ -5105,6 +5124,188 @@ mod tests {
         );
         // No session/listeners installed: the pre-bind probe aborted first.
         assert_eq!(svc.session_addrs(), (None, None));
+    }
+
+    // ---- E77 Workstream A: probe completion-order collection (Kilo CRITICAL) ----
+
+    /// A scripted link whose PROBE behavior is controllable without real
+    /// network waits: Ok / Err / Hang(duration). Hang sleeps longer than the
+    /// test budget so the collection deadline aborts it (fast, deterministic).
+    #[derive(Clone)]
+    enum ScriptedProbe {
+        Ok,
+        Err,
+        Hang(std::time::Duration),
+    }
+
+    struct ScriptedLink {
+        name: &'static str,
+        behavior: ScriptedProbe,
+    }
+
+    #[async_trait::async_trait]
+    impl Outbound for ScriptedLink {
+        fn name(&self) -> &str {
+            self.name
+        }
+        async fn connect(&self, _t: &TargetAddr) -> anyhow::Result<mt_net::ProxyStream> {
+            anyhow::bail!("scripted link: connect not used in probe tests")
+        }
+        async fn probe(&self, _t: &TargetAddr) -> anyhow::Result<std::time::Duration> {
+            match self.behavior {
+                ScriptedProbe::Ok => Ok(std::time::Duration::from_millis(1)),
+                ScriptedProbe::Err => anyhow::bail!("scripted link: probe fails"),
+                ScriptedProbe::Hang(d) => {
+                    tokio::time::sleep(d).await;
+                    Ok(std::time::Duration::from_millis(1))
+                }
+            }
+        }
+    }
+
+    fn scripted_links(specs: &[ScriptedProbe]) -> Vec<Arc<dyn Outbound>> {
+        specs
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                Arc::new(ScriptedLink {
+                    name: Box::leak(format!("s{i}").into_boxed_str()),
+                    behavior: b.clone(),
+                }) as Arc<dyn Outbound>
+            })
+            .collect()
+    }
+
+    fn probe_target() -> TargetAddr {
+        TargetAddr {
+            host: Host::Ip("127.0.0.1".parse().expect("ip")),
+            port: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_mask_preserves_success_when_first_link_hangs() {
+        // Kilo CRITICAL repro: link 0 hangs past the budget; links 1-2 succeed
+        // immediately. The OLD index-order await discarded 1-2 on timeout.
+        // Completion-order collection must preserve them.
+        let links = scripted_links(&[
+            ScriptedProbe::Hang(std::time::Duration::from_secs(30)),
+            ScriptedProbe::Ok,
+            ScriptedProbe::Ok,
+        ]);
+        let start = std::time::Instant::now();
+        let mask = probe_links_mask(
+            &links,
+            &probe_target(),
+            std::time::Duration::from_millis(300),
+        )
+        .await;
+        let elapsed = start.elapsed();
+        assert_eq!(
+            mask,
+            vec![false, true, true],
+            "completed successes must survive a hung earlier link"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "must return on the budget, not the hang: {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_mask_middle_and_last_hang_preserve_others() {
+        // middle hangs, final succeeds
+        let links = scripted_links(&[
+            ScriptedProbe::Ok,
+            ScriptedProbe::Hang(std::time::Duration::from_secs(30)),
+            ScriptedProbe::Ok,
+        ]);
+        let mask = probe_links_mask(
+            &links,
+            &probe_target(),
+            std::time::Duration::from_millis(300),
+        )
+        .await;
+        assert_eq!(mask, vec![true, false, true]);
+        // last hangs, earlier succeed
+        let links = scripted_links(&[
+            ScriptedProbe::Ok,
+            ScriptedProbe::Ok,
+            ScriptedProbe::Hang(std::time::Duration::from_secs(30)),
+        ]);
+        let mask = probe_links_mask(
+            &links,
+            &probe_target(),
+            std::time::Duration::from_millis(300),
+        )
+        .await;
+        assert_eq!(mask, vec![true, true, false]);
+    }
+
+    #[tokio::test]
+    async fn probe_mask_all_hang_all_fail_all_succeed() {
+        // all hang -> all false, returns on budget (not the hang)
+        let links = scripted_links(&[
+            ScriptedProbe::Hang(std::time::Duration::from_secs(30)),
+            ScriptedProbe::Hang(std::time::Duration::from_secs(30)),
+            ScriptedProbe::Hang(std::time::Duration::from_secs(30)),
+        ]);
+        let start = std::time::Instant::now();
+        let mask = probe_links_mask(
+            &links,
+            &probe_target(),
+            std::time::Duration::from_millis(300),
+        )
+        .await;
+        assert_eq!(mask, vec![false, false, false]);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        // all fail immediately -> all false, fast
+        let links = scripted_links(&[ScriptedProbe::Err, ScriptedProbe::Err, ScriptedProbe::Err]);
+        let mask =
+            probe_links_mask(&links, &probe_target(), std::time::Duration::from_secs(5)).await;
+        assert_eq!(mask, vec![false, false, false]);
+        // all succeed -> all true, fast
+        let links = scripted_links(&[ScriptedProbe::Ok, ScriptedProbe::Ok, ScriptedProbe::Ok]);
+        let mask =
+            probe_links_mask(&links, &probe_target(), std::time::Duration::from_secs(5)).await;
+        assert_eq!(mask, vec![true, true, true]);
+    }
+
+    #[tokio::test]
+    async fn probe_mask_panic_leaves_link_unhealthy_others_preserved() {
+        // A panicking probe must not corrupt the mask: its link is unhealthy,
+        // others that completed before the deadline are preserved.
+        struct PanicLink;
+        #[async_trait::async_trait]
+        impl Outbound for PanicLink {
+            fn name(&self) -> &str {
+                "panic"
+            }
+            async fn connect(&self, _t: &TargetAddr) -> anyhow::Result<mt_net::ProxyStream> {
+                anyhow::bail!("x")
+            }
+            async fn probe(&self, _t: &TargetAddr) -> anyhow::Result<std::time::Duration> {
+                panic!("scripted probe panic");
+            }
+        }
+        let links: Vec<Arc<dyn Outbound>> = vec![
+            Arc::new(PanicLink),
+            Arc::new(ScriptedLink {
+                name: "ok1",
+                behavior: ScriptedProbe::Ok,
+            }),
+            Arc::new(ScriptedLink {
+                name: "ok2",
+                behavior: ScriptedProbe::Ok,
+            }),
+        ];
+        let mask =
+            probe_links_mask(&links, &probe_target(), std::time::Duration::from_secs(5)).await;
+        assert_eq!(
+            mask,
+            vec![false, true, true],
+            "panic link unhealthy, others preserved"
+        );
     }
 
     /// S21 P0 regression (user report: "it stops working when a second
