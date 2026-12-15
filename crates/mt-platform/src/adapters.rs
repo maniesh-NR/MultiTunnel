@@ -62,6 +62,23 @@ pub struct NetAdapter {
     pub if_type: Option<u32>,
 }
 
+impl NetAdapter {
+    /// The IPv4 an engine should `sendThrough`/bind to: the FIRST NON-APIPA
+    /// unicast IPv4, or `None` when the adapter has no usable (non-APIPA)
+    /// IPv4.
+    ///
+    /// Why not `ipv4.first()`: `ipv4` orders APIPA last but still INCLUDES it,
+    /// so an APIPA-only adapter (DHCP failure, no other address) would yield
+    /// `169.254.x.x` as the bind source → Xray `bind: The requested address
+    /// is not valid in its context` (the E76 Incident A symptom). Private
+    /// RFC1918/ULA addresses ARE valid bind sources and are kept; only
+    /// link-local APIPA is rejected for binding. Returns None (not the APIPA)
+    /// so callers SKIP the adapter rather than pin an unusable source.
+    pub fn bind_ip(&self) -> Option<IpAddr> {
+        self.ipv4.iter().copied().find(|ip| !is_apipa(ip))
+    }
+}
+
 /// Enumerate network adapters. NEVER panics; on failure returns an empty
 /// vec (fail-open — an enumeration failure must not block the app).
 /// Loopback is always excluded.

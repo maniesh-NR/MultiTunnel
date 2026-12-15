@@ -254,9 +254,10 @@ pub struct BondedAdapter {
 
 /// Resolve persisted bonded-adapter ids against `adapters` (pure — the
 /// caller passes the CURRENT enumeration so tests can inject fixtures).
-/// Fail-open per id: unknown ids and IPv4-less adapters are skipped with a
-/// warning (see module note 15); the remaining adapters keep their
-/// settings-file order, duplicates collapse.
+/// Fail-open per id: unknown ids, IPv4-less adapters, and APIPA-only adapters
+/// (E76 Incident A — cannot bind a usable source) are skipped with a warning;
+/// the remaining adapters keep their settings-file order, duplicates collapse.
+/// Valid private IPv4 is never rejected (only APIPA for binding).
 pub fn resolve_bonded(ids: &[String], adapters: &[NetAdapter]) -> Vec<BondedAdapter> {
     let mut out: Vec<BondedAdapter> = Vec::new();
     for id in ids {
@@ -267,13 +268,25 @@ pub fn resolve_bonded(ids: &[String], adapters: &[NetAdapter]) -> Vec<BondedAdap
             tracing::warn!("bonded adapter {id:?} is not present on this machine; skipping");
             continue;
         };
-        // IPv4 list is normal-first/link-local-last (mt-platform), so
-        // `first` is the right bind address.
-        let Some(ip) = adapter.ipv4.first() else {
-            tracing::warn!(
-                "bonded adapter {:?} has no IPv4 address (down or IPv6-only); skipping",
-                adapter.name
-            );
+        // E76 Incident A: bind the FIRST NON-APIPA IPv4 (NetAdapter::bind_ip).
+        // `ipv4.first()` would be APIPA for an APIPA-only adapter (DHCP failure),
+        // which makes Xray fail with `bind: The requested address is not valid
+        // in its context` (169.254.20.53:0 -> GCP:443). APIPA-only adapters are
+        // skipped (they cannot reach the internet bound to APIPA); valid private
+        // RFC1918 IPv4 remains a bindable source. Never unpin silently.
+        let Some(ip) = adapter.bind_ip() else {
+            if adapter.ipv4.is_empty() {
+                tracing::warn!(
+                    "bonded adapter {:?} has no IPv4 address (down or IPv6-only); skipping",
+                    adapter.name
+                );
+            } else {
+                tracing::warn!(
+                    "bonded adapter {:?} has only APIPA (169.254.x.x, DHCP failure); \
+                     skipping — cannot bind a usable source",
+                    adapter.name
+                );
+            }
             continue;
         };
         out.push(BondedAdapter {
@@ -345,10 +358,20 @@ struct AdapterBindSource {
 
 impl mt_engine::SendThroughSource for AdapterBindSource {
     fn current_bind(&self) -> Option<String> {
-        mt_platform::enumerate_adapters()
+        let a = mt_platform::enumerate_adapters()
             .into_iter()
-            .find(|a| a.id == self.id)
-            .and_then(|a| a.ipv4.first().map(|ip| ip.to_string()))
+            .find(|a| a.id == self.id)?;
+        match a.bind_ip() {
+            // Usable (non-APIPA) IPv4: re-pin it (self-heals DHCP re-acquire).
+            Some(ip) => Some(ip.to_string()),
+            // Only APIPA (or IPv4-less): do NOT unpin silently — unpinning
+            // could egress via an unintended adapter. Return the APIPA so the
+            // engine attempts the bind, fails, and bounded-degrades (no
+            // infinite loop, no escape); the per-connection fallback skips it.
+            // None only when the adapter is gone or has no IPv4 at all.
+            None if a.ipv4.is_empty() => None,
+            None => Some(a.ipv4[0].to_string()),
+        }
     }
 }
 
@@ -893,6 +916,82 @@ impl Core {
     }
 }
 
+/// E77 Workstream A (fixes Kilo CRITICAL: "completed probes after a slow
+/// earlier link are discarded on timeout"). Probes every link concurrently
+/// and collects results in COMPLETION order via a `JoinSet`, writing each
+/// link's verdict to its own slot as it finishes — a hung early link can no
+/// longer discard later completed successes. One overall deadline bounds the
+/// collection; on expiry, outstanding tasks are ABORTED (cancelled, not
+/// detached) so they cannot retain engine ownership. A panicking probe
+/// leaves that link's slot unhealthy (false) and never corrupts the mask.
+/// Bounded and deterministic; no long real-network waits.
+async fn probe_links_mask(
+    links: &[Arc<dyn Outbound>],
+    target: &TargetAddr,
+    budget: std::time::Duration,
+) -> Vec<bool> {
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+    use tokio::task::JoinSet;
+
+    // Per-link verdict slot, written by its own task on completion — the
+    // mask is order-independent (no index-order await).
+    let flags: Arc<Vec<AtomicBool>> =
+        Arc::new(links.iter().map(|_| AtomicBool::new(false)).collect());
+    let mut set: JoinSet<()> = JoinSet::new();
+    for (i, l) in links.iter().enumerate() {
+        let l = Arc::clone(l);
+        let t = target.clone();
+        let flag = Arc::clone(&flags);
+        set.spawn(async move {
+            // The store is synchronous immediately after the probe's final
+            // await, so a completed probe always records before any abort
+            // can interleave; a panic before it leaves the slot false.
+            let ok = l.probe(&t).await.is_ok();
+            flag[i].store(ok, AtomicOrdering::SeqCst);
+        });
+    }
+    // Wait for all tasks OR the overall deadline. Completed slots are already
+    // in `flags` regardless of completion order.
+    let collect = async { while set.join_next().await.is_some() {} };
+    let _ = tokio::time::timeout(budget, collect).await;
+    // Cancel outstanding tasks on deadline (cancel, not detach) so they
+    // cannot retain engine ownership past the budget.
+    set.abort_all();
+    flags
+        .iter()
+        .map(|f| f.load(AtomicOrdering::SeqCst))
+        .collect()
+}
+
+/// E76 Incident B: pure degraded-mode decision (deterministic tests).
+#[derive(Debug, PartialEq)]
+enum LinkPlan {
+    /// Stream bond healthy end-to-end — use it.
+    Bond,
+    /// Per-connection mode with this per-link health mask (some false = dead,
+    /// but >=1 healthy → degraded, still connected via per-connection fallback).
+    PerConnection(Vec<bool>),
+    /// No healthy path → fail the connect.
+    Fail,
+}
+
+fn plan_links(stream: bool, bond_ok: bool, raw_health: &[bool]) -> LinkPlan {
+    let any_healthy = raw_health.iter().any(|h| *h);
+    if stream {
+        if bond_ok {
+            LinkPlan::Bond
+        } else if any_healthy {
+            LinkPlan::PerConnection(raw_health.to_vec())
+        } else {
+            LinkPlan::Fail
+        }
+    } else if any_healthy {
+        LinkPlan::PerConnection(raw_health.to_vec())
+    } else {
+        LinkPlan::Fail
+    }
+}
+
 /// The production [`MtService`]: ProfileStore + ProxyServer + ManagedEngine
 /// + mt-platform + legacy sysproxy, glued per the module docs.
 #[derive(Clone)]
@@ -1112,7 +1211,7 @@ impl RealService {
                 )));
             }
         }
-        let links = match self.core.factory.build(&profile, &bonded).await {
+        let raw_links = match self.core.factory.build(&profile, &bonded).await {
             Ok(l) if !l.is_empty() => l,
             Ok(_) => {
                 Self::fail_connect(&self.core, "link factory produced no links".into()).await;
@@ -1149,72 +1248,125 @@ impl RealService {
         let socks = SocketAddr::from((bind_ip, settings.settings.socks_port));
         let http = SocketAddr::from((bind_ip, settings.settings.http_port));
 
-        // S9 stream bonding (D17): ONE BondOutbound over the per-adapter
-        // engine links — every connection's BYTES are split across the
-        // carriers and merged by mt-merge-server on the tunnel server.
-        // Carriers ride the engines via VLESS targets of 127.0.0.1:<merge
-        // port> (server-side loopback, reached THROUGH each tunnel).
-        let mut bond: Option<Arc<BondOutbound>> = None;
-        let links: Vec<Arc<dyn Outbound>> =
-            if settings.settings.bond_mode == "stream" && !links.is_empty() {
-                let merge_target = TargetAddr {
-                    host: Host::Ip("127.0.0.1".parse().expect("loopback parses")),
-                    port: settings.settings.merge_port,
-                };
-                // The bond keeps its OWN Arc clones of the engines; the
-                // originals stay usable for the per-connection fallback.
-                // E72: the persisted compression request rides the bond
-                // (default OFF = byte-identical legacy; negotiation still
-                // requires the server operator's permission).
-                let candidate = BondOutbound::with_policy_and_compression(
-                    links.clone(),
-                    merge_target,
-                    policy,
-                    compression_request(&settings.settings),
-                );
-                match candidate.ensure_carriers(CONNECT_PROBE_BUDGET).await {
-                    Ok(report) => {
-                        // D20: per-carrier verdicts in the GUI log — a dead
-                        // carrier (e.g. a WiFi engine dial failure) must be
-                        // VISIBLE, not just a tracing line in a file.
-                        for line in &report.lines {
-                            self.core
-                                .emit(ServiceEvent::LogLine(format!("INFO  carrier {line}")));
-                        }
-                        if report.live < links.len() {
-                            self.core.emit(ServiceEvent::LogLine(format!(
-                                "WARN  stream bonding active with {}/{} carriers — bytes \
-                                 ride the live adapter(s); the dead one keeps respawning",
-                                report.live,
-                                links.len()
-                            )));
-                        } else {
-                            self.core.emit(ServiceEvent::LogLine(format!(
-                                "INFO  stream bonding active — {} carriers, frames spread by the \
-                                 '{}' merge policy across them",
-                                report.live, settings.settings.merge_policy
-                            )));
-                        }
-                        bond = Some(Arc::clone(&candidate));
-                        vec![candidate as Arc<dyn Outbound>]
+        // S9 stream bonding (D17) candidate — built now but NOT committed to
+        // the session until its end-to-end probe passes (see the probe/decide
+        // below; E76 Incident B). The raw links stay available for the
+        // per-connection fallback. E72: the persisted compression request
+        // rides the bond (default OFF = byte-identical legacy; negotiation
+        // still requires the server operator's permission).
+        let stream_mode = settings.settings.bond_mode == "stream" && !raw_links.is_empty();
+        let merge_target = TargetAddr {
+            host: Host::Ip("127.0.0.1".parse().expect("loopback parses")),
+            port: settings.settings.merge_port,
+        };
+        let bond_candidate: Option<Arc<BondOutbound>> = if stream_mode {
+            let candidate = BondOutbound::with_policy_and_compression(
+                raw_links.clone(),
+                merge_target,
+                policy,
+                compression_request(&settings.settings),
+            );
+            match candidate.ensure_carriers(CONNECT_PROBE_BUDGET).await {
+                Ok(report) => {
+                    // D20: per-carrier verdicts in the GUI log — a dead
+                    // carrier (e.g. a WiFi engine dial failure) must be
+                    // VISIBLE, not just a tracing line in a file.
+                    for line in &report.lines {
+                        self.core
+                            .emit(ServiceEvent::LogLine(format!("INFO  carrier {line}")));
                     }
-                    Err(e) => {
-                        // Never black-hole (D17 §5): per-connection mode.
+                    if report.live < raw_links.len() {
                         self.core.emit(ServiceEvent::LogLine(format!(
-                            "WARN  stream bonding unavailable ({e}) — per-connection \
-                             spreading instead. Likely causes: mt-merge-server not \
-                             running on the tunnel server, or the server's Xray \
-                             freedom policy blocks the merge port (Xray 26.x blackholes \
-                             loopback targets from VLESS by default). Fix on the VM: \
-                             sudo bash server/setup-xray-reality.sh (idempotently patches \
-                             the Xray finalRules allow) + sudo bash server/setup-merge-daemon.sh"
+                            "WARN  stream bonding active with {}/{} carriers — bytes \
+                             ride the live adapter(s); the dead one keeps respawning",
+                            report.live,
+                            raw_links.len()
                         )));
-                        links
+                    } else {
+                        self.core.emit(ServiceEvent::LogLine(format!(
+                            "INFO  stream bonding active — {} carriers, frames spread by the \
+                             '{}' merge policy across them",
+                            report.live, settings.settings.merge_policy
+                        )));
                     }
+                    Some(candidate)
                 }
-            } else {
-                links
-            };
+                Err(e) => {
+                    // Never black-hole (D17 §5): per-connection mode.
+                    self.core.emit(ServiceEvent::LogLine(format!(
+                        "WARN  stream bonding unavailable ({e}) — per-connection \
+                         spreading instead. Likely causes: mt-merge-server not \
+                         running on the tunnel server, or the server's Xray \
+                         freedom policy blocks the merge port (Xray 26.x blackholes \
+                         loopback targets from VLESS by default). Fix on the VM: \
+                         sudo bash server/setup-xray-reality.sh (idempotently patches \
+                         the Xray finalRules allow) + sudo bash server/setup-merge-daemon.sh"
+                    )));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        // E76 Incident B: probe EVERY link concurrently (bounded budget)
+        // BEFORE binding the local listeners, then decide the transport
+        // topology with the pure planner. The old code probed only
+        // links.first() and aborted the whole connect when that one link
+        // was dead — even with healthy adapters. Now: >=1 healthy link
+        // connects (stream bond when available and usable, else
+        // per-connection over the healthy subset); only when EVERY link
+        // fails do we abort — and because the probe runs before the
+        // server is built, that abort leaves no listeners bound
+        // (Incident C partial-init rollback). The old post-install
+        // first-link probe is redundant: this is the same engine-level
+        // probe, already covering every selected link.
+        let health = probe_links_mask(&raw_links, &probe_target, CONNECT_PROBE_BUDGET).await;
+        let bond_ok = bond_candidate.is_some();
+        let plan = plan_links(stream_mode, bond_ok, &health);
+        let (links, bond): (Vec<Arc<dyn Outbound>>, Option<Arc<BondOutbound>>) = match plan {
+            LinkPlan::Bond => {
+                let bond = bond_candidate.expect("Bond plan requires a bond candidate");
+                let links: Vec<Arc<dyn Outbound>> = vec![bond.clone() as Arc<dyn Outbound>];
+                (links, Some(bond))
+            }
+            LinkPlan::PerConnection(mask) => {
+                let healthy: Vec<Arc<dyn Outbound>> = raw_links
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask[*i])
+                    .map(|(_, l)| Arc::clone(l))
+                    .collect();
+                let dead = mask.iter().filter(|h| !**h).count();
+                if dead > 0 {
+                    self.core.emit(ServiceEvent::LogLine(format!(
+                        "WARN  degraded connect: {dead}/{} link(s) failed the probe — \
+                         per-connection spreading over the {} healthy link(s)",
+                        raw_links.len(),
+                        healthy.len()
+                    )));
+                }
+                (healthy, None)
+            }
+            LinkPlan::Fail => {
+                let detail = raw_links
+                    .iter()
+                    .enumerate()
+                    .map(|(i, _)| format!("link {i}: probe failed"))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                Self::fail_connect(
+                    &self.core,
+                    format!(
+                        "all {} links failed the connectivity probe ({detail}) — \
+                         refusing to start a black-hole connection",
+                        raw_links.len()
+                    ),
+                )
+                .await;
+                return;
+            }
+        };
+
         let server = Arc::new(
             ProxyServer::new(socks, http, links.clone(), router, policy)
                 .with_probe_target(probe_target.clone())
@@ -1273,32 +1425,10 @@ impl RealService {
             return;
         };
 
-        // Full round-trip probe through the link (engine spawn/download
-        // included; the budget covers a first-run engine fetch).
-        let Some(link) = links.first().cloned() else {
-            // Unreachable (an empty link list failed above) — belt and braces.
-            self.abort_connect(shutdown_tx, run_handle, pump_handle)
-                .await;
-            Self::fail_connect(&self.core, "no links".into()).await;
-            return;
-        };
-        tracing::info!("probing link {:?} via {proxy_addr}", link.name());
-        let probe = tokio::time::timeout(CONNECT_PROBE_BUDGET, link.probe(&probe_target)).await;
-        match probe {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => {
-                self.abort_connect(shutdown_tx, run_handle, pump_handle)
-                    .await;
-                Self::fail_connect(&self.core, format!("link probe failed: {e}")).await;
-                return;
-            }
-            Err(_) => {
-                self.abort_connect(shutdown_tx, run_handle, pump_handle)
-                    .await;
-                Self::fail_connect(&self.core, "link probe timed out".into()).await;
-                return;
-            }
-        }
+        // Note: the old post-install first-link probe (which aborted the
+        // connect when links.first() was dead) is replaced by the pre-bind
+        // all-link probe above — Incident B. The disconnect race check and
+        // session install below are unchanged.
 
         // A disconnect request landing mid-connect wins.
         if self.core.disconnect_requested.swap(false, Ordering::SeqCst) {
@@ -3431,6 +3561,47 @@ mod tests {
         }
     }
 
+    /// E76 Incident B: synthetic link factory with a configurable health
+    /// pattern. Alive links dial the loopback echo/exit server; dead links
+    /// dial a closed port (probe/connect refused). Always returns 3 links
+    /// so the degraded / all-dead paths are deterministic. (Test fake —
+    /// ignores the real bonded-adapter count.)
+    struct PatternFactory {
+        echo: SocketAddr,
+        dead: SocketAddr,
+        alive: [bool; 3],
+    }
+
+    #[async_trait::async_trait]
+    impl LinkFactory for PatternFactory {
+        async fn build(
+            &self,
+            _profile: &Profile,
+            _bonded: &[BondedAdapter],
+        ) -> anyhow::Result<Vec<Arc<dyn Outbound>>> {
+            Ok((0..3)
+                .map(|i| {
+                    let echo = if self.alive[i] { self.echo } else { self.dead };
+                    Arc::new(FakeLink {
+                        name: Box::leak(format!("fake-{i}").into_boxed_str()),
+                        echo,
+                    }) as Arc<dyn Outbound>
+                })
+                .collect())
+        }
+    }
+
+    /// A closed loopback port: connections are refused (the dead link's
+    /// dial target). The listener is dropped immediately after binding so
+    /// nothing accepts — unlike an accept-and-drop listener, which would
+    /// still complete the TCP handshake and look healthy.
+    fn closed_port() -> SocketAddr {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind dead probe");
+        let addr = l.local_addr().expect("dead addr");
+        drop(l);
+        addr
+    }
+
     /// settings.json with ephemeral local ports and a loopback probe target.
     /// `settings_version` is CURRENT so the fixture's explicit "failover"
     /// is respected verbatim (the D20 migration only touches version-0
@@ -4846,6 +5017,295 @@ mod tests {
         let snap = svc.status().await;
         assert_eq!(snap.state, ServiceState::Disconnected);
         assert_eq!(svc.session_addrs(), (None, None));
+    }
+
+    // ---- E76 Incident B: degraded connect (never abort on links.first()) ----
+
+    /// Pure planner tests (deterministic, no I/O): stream bonding is used
+    /// when available and usable; otherwise per-connection over the healthy
+    /// subset; fail only when NO link is healthy.
+    #[test]
+    fn plan_links_stream_prefers_bond() {
+        let health = [true, true, true];
+        assert_eq!(plan_links(true, true, &health), LinkPlan::Bond);
+        // Bond available with one dead carrier → still bond (D17 partial:
+        // the carrier set is already reduced by ensure_carriers).
+        assert_eq!(plan_links(true, true, &[true, false, true]), LinkPlan::Bond);
+        // No bond + one dead → per-connection over the healthy subset.
+        assert_eq!(
+            plan_links(true, false, &[true, false, true]),
+            LinkPlan::PerConnection(vec![true, false, true])
+        );
+        // No bond + all dead → fail (never a black hole).
+        assert_eq!(
+            plan_links(true, false, &[false, false, false]),
+            LinkPlan::Fail
+        );
+    }
+
+    #[test]
+    fn plan_links_per_connection_mode() {
+        // Per-connection mode: the bond is irrelevant; healthy subset or
+        // fail when everything is dead.
+        assert_eq!(
+            plan_links(false, false, &[true, false, true]),
+            LinkPlan::PerConnection(vec![true, false, true])
+        );
+        assert_eq!(
+            plan_links(false, true, &[true, true]),
+            LinkPlan::PerConnection(vec![true, true])
+        );
+        assert_eq!(plan_links(false, false, &[false, false]), LinkPlan::Fail);
+    }
+
+    /// E76 Incident B regression: per-connection mode with ONE dead link
+    /// among healthy ones must SUCCEED degraded — the old code probed
+    /// links.first() and aborted the whole connect when that one was dead.
+    #[tokio::test]
+    async fn incident_b_degraded_connect_one_dead_link_per_connection() {
+        let exit = spawn_exit_echo("127.0.0.1").await;
+        let dead = closed_port();
+        let paths = scratch("b-degraded");
+        write_settings(&paths, exit.port(), false);
+        let mut file = SettingsFile::load(&paths.settings_file());
+        file.settings.bond_mode = "per-connection".to_string();
+        file.settings.exit_probe_url = format!("http://127.0.0.1:{}/json", exit.port());
+        file.save(&paths.settings_file()).expect("save settings");
+        let svc = RealService::with(
+            paths,
+            Arc::new(PatternFactory {
+                echo: exit,
+                dead,
+                alive: [true, false, true],
+            }),
+        );
+        let view = svc.import_link(VLESS_REALITY).await.expect("import");
+        svc.set_active_profile(&view.tag).await.expect("set active");
+        svc.connect().await;
+        assert_eq!(
+            svc.status().await.state,
+            ServiceState::Connected,
+            "one dead link must not abort the connect"
+        );
+        // The data plane flows over the HEALTHY links only (the dead one
+        // is excluded from the server's link set).
+        let info = svc.exit_probe().await.expect("degraded exit probe");
+        assert_eq!(info.exit_ip, "127.0.0.1");
+        svc.disconnect().await;
+    }
+
+    /// E76 Incident B: ALL links dead → the connect fails fast (the probe
+    /// runs BEFORE the server build, so no listeners are bound — the
+    /// Incident C partial-init rollback) and the service is not left
+    /// Connected with a black-hole session.
+    #[tokio::test]
+    async fn incident_b_all_dead_links_fail_without_listeners() {
+        let dead = closed_port();
+        let paths = scratch("b-alldead");
+        write_settings(&paths, dead.port(), false);
+        let mut file = SettingsFile::load(&paths.settings_file());
+        file.settings.bond_mode = "per-connection".to_string();
+        file.save(&paths.settings_file()).expect("save settings");
+        let svc = RealService::with(
+            paths,
+            Arc::new(PatternFactory {
+                echo: dead,
+                dead,
+                alive: [false, false, false],
+            }),
+        );
+        let view = svc.import_link(VLESS_REALITY).await.expect("import");
+        svc.set_active_profile(&view.tag).await.expect("set active");
+        svc.connect().await;
+        assert_ne!(
+            svc.status().await.state,
+            ServiceState::Connected,
+            "all links dead must not connect"
+        );
+        // No session/listeners installed: the pre-bind probe aborted first.
+        assert_eq!(svc.session_addrs(), (None, None));
+    }
+
+    // ---- E77 Workstream A: probe completion-order collection (Kilo CRITICAL) ----
+
+    /// A scripted link whose PROBE behavior is controllable without real
+    /// network waits: Ok / Err / Hang(duration). Hang sleeps longer than the
+    /// test budget so the collection deadline aborts it (fast, deterministic).
+    #[derive(Clone)]
+    enum ScriptedProbe {
+        Ok,
+        Err,
+        Hang(std::time::Duration),
+    }
+
+    struct ScriptedLink {
+        name: &'static str,
+        behavior: ScriptedProbe,
+    }
+
+    #[async_trait::async_trait]
+    impl Outbound for ScriptedLink {
+        fn name(&self) -> &str {
+            self.name
+        }
+        async fn connect(&self, _t: &TargetAddr) -> anyhow::Result<mt_net::ProxyStream> {
+            anyhow::bail!("scripted link: connect not used in probe tests")
+        }
+        async fn probe(&self, _t: &TargetAddr) -> anyhow::Result<std::time::Duration> {
+            match self.behavior {
+                ScriptedProbe::Ok => Ok(std::time::Duration::from_millis(1)),
+                ScriptedProbe::Err => anyhow::bail!("scripted link: probe fails"),
+                ScriptedProbe::Hang(d) => {
+                    tokio::time::sleep(d).await;
+                    Ok(std::time::Duration::from_millis(1))
+                }
+            }
+        }
+    }
+
+    fn scripted_links(specs: &[ScriptedProbe]) -> Vec<Arc<dyn Outbound>> {
+        specs
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                Arc::new(ScriptedLink {
+                    name: Box::leak(format!("s{i}").into_boxed_str()),
+                    behavior: b.clone(),
+                }) as Arc<dyn Outbound>
+            })
+            .collect()
+    }
+
+    fn probe_target() -> TargetAddr {
+        TargetAddr {
+            host: Host::Ip("127.0.0.1".parse().expect("ip")),
+            port: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_mask_preserves_success_when_first_link_hangs() {
+        // Kilo CRITICAL repro: link 0 hangs past the budget; links 1-2 succeed
+        // immediately. The OLD index-order await discarded 1-2 on timeout.
+        // Completion-order collection must preserve them.
+        let links = scripted_links(&[
+            ScriptedProbe::Hang(std::time::Duration::from_secs(30)),
+            ScriptedProbe::Ok,
+            ScriptedProbe::Ok,
+        ]);
+        let start = std::time::Instant::now();
+        let mask = probe_links_mask(
+            &links,
+            &probe_target(),
+            std::time::Duration::from_millis(300),
+        )
+        .await;
+        let elapsed = start.elapsed();
+        assert_eq!(
+            mask,
+            vec![false, true, true],
+            "completed successes must survive a hung earlier link"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "must return on the budget, not the hang: {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_mask_middle_and_last_hang_preserve_others() {
+        // middle hangs, final succeeds
+        let links = scripted_links(&[
+            ScriptedProbe::Ok,
+            ScriptedProbe::Hang(std::time::Duration::from_secs(30)),
+            ScriptedProbe::Ok,
+        ]);
+        let mask = probe_links_mask(
+            &links,
+            &probe_target(),
+            std::time::Duration::from_millis(300),
+        )
+        .await;
+        assert_eq!(mask, vec![true, false, true]);
+        // last hangs, earlier succeed
+        let links = scripted_links(&[
+            ScriptedProbe::Ok,
+            ScriptedProbe::Ok,
+            ScriptedProbe::Hang(std::time::Duration::from_secs(30)),
+        ]);
+        let mask = probe_links_mask(
+            &links,
+            &probe_target(),
+            std::time::Duration::from_millis(300),
+        )
+        .await;
+        assert_eq!(mask, vec![true, true, false]);
+    }
+
+    #[tokio::test]
+    async fn probe_mask_all_hang_all_fail_all_succeed() {
+        // all hang -> all false, returns on budget (not the hang)
+        let links = scripted_links(&[
+            ScriptedProbe::Hang(std::time::Duration::from_secs(30)),
+            ScriptedProbe::Hang(std::time::Duration::from_secs(30)),
+            ScriptedProbe::Hang(std::time::Duration::from_secs(30)),
+        ]);
+        let start = std::time::Instant::now();
+        let mask = probe_links_mask(
+            &links,
+            &probe_target(),
+            std::time::Duration::from_millis(300),
+        )
+        .await;
+        assert_eq!(mask, vec![false, false, false]);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        // all fail immediately -> all false, fast
+        let links = scripted_links(&[ScriptedProbe::Err, ScriptedProbe::Err, ScriptedProbe::Err]);
+        let mask =
+            probe_links_mask(&links, &probe_target(), std::time::Duration::from_secs(5)).await;
+        assert_eq!(mask, vec![false, false, false]);
+        // all succeed -> all true, fast
+        let links = scripted_links(&[ScriptedProbe::Ok, ScriptedProbe::Ok, ScriptedProbe::Ok]);
+        let mask =
+            probe_links_mask(&links, &probe_target(), std::time::Duration::from_secs(5)).await;
+        assert_eq!(mask, vec![true, true, true]);
+    }
+
+    #[tokio::test]
+    async fn probe_mask_panic_leaves_link_unhealthy_others_preserved() {
+        // A panicking probe must not corrupt the mask: its link is unhealthy,
+        // others that completed before the deadline are preserved.
+        struct PanicLink;
+        #[async_trait::async_trait]
+        impl Outbound for PanicLink {
+            fn name(&self) -> &str {
+                "panic"
+            }
+            async fn connect(&self, _t: &TargetAddr) -> anyhow::Result<mt_net::ProxyStream> {
+                anyhow::bail!("x")
+            }
+            async fn probe(&self, _t: &TargetAddr) -> anyhow::Result<std::time::Duration> {
+                panic!("scripted probe panic");
+            }
+        }
+        let links: Vec<Arc<dyn Outbound>> = vec![
+            Arc::new(PanicLink),
+            Arc::new(ScriptedLink {
+                name: "ok1",
+                behavior: ScriptedProbe::Ok,
+            }),
+            Arc::new(ScriptedLink {
+                name: "ok2",
+                behavior: ScriptedProbe::Ok,
+            }),
+        ];
+        let mask =
+            probe_links_mask(&links, &probe_target(), std::time::Duration::from_secs(5)).await;
+        assert_eq!(
+            mask,
+            vec![false, true, true],
+            "panic link unhealthy, others preserved"
+        );
     }
 
     /// S21 P0 regression (user report: "it stops working when a second

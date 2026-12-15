@@ -31,6 +31,7 @@ pub mod netmerge;
 pub mod port_exclusions;
 pub mod profiles;
 pub mod real_service;
+pub mod single_instance;
 pub mod supervisor;
 pub mod sysproxy;
 pub mod tray;
