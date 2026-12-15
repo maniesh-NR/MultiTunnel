@@ -88,9 +88,32 @@ fn dir_tag(state_dir: &Path) -> u64 {
     h
 }
 
+/// E77: classification of a non-blocking WaitForSingleObject result.
+/// WAIT_OBJECT_0 and WAIT_ABANDONED both mean THIS caller owns the mutex;
+/// WAIT_ABANDONED is the crash-recovery case (prior owner died while holding
+/// it, ownership granted to the waiter) and must NOT be treated as failure.
+/// WAIT_TIMEOUT is a genuine conflict with a live holder.
+#[cfg(windows)]
+#[derive(Debug, PartialEq)]
+enum WaitOutcome {
+    Acquired,
+    Conflict,
+    Failed(&'static str),
+}
+
+#[cfg(windows)]
+fn classify_wait(rc: u32) -> WaitOutcome {
+    use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    match rc {
+        WAIT_OBJECT_0 | WAIT_ABANDONED => WaitOutcome::Acquired,
+        WAIT_TIMEOUT => WaitOutcome::Conflict,
+        _ => WaitOutcome::Failed("unexpected wait result"),
+    }
+}
+
 #[cfg(windows)]
 fn acquire_impl(state_dir: &Path) -> Result<InstanceGuard, String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
     // Wide, NUL-terminated mutex name keyed by the state dir (per-install,
     // consistent with the unix flock file; isolated for tests using unique
@@ -109,20 +132,23 @@ fn acquire_impl(state_dir: &Path) -> Result<InstanceGuard, String> {
     }
     // Try to take ownership without blocking. With initial-owner = FALSE the
     // mutex is unowned on creation; the first process to wait-and-get
-    // WAIT_OBJECT_0 owns it, the rest get WAIT_TIMEOUT (a real conflict).
+    // WAIT_OBJECT_0 owns it; WAIT_ABANDONED (prior owner crashed) also grants
+    // ownership to this caller; the rest get WAIT_TIMEOUT (a real conflict).
     // SAFETY: WaitForSingleObject on a valid mutex handle with 0 timeout.
-    match unsafe { WaitForSingleObject(handle, 0) } {
-        WAIT_OBJECT_0 => {
+    match classify_wait(unsafe { WaitForSingleObject(handle, 0) }) {
+        WaitOutcome::Acquired => {
             let _ = write_owner_sidecar(state_dir); // diagnostics only; best-effort
             Ok(InstanceGuard { mutex: handle })
         }
-        WAIT_TIMEOUT => {
+        WaitOutcome::Conflict => {
             unsafe { CloseHandle(handle) };
             Err(conflict_message(state_dir))
         }
-        _ => {
+        WaitOutcome::Failed(why) => {
             unsafe { CloseHandle(handle) };
-            Err("single-instance: could not acquire the mutex (unexpected wait result)".to_string())
+            Err(format!(
+                "single-instance: could not acquire the mutex ({why})"
+            ))
         }
     }
 }
@@ -373,5 +399,26 @@ mod tests {
             let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// E77: WAIT_ABANDONED means the prior owner died while holding the mutex
+    /// and ownership is granted to the caller (crash recovery) — it must map
+    /// to Acquired, not a failure. Regression for the Kilo finding (the old
+    /// catch-all refused startup in exactly this crash case).
+    #[cfg(windows)]
+    #[test]
+    fn wait_abandoned_is_acquire_not_failure() {
+        use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        assert_eq!(classify_wait(WAIT_OBJECT_0), WaitOutcome::Acquired);
+        assert_eq!(
+            classify_wait(WAIT_ABANDONED),
+            WaitOutcome::Acquired,
+            "abandoned (prior owner crashed) => caller owns it"
+        );
+        assert_eq!(classify_wait(WAIT_TIMEOUT), WaitOutcome::Conflict);
+        assert_eq!(
+            classify_wait(9999),
+            WaitOutcome::Failed("unexpected wait result")
+        );
     }
 }
