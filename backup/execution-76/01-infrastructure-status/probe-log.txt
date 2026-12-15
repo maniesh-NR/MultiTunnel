@@ -1,0 +1,4 @@
+2026-12-15 E76 start: ssh_probe.py -> CONNECTION TIMEOUT (TCP connect)
+2026-12-15 later probe: TCP22 TimeoutError 8.01s (no accept)
+gcloud compute instances list -> PERMISSION_DENIED / SERVICE_DISABLED
+(no retry loops launched per E76 §4)
