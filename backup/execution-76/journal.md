@@ -31,3 +31,13 @@ honest unavailable/rejected states, functional-when-enabled, MCP independence.
 Ordinary tunnel unchanged: PR #35 additive default-disabled settings + card,
 tunnel paths untouched (diff-reviewed). Live GUI/prod-settings/under-load checks
 require the VM (blocked) and are not claimed.
+
+## Milestone 08 — E76 final report (sealed, infra-blocked)
+VM unreachable (SSH CONNECTION TIMEOUT; compute API SERVICE_DISABLED). All
+locally-actionable work complete: disposition audit (1/44 decomposed; no
+permanent rejection on infra-invalidated evidence), harness v2 resource
+protection, scrapling campaign-8 readiness, ranking refresh status (no new
+valid data; ladder = [flaresolverr] only), companion local acceptance (26/26),
+plugin config prepared (not installed/invoked). Milestones 01/02/03/06/07
+published+verified; 04/05 (deploy/security) and live bits remain blocked on
+SSH. Report + E77 prompt in 05-integration/ and 08-final-report/.
