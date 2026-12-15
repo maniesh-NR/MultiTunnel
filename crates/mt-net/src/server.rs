@@ -201,6 +201,55 @@ pub struct ProxyServer {
     max_conns: u32,
 }
 
+/// Is this bind error an address-in-use (port conflict)? Covers the Rust
+/// kind, the Windows raw errno (WSAEADDRINUSE = 10048), and common text.
+fn is_addr_in_use(e: &std::io::Error) -> bool {
+    if e.kind() == std::io::ErrorKind::AddrInUse {
+        return true;
+    }
+    #[cfg(windows)]
+    if e.raw_os_error() == Some(10048) {
+        return true;
+    }
+    let m = e.to_string().to_lowercase();
+    m.contains("address already in use") || m.contains("only one usage of each socket address")
+}
+
+/// Best-effort, READ-ONLY owner hint for an in-use port (Incident C):
+/// Windows only — parses `netstat -ano` for the LISTENING line on the port
+/// and reports the owning PID. Never terminates or signals anything;
+/// `None` when it cannot determine one (the caller still surfaces the
+/// plain error).
+#[cfg(windows)]
+fn in_use_owner_hint(addr: SocketAddr) -> Option<String> {
+    let port = addr.port();
+    let out = std::process::Command::new("netstat")
+        .args(["-ano"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if !line.to_uppercase().contains("LISTENING") {
+            continue;
+        }
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        // windows netstat -ano: Proto, Local, Foreign, State, PID
+        if cols.len() >= 5 {
+            let local_port = cols[1]
+                .rsplit(':')
+                .next()
+                .and_then(|p| p.parse::<u16>().ok());
+            if local_port == Some(port) {
+                return Some(format!(
+                    "port {port} is held by PID {} (another process — NOT terminated automatically)",
+                    cols[4]
+                ));
+            }
+        }
+    }
+    None
+}
+
 impl ProxyServer {
     /// Create a server bound (at run time) to `socks_addr` + `http_addr`,
     /// spreading connections across `links` per `policy` under `router`.
@@ -429,7 +478,27 @@ impl ProxyServer {
                     tracing::debug!(%addr, attempt, "bind retrying after {e}");
                     tokio::time::sleep(BIND_RETRY_INTERVAL).await;
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    if is_addr_in_use(&e) {
+                        // Incident C: surface the port owner (best-effort,
+                        // read-only) so a 10048 is diagnosable without
+                        // guessing. Never terminates the holder.
+                        #[cfg(windows)]
+                        let hint = in_use_owner_hint(addr);
+                        #[cfg(not(windows))]
+                        let hint = None;
+                        let msg = match hint {
+                            Some(h) => format!("{e} — {h}"),
+                            None => format!(
+                                "{e} (port {} already in use by another process — \
+                                 not terminated automatically)",
+                                addr.port()
+                            ),
+                        };
+                        return Err(std::io::Error::new(e.kind(), msg));
+                    }
+                    return Err(e);
+                }
             }
         }
     }
@@ -1145,6 +1214,96 @@ mod tests {
         .expect("listener address is re-bindable after force-close");
         drop(rebound);
         let _ = started;
+    }
+
+    /// Incident C: a genuine port conflict surfaces the port + a
+    /// best-effort owner hint (Windows) and does NOT terminate the holder.
+    #[tokio::test]
+    async fn bind_conflict_names_port_and_owner_without_terminating() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").expect("bind held socks");
+        let socks_addr = held.local_addr().expect("held socks addr");
+        let http_free = std::net::TcpListener::bind("127.0.0.1:0").expect("bind free http");
+        let http_addr = http_free.local_addr().expect("free http addr");
+        drop(http_free); // release; the server binds socks first (held) and fails before http
+        let echo = crate::test_support::spawn_echo().await;
+        let links: Vec<Arc<dyn Outbound>> = vec![Arc::new(FakeOutbound::echo("link-a", echo))];
+        let server = Arc::new(ProxyServer::new(
+            socks_addr,
+            http_addr,
+            links,
+            Router::new(Vec::new()),
+            MergePolicy::Failover,
+        ));
+        let (_tx, rx) = watch::channel(false);
+        let err = tokio::time::timeout(Duration::from_secs(20), Arc::clone(&server).run(rx))
+            .await
+            .expect("run returns within the bind budget")
+            .expect_err("expected the held SOCKS port to fail the bind");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(&socks_addr.port().to_string()),
+            "error should name the conflicting port: {msg}"
+        );
+        #[cfg(windows)]
+        assert!(
+            msg.contains("PID"),
+            "windows error should include the best-effort owner hint: {msg}"
+        );
+        // The holder is untouched (never terminated) and still listening.
+        assert!(
+            std::net::TcpStream::connect(socks_addr).is_ok(),
+            "the holder process must still be alive/listening"
+        );
+        drop(held);
+    }
+
+    /// Incident C: partial init — when the SECOND listener (http) conflicts,
+    /// the first (socks) listener is released when the run fails (rollback),
+    /// and the error names the http port + owner.
+    #[tokio::test]
+    async fn partial_init_releases_first_listener_on_second_bind_failure() {
+        let http_held = std::net::TcpListener::bind("127.0.0.1:0").expect("bind held http");
+        let http_addr = http_held.local_addr().expect("held http addr");
+        let socks_free = std::net::TcpListener::bind("127.0.0.1:0").expect("bind free socks");
+        let socks_addr = socks_free.local_addr().expect("free socks addr");
+        drop(socks_free); // release; the server binds socks (free) first, then http (held)
+        let echo = crate::test_support::spawn_echo().await;
+        let links: Vec<Arc<dyn Outbound>> = vec![Arc::new(FakeOutbound::echo("link-a", echo))];
+        let server = Arc::new(ProxyServer::new(
+            socks_addr,
+            http_addr,
+            links,
+            Router::new(Vec::new()),
+            MergePolicy::Failover,
+        ));
+        let (_tx, rx) = watch::channel(false);
+        let err = tokio::time::timeout(Duration::from_secs(20), Arc::clone(&server).run(rx))
+            .await
+            .expect("run returns within the bind budget")
+            .expect_err("expected the held HTTP port to fail after socks bound");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(&http_addr.port().to_string()),
+            "error should name the conflicting http port: {msg}"
+        );
+        // Rollback: the socks listener (bound first) is released → rebindable.
+        let rebound = tokio::time::timeout(Duration::from_secs(5), async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            loop {
+                match TcpListener::bind(socks_addr).await {
+                    Ok(l) => break Ok(l),
+                    Err(_) if tokio::time::Instant::now() < deadline => {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    Err(e) => break Err(e),
+                }
+            }
+        })
+        .await
+        .expect("rebind attempt in time")
+        .expect("socks listener released after the failed run (partial-init rollback)");
+        drop(rebound);
+        drop(http_held);
     }
 
     // ---------- S11: load-aware scheduling E2E ----------

@@ -553,6 +553,9 @@ fn cmd_connect(cfg_path: Option<PathBuf>) -> Result<(), multitunnel::Error> {
     }
 
     let cfg = load_config(cfg_path)?;
+    // E76 Incident C / H4: single-instance guard (same as console `gui`).
+    let _instance_guard =
+        multitunnel::single_instance::acquire_default().map_err(multitunnel::Error)?;
     let socks = format!("{}:{}", cfg.local.listen, cfg.local.socks_port);
     let http = format!("{}:{}", cfg.local.listen, cfg.local.http_port);
 
@@ -849,6 +852,13 @@ fn cmd_gui_inner(args: &[String]) -> Result<(), multitunnel::Error> {
         );
         return Ok(());
     }
+
+    // E76 Incident C / H4: single-instance guard for the real GUI — a
+    // second instance would race the fixed proxy ports (10048) and the
+    // shared sysproxy snapshot. Held for this function's lifetime (the
+    // service runs until exit); fails fast with a clear message otherwise.
+    let _instance_guard =
+        multitunnel::single_instance::acquire_default().map_err(multitunnel::Error)?;
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

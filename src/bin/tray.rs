@@ -44,6 +44,8 @@ fn run() -> Result<(), Error> {
 
     let (config_path, cfg) = load_or_template()?;
     let supervisor = Arc::new(Supervisor::new(cfg));
+    // E76 Incident C / H4: single-instance guard (same as console `gui`).
+    let _instance_guard = multitunnel::single_instance::acquire_default().map_err(Error)?;
     tray::run(supervisor, config_path)
 }
 
