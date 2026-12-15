@@ -31,7 +31,7 @@ candidates = [
      "timeout_s": 30, "token": "REDACTED-BENCH-TOKEN", "rm_image": True},
     {"name": "firecrawl", "kind": "firecrawl", "image": "compose:firecrawl-v2.11.0",
      "host_port": 28196, "cport": 3002, "env": [], "fixture_host": "172.17.0.1",
-     "auth": {"Authorization": "Bearer e75-selfkey"}, "timeout_s": 40, "rm_image": True, "compose": True},
+     "auth": {"Authorization": "Bearer REDACTED-BENCH-TOKEN"}, "timeout_s": 40, "rm_image": True, "compose": True},
     {"name": "scrapling", "kind": "scrapling-wrap", "image": "venv", "host_port": 28197,
      "env": [], "fixture_host": "127.0.0.1", "timeout_s": 30, "rm_image": False},
     {"name": "crawl4ai", "kind": "crawl4ai-wrap", "image": "venv", "host_port": 28198,
