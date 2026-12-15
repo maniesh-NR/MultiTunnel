@@ -341,21 +341,24 @@ pub fn weight_sensitivity(
     out
 }
 
-/// Ladder for one operation: eligible backends in ranked order.
+/// Ladder for one operation: every measured backend in ranked order.
+/// `report.global`/`per_operation` are already sorted eligible-first-then-
+/// score, so the runtime fallback ladder follows the benchmark: the eligible
+/// (gate-passing) backends lead, then the rest by score. Eligibility remains
+/// the adoption gate in the report; the config `enabled` flag (not the rank)
+/// decides which backends are installed at runtime (see fallback.rs).
 pub fn ladder_for(report: &RankingReport, op: Operation) -> Vec<BackendId> {
     let mut v: Vec<BackendId> = report
         .per_operation
         .get(op.as_str())
         .unwrap_or(&report.global)
         .iter()
-        .filter(|r| r.eligible)
         .filter_map(|r| BackendId::parse(&r.backend))
         .collect();
     if v.is_empty() {
         v = report
             .global
             .iter()
-            .filter(|r| r.eligible)
             .filter_map(|r| BackendId::parse(&r.backend))
             .collect();
     }

@@ -237,6 +237,30 @@ async fn manual_mode_without_fallback_uses_only_selected_backend() {
 }
 
 #[tokio::test]
+async fn disabled_backend_is_not_installed_and_never_laddered() {
+    let live = mock_backend("ok").await;
+    let mut off = backend_cfg("flaresolverr", live);
+    off.enabled = false; // disabled in config
+    let cfg = test_config(vec![off, backend_cfg("trawl", live)]);
+    let gw = Arc::new(Gateway::new(
+        &cfg,
+        ranking_with_order(&[BackendId::Flaresolverr, BackendId::Trawl]),
+    ));
+    assert!(!gw.adapters.contains_key(&BackendId::Flaresolverr));
+    // auto mode: ladder must not contain the disabled backend
+    let mut r = req("http://127.0.0.1:18500/static.html");
+    r.backend = "auto".into();
+    let resp = gw.fetch(r).await.expect("auto must reach trawl");
+    assert_eq!(resp.backend, "trawl");
+    assert!(resp.attempts.iter().all(|a| a.backend != "flaresolverr"));
+    // manual mode on the disabled backend without fallback -> error
+    let mut r2 = req("http://127.0.0.1:18500/static.html");
+    r2.backend = "flaresolverr".into();
+    r2.allow_fallback = false;
+    assert!(gw.fetch(r2).await.is_err());
+}
+
+#[tokio::test]
 async fn policy_denies_metadata_before_any_backend_call() {
     let live = mock_backend("ok").await;
     let cfg = test_config(vec![backend_cfg("trawl", live)]);
@@ -403,6 +427,8 @@ async fn ranking_from_raw_measurements_orders_and_marks_ineligible() {
             .unwrap()
             .eligible
     );
+    // runtime ladder follows the benchmark rank: eligible first, then the
+    // rest by score (eligibility itself stays an adoption gate in the report)
     let ladder = mt_retrieval::ranking::ladder_for(&report, Operation::Markdown);
-    assert_eq!(ladder, vec![BackendId::Trawl]);
+    assert_eq!(ladder, vec![BackendId::Trawl, BackendId::Solverr]);
 }

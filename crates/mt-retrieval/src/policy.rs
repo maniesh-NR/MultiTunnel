@@ -134,9 +134,41 @@ impl DestinationPolicy {
             .ok_or_else(|| deny("missing host"))?
             .to_string();
         let port = url.port_or_known_default().ok_or_else(|| deny("no port"))?;
-        let allowed = self.host_allowed(&host);
+        // url::Url keeps the brackets on IPv6 hosts ("[::1]"); strip them for
+        // IP parsing and allowlist comparison.
+        let host_ip = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(&host);
+        // Anti-obfuscation: `url` normalizes numeric/hex/octal IPv4 literals
+        // (2130706433, 0x7f000001, 0177.0.0.1) to dotted form, so compare the
+        // RAW spelling from the request: if the host is an IP literal but the
+        // raw spelling differs from the canonical one, deny unless the raw
+        // spelling itself is allowlisted. An obfuscated encoding of an
+        // allowlisted IP must never slip past the literal allowlist.
+        let raw_authority = raw
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(raw)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .rsplit('@')
+            .next()
+            .unwrap_or("");
+        let raw_host = if let Some(inner) = raw_authority.strip_prefix('[') {
+            // IPv6 literal: keep the full address between the brackets
+            inner.split(']').next().unwrap_or("").to_string()
+        } else {
+            raw_authority.split(':').next().unwrap_or("").to_string()
+        };
+        if IpAddr::from_str(host_ip).is_ok() && raw_host != host_ip && !self.host_allowed(&raw_host)
+        {
+            return Err(deny("non-canonical ip literal denied"));
+        }
+        let allowed = self.host_allowed(&host) || self.host_allowed(host_ip);
         // IP literal (url crate already normalized odd encodings)?
-        let addrs: Vec<IpAddr> = if let Ok(ip) = IpAddr::from_str(&host) {
+        let addrs: Vec<IpAddr> = if let Ok(ip) = IpAddr::from_str(host_ip) {
             vec![ip]
         } else {
             tokio::net::lookup_host((host.as_str(), port))
@@ -179,6 +211,21 @@ mod tests {
             allowed_hosts: allowed.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn non_canonical_ip_literals_denied_even_when_canonical_allowlisted() {
+        let p = policy(&["127.0.0.1", "localhost"]);
+        // numeric / hex / octal encodings of the allowlisted 127.0.0.1
+        assert!(p.validate("http://2130706433:18500/x").await.is_err());
+        assert!(p.validate("http://0x7f000001:18500/x").await.is_err());
+        assert!(p.validate("http://0177.0.0.1:18500/x").await.is_err());
+        // canonical spelling still works
+        assert!(p.validate("http://127.0.0.1:18500/x").await.is_ok());
+        // IPv6 loopback not allowlisted here -> denied; allowlisted -> ok
+        assert!(p.validate("http://[::1]:18500/x").await.is_err());
+        let p6 = policy(&["::1"]);
+        assert!(p6.validate("http://[::1]:18500/x").await.is_ok());
     }
 
     #[tokio::test]

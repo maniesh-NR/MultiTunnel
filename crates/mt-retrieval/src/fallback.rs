@@ -40,6 +40,9 @@ impl Gateway {
         let mut adapters = HashMap::new();
         let mut health = HashMap::new();
         for b in &cfg.backends {
+            if !b.enabled {
+                continue; // disabled in config -> no adapter, never in the ladder
+            }
             if let Some(id) = BackendId::parse(&b.id) {
                 if let Ok(a) = crate::adapters::make_adapter(b) {
                     health.insert(id, BackendHealthTracker::new(cfg.health.clone()));
@@ -111,28 +114,57 @@ impl Gateway {
         out
     }
 
-    /// Candidate order for a request (§15 manual vs automatic).
+    /// Candidate order for a request (§15 manual vs automatic). The ladder is
+    /// benchmark-ranked (eligible first) but restricted to backends ENABLED in
+    /// the config (only those have adapters). A disabled manual selection with
+    /// no fallback allowed is a bad request.
     async fn candidate_order(&self, req: &RetrievalRequest) -> Vec<BackendId> {
         let ranking = self.ranking().await;
         let override_order = self.admin_override.read().await.clone();
-        let ladder = if let Some(ov) = override_order {
+        let ranked = if let Some(ov) = override_order {
             ov
         } else {
             ladder_for(&ranking, req.operation)
         };
+        // ranked order restricted to enabled/installed backends; if the
+        // (possibly admin-overridden) ranked list leaves nothing installed,
+        // use every installed backend in global rank order so an
+        // operator-enabled but unbenchmarked backend still works.
+        let mut ladder: Vec<BackendId> = ranked
+            .iter()
+            .copied()
+            .filter(|id| self.adapters.contains_key(id))
+            .collect();
+        if ladder.is_empty() {
+            ladder = self.adapters.keys().copied().collect::<Vec<_>>();
+            ladder.sort_by_key(|id| {
+                ranking
+                    .global
+                    .iter()
+                    .position(|r| r.backend == id.as_str())
+                    .unwrap_or(usize::MAX)
+            });
+        }
         if req.backend.to_lowercase() == "auto" {
             ladder
         } else if let Some(id) = BackendId::parse(&req.backend) {
-            // manual: selected backend first, then (if fallback allowed) the ladder
-            let mut v = vec![id];
-            if req.allow_fallback && self.fallback.enabled {
-                for b in ladder {
-                    if b != id {
-                        v.push(b);
+            // manual: selected backend first (only if enabled/installed), then
+            // (if fallback allowed) the rest of the ladder
+            if self.adapters.contains_key(&id) {
+                let mut v = vec![id];
+                if req.allow_fallback && self.fallback.enabled {
+                    for b in ladder {
+                        if b != id {
+                            v.push(b);
+                        }
                     }
                 }
+                v
+            } else if req.allow_fallback && self.fallback.enabled && !ladder.is_empty() {
+                ladder
+            } else {
+                vec![id] // will fail as "not installed"/bad request downstream
             }
-            v
         } else {
             ladder
         }
