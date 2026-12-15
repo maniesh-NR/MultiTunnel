@@ -1,0 +1,31 @@
+[package]
+name = "mt-retrieval"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "E75 web-retrieval backend gateway: candidate adapters, SSRF destination policy, benchmark-derived fallback ladder, health, supervisor and authenticated MCP endpoint"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "net", "io-util", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+async-trait = "0.1"
+tracing = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "http1"] }
+http-body-util = "0.1"
+bytes = "1"
+http = "1"
+url = "2"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.10"
+# Companion proxy reads the additive E75 settings block from the shared
+# UI service contract crate (leaf, no cycles).
+mt-service = { path = "../mt-service" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
