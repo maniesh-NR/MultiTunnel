@@ -64,6 +64,9 @@ mock-gui = ["mt-app/mock"]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Networking_WinInet"] }
 winreg = "0.56.0"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # --- S10: vendored iced fixes (tiny, surgical; see vendor/*/README-MULTITUNNEL.md) ---
 # 1. iced_graphics damage::group sorted with a NaN-unsafe comparator — any
 #    INFINITE/NaN damage rectangle (center() = NaN) crashed the app with

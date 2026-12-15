@@ -1,81 +1,67 @@
-//! Single-instance guard (Incident C / H4).
+//! Single-instance guard (Incident C / H4) — E77 hardened with an OS-backed
+//! exclusive lock, keyed per state dir (consistent with the unix flock file
+//! and isolated for tests using unique temp dirs; all production entry
+//! points share the platform state dir via `acquire_default` and thus
+//! conflict, covering GUI/connect/tray).
 //!
-//! The proxy listens on fixed per-install TCP ports; a second instance
-//! racing them produces WSAEADDRINUSE (10048) and two writers on the same
-//! sysproxy snapshot. This guard makes a second instance refuse to start
-//! with a clear message instead.
+//! Kilo WARNING (E76): the previous create-new + write-PID + PID-liveness
+//! scheme let a concurrent instance observe an empty/partial lock file and
+//! delete the live owner's lock, and treated PID liveness as the ownership
+//! authority (mis-handling PID reuse / access-denied / partial writes).
 //!
-//! Authority: a lock file (`single-instance.lock`) in the state directory,
-//! created with `create_new` and holding our PID. On conflict the recorded
-//! PID is liveness-checked (Windows: OpenProcess; Linux: /proc) so a stale
-//! lock from a crashed process is reclaimed automatically instead of
-//! blocking startup. The file is removed on release (Drop); the PID check
-//! covers crash leftovers. This is READ-ONLY with respect to other
-//! processes — it never kills or signals another process.
+//! E77: ownership authority is the OS, via a platform exclusive lock held
+//! for the guard lifetime:
+//!   - Windows: a named mutex keyed by a hash of the state dir (kernel
+//!     object; ownership released and the object cleaned up when the owning
+//!     process exits/crashes — crash-safe).
+//!   - Unix (Linux/BSD/macOS): an exclusive non-blocking `flock()` on a lock
+//!     file in the state dir, held open for the guard lifetime (the kernel
+//!     releases it on exit/crash).
+//!
+//! The lock file is KEPT (never unlinked while it could be owned) to avoid
+//! an unlink-while-held race; its contents are irrelevant to ownership. A
+//! PID sidecar (`single-instance.owner`) is written for DIAGNOSTICS only
+//! after the OS lock is acquired and is NEVER used to decide ownership or
+//! to reclaim — unreadable/partial/stale metadata never affects ownership,
+//! and no process is killed or signalled by the guard itself.
+//!
+//! Read-only with respect to other processes: never kills or signals another
+//! process; a conflict is refused with a clear message.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-/// A held single-instance lock. Dropping it releases the lock (removes the
-/// lock file). Keep it alive for the process lifetime.
+/// A held single-instance OS lock. Dropping it releases the OS lock
+/// (Windows: release + close the mutex handle; Unix: the held `File` closes,
+/// releasing flock). Keep it alive for the process lifetime.
 #[derive(Debug)]
 pub struct InstanceGuard {
-    path: PathBuf,
+    #[cfg(windows)]
+    mutex: windows_sys::Win32::Foundation::HANDLE,
+    #[cfg(unix)]
+    file: std::fs::File,
 }
 
 impl Drop for InstanceGuard {
     fn drop(&mut self) {
-        // Best-effort release. A concurrent acquirer reclaims a leftover
-        // via the PID liveness check (stale → reclaimed), so a failed
-        // remove here is not fatal.
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-fn lock_path(state_dir: &Path) -> PathBuf {
-    state_dir.join("single-instance.lock")
-}
-
-fn read_pid(path: &Path) -> Option<u32> {
-    let text = std::fs::read_to_string(path).ok()?;
-    text.lines()
-        .find_map(|l| l.strip_prefix("pid ")?.trim().parse::<u32>().ok())
-}
-
-/// Is `pid` alive? Best-effort; `false` when unknown (treated as stale and
-/// reclaimed). Windows: OpenProcess query. Linux: /proc. Other unix:
-/// conservative reclaim (documented; not a target platform).
-fn pid_alive(pid: u32) -> bool {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::{CloseHandle, FALSE};
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        // SAFETY: OpenProcess with a valid pid and read-only query access;
-        // the handle is closed immediately. A NULL result means the PID
-        // does not exist (or is inaccessible — treated as not-alive/stale).
-        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
-        if h.is_null() {
-            false
-        } else {
-            unsafe { CloseHandle(h) };
-            true
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::Threading::ReleaseMutex;
+            // Best-effort release; closing the handle also releases ownership
+            // if still held. The kernel cleans the named object on last close.
+            let _ = ReleaseMutex(self.mutex);
+            CloseHandle(self.mutex);
         }
-    }
-    #[cfg(all(unix, target_os = "linux"))]
-    {
-        Path::new(&format!("/proc/{pid}")).exists()
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = pid;
-        false
+        // unix: the `file` field drops here, closing the fd and releasing
+        // flock. The lock FILE is intentionally not unlinked (see docs).
     }
 }
 
-/// Acquire the single-instance guard for `state_dir`. Fails (with a
-/// credential-free message) if another live instance holds it; reclaims a
-/// stale lock left by a dead process.
+/// Acquire the single-instance guard for `state_dir`. Fails (clear,
+/// credential-free message) if another live instance holds the OS lock for
+/// that state dir; crash-safe (the OS releases the lock on owner exit/crash,
+/// so there is no stale lock to reclaim). Does NOT kill or signal another
+/// process.
 pub fn acquire(state_dir: &Path) -> Result<InstanceGuard, String> {
     std::fs::create_dir_all(state_dir).map_err(|e| {
         format!(
@@ -83,46 +69,124 @@ pub fn acquire(state_dir: &Path) -> Result<InstanceGuard, String> {
             state_dir.display()
         )
     })?;
-    let path = lock_path(state_dir);
-    let pid = std::process::id();
-    for _ in 0..2 {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut f) => {
-                use std::io::Write as _;
-                let _ = writeln!(f, "pid {pid}");
-                let _ = writeln!(f, "started {}", unix_now());
-                // The lock is the file's existence + PID, not the open
-                // handle (closing keeps it removable on every platform).
-                drop(f);
-                return Ok(InstanceGuard { path });
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => match read_pid(&path) {
-                Some(other) if pid_alive(other) => {
-                    return Err(format!(
-                        "another MultiTunnel instance is already running (pid {other}) and owns \
-                         the proxy ports; refusing to start a second instance \
-                         (single-instance guard: {})",
-                        path.display()
-                    ));
-                }
-                _ => {
-                    // Stale lock from a dead process → reclaim and retry once.
-                    let _ = std::fs::remove_file(&path);
-                }
-            },
-            Err(e) => {
-                return Err(format!(
-                    "single-instance: cannot create lock {}: {e}",
-                    path.display()
-                ))
-            }
+    acquire_impl(state_dir)
+}
+
+#[cfg(windows)]
+fn dir_tag(state_dir: &Path) -> u64 {
+    // FNV-1a over the path string → stable per-state-dir tag for the mutex
+    // name (per-state-dir single instance, matching the unix flock file).
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in state_dir.to_string_lossy().as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+#[cfg(windows)]
+fn acquire_impl(state_dir: &Path) -> Result<InstanceGuard, String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+    // Wide, NUL-terminated mutex name keyed by the state dir (per-install,
+    // consistent with the unix flock file; isolated for tests using unique
+    // temp dirs, while production entry points share the platform state dir
+    // via acquire_default and thus conflict).
+    let tag = dir_tag(state_dir);
+    let mut name = String::from("Local\\MultiTunnel-SingleInstance-");
+    name.push_str(&format!("{tag:016x}"));
+    name.push('\0');
+    let name: Vec<u16> = name.encode_utf16().collect();
+    // SAFETY: CreateMutexW with a valid wide name and null security attrs;
+    // returns a handle or NULL.
+    let handle = unsafe { CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        return Err("single-instance: could not create the mutex (access denied?)".to_string());
+    }
+    // Try to take ownership without blocking. With initial-owner = FALSE the
+    // mutex is unowned on creation; the first process to wait-and-get
+    // WAIT_OBJECT_0 owns it, the rest get WAIT_TIMEOUT (a real conflict).
+    // SAFETY: WaitForSingleObject on a valid mutex handle with 0 timeout.
+    match unsafe { WaitForSingleObject(handle, 0) } {
+        WAIT_OBJECT_0 => {
+            let _ = write_owner_sidecar(state_dir); // diagnostics only; best-effort
+            Ok(InstanceGuard { mutex: handle })
+        }
+        WAIT_TIMEOUT => {
+            unsafe { CloseHandle(handle) };
+            Err(conflict_message(state_dir))
+        }
+        _ => {
+            unsafe { CloseHandle(handle) };
+            Err("single-instance: could not acquire the mutex (unexpected wait result)".to_string())
         }
     }
-    Err("single-instance: could not acquire the lock (retry after stale removal)".to_string())
+}
+
+#[cfg(unix)]
+fn acquire_impl(state_dir: &Path) -> Result<InstanceGuard, String> {
+    use std::os::unix::io::AsRawFd;
+    let lock_path = state_dir.join("single-instance.lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(&lock_path)
+        .map_err(|e| {
+            format!(
+                "single-instance: cannot open lock {}: {e}",
+                lock_path.display()
+            )
+        })?;
+    // Exclusive non-blocking flock on the held-open fd. The kernel releases it
+    // when the fd closes (process exit/crash) — crash-safe, no stale lock.
+    // SAFETY: flock on a valid fd from the opened file with LOCK_EX|LOCK_NB.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        drop(file); // close the fd (no lock held)
+        return if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            Err(conflict_message(state_dir))
+        } else {
+            Err(format!("single-instance: flock failed: {err}"))
+        };
+    }
+    let _ = write_owner_sidecar(state_dir); // diagnostics only; best-effort
+    Ok(InstanceGuard { file })
+}
+
+/// Best-effort diagnostics sidecar (PID + start). NEVER used for ownership
+/// or reclaim; written only after the OS lock is held; failures are ignored
+/// (the lock is still valid). On unix the lock file is kept (not unlinked)
+/// to avoid an unlink-while-held race; the sidecar is a separate diagnostics
+/// file that the next owner overwrites.
+fn write_owner_sidecar(state_dir: &Path) -> Result<(), String> {
+    let p = state_dir.join("single-instance.owner");
+    let pid = std::process::id();
+    let started = unix_now();
+    std::fs::write(&p, format!("pid {pid}\nstarted {started}\n")).map_err(|e| {
+        format!(
+            "single-instance: cannot write owner sidecar {}: {e}",
+            p.display()
+        )
+    })
+}
+
+fn conflict_message(state_dir: &Path) -> String {
+    let sidecar = state_dir.join("single-instance.owner");
+    let other = std::fs::read_to_string(&sidecar).ok().and_then(|t| {
+        t.lines()
+            .find_map(|l| l.strip_prefix("pid ")?.trim().parse::<u32>().ok())
+    });
+    match other {
+        Some(pid) => format!(
+            "another MultiTunnel instance is already running (pid {pid}) and owns the proxy \
+             ports; refusing to start a second instance (single-instance guard: OS lock held)"
+        ),
+        None => "another MultiTunnel instance is already running and owns the proxy ports; \
+                 refusing to start a second instance (single-instance guard: OS lock held)"
+            .to_string(),
+    }
 }
 
 fn unix_now() -> u64 {
@@ -134,7 +198,10 @@ fn unix_now() -> u64 {
 }
 
 /// Acquire using the platform state directory (the same one `RealService`
-/// uses) — for the process entry points that own the proxy ports.
+/// uses) — for the process entry points that own the proxy ports AND perform
+/// configuration/system-proxy mutations. The guard is held for the entry
+/// point's lifetime (the process lifetime of gui/connect/tray), so it covers
+/// those mutations, not merely listener startup.
 pub fn acquire_default() -> Result<InstanceGuard, String> {
     acquire(
         crate::real_service::ServicePaths::from_platform()
@@ -146,6 +213,7 @@ pub fn acquire_default() -> Result<InstanceGuard, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::{Path, PathBuf};
 
     fn scratch() -> PathBuf {
         let nanos = std::time::SystemTime::now()
@@ -158,32 +226,143 @@ mod tests {
     }
 
     #[test]
-    fn second_acquire_conflicts_and_release_clears() {
+    fn reacquire_after_normal_release() {
         let dir = scratch();
         let g1 = acquire(&dir).expect("first acquire");
-        let err = acquire(&dir).expect_err("second acquire must conflict");
-        assert!(
-            err.contains("another MultiTunnel instance") && err.contains("pid"),
-            "unexpected error: {err}"
-        );
+        // release (drop) then re-acquire in the same process must succeed:
+        // the OS lock is released on drop (crash-safe counterpart).
         drop(g1);
-        let g2 = acquire(&dir).expect("acquire after release");
+        let g2 = acquire(&dir).expect("re-acquire after release");
         drop(g2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn stale_lock_is_reclaimed() {
+    fn garbage_metadata_does_not_block() {
         let dir = scratch();
-        // A dead process's lock: a PID that cannot be alive on Windows or
-        // Linux (far above any realistic pid ceiling).
-        std::fs::write(
-            dir.join("single-instance.lock"),
-            "pid 999999999\nstarted 0\n",
-        )
-        .expect("write stale lock");
-        let g = acquire(&dir).expect("stale lock reclaimed");
+        // Garbage in the lock file AND sidecar: with no OS lock held, content
+        // must be irrelevant (the OS lock is the authority, not metadata).
+        std::fs::write(dir.join("single-instance.lock"), "not a pid\n\x00garbage")
+            .expect("write garbage lock");
+        std::fs::write(dir.join("single-instance.owner"), "pid notanumber\n")
+            .expect("write garbage sidecar");
+        let g = acquire(&dir).expect("garbage metadata must not block acquisition");
         drop(g);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// E77 Workstream B: N REAL concurrent processes race for the lock;
+    /// exactly one wins. (Same-process sequential tests are insufficient.)
+    #[test]
+    fn concurrent_process_single_owner() {
+        // Child mode (env-gated): acquire, hold ~400ms, exit 0 (won) / 1.
+        if let Ok(p) = std::env::var("MT_SI_CHILD_RACE") {
+            match acquire(Path::new(&p)) {
+                Ok(_g) => {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    std::process::exit(0);
+                }
+                Err(_) => std::process::exit(1),
+            }
+        }
+        let dir = scratch();
+        let n = 8;
+        let mut children = Vec::new();
+        for _ in 0..n {
+            let exe = std::env::current_exe().expect("current exe");
+            let child = std::process::Command::new(exe)
+                .env("MT_SI_CHILD_RACE", dir.to_string_lossy().to_string())
+                // positional FILTER (not --exact): runs only this test in the
+                // child, which takes the env-gated child branch and exits.
+                .arg("concurrent_process_single_owner")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn child");
+            children.push(child);
+        }
+        let mut winners = 0usize;
+        for mut c in children {
+            let code = c.wait().expect("wait child").code().unwrap_or(-1);
+            if code == 0 {
+                winners += 1;
+            }
+        }
+        assert_eq!(
+            winners, 1,
+            "exactly one concurrent process must acquire; got {winners}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// E77 Workstream B: owner crash releases the OS lock (crash-safe); while
+    /// the owner lives, a second process conflicts (metadata is not authority).
+    #[test]
+    fn owner_crash_releases_lock_and_metadata_not_authority() {
+        // Child mode (env-gated): acquire and hold until killed.
+        if let Ok(p) = std::env::var("MT_SI_CHILD_HOLD") {
+            let _g = match acquire(Path::new(&p)) {
+                Ok(g) => g,
+                Err(_) => std::process::exit(1),
+            };
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            std::process::exit(0);
+        }
+        let dir = scratch();
+        let exe = std::env::current_exe().expect("current exe");
+        let mut child = std::process::Command::new(exe)
+            .env("MT_SI_CHILD_HOLD", dir.to_string_lossy().to_string())
+            .arg("owner_crash_releases_lock_and_metadata_not_authority")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn child");
+        // Wait until the child holds (a second acquire from this process
+        // must conflict — the OS lock, not any metadata, is the authority).
+        let mut held = false;
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if acquire(&dir).is_err() {
+                held = true;
+                break;
+            }
+        }
+        assert!(held, "child should hold the OS lock");
+        // Corrupt the metadata while held: ownership must STILL be the lock.
+        std::fs::write(dir.join("single-instance.owner"), "pid garbage\n")
+            .expect("corrupt sidecar");
+        std::fs::write(dir.join("single-instance.lock"), "garbage\n").expect("corrupt lock");
+        assert!(
+            acquire(&dir).is_err(),
+            "conflict must be driven by the OS lock, not metadata"
+        );
+        // Kill the owner (crash): the OS releases the lock → acquire succeeds.
+        child.kill().expect("kill child");
+        let _ = child.wait();
+        let g = acquire(&dir).expect("acquired after owner crash (crash-safe)");
+        drop(g);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn access_denied_is_clear() {
+        let dir = scratch();
+        // Best-effort: a read-only directory must yield a clear error, not a
+        // panic or an unrelated kill. (Unix chmod; Windows best-effort skip.)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))
+                .expect("chmod readonly");
+            let err = acquire(&dir).expect_err("read-only dir must fail");
+            assert!(
+                err.contains("single-instance")
+                    || err.contains("permission")
+                    || err.contains("Permission"),
+                "unexpected error: {err}"
+            );
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
