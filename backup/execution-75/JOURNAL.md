@@ -47,3 +47,15 @@ No paid subscriptions, no resizing. No credentials in reports/backups. PR #19 pr
   mt-bench-report IO) + 5c396ca (refreshed ranking). fmt/clippy -D warnings/tests green.
 - VM sshd banner stall since ~05:00 (TCP/ICMP/443 fine): long retry loop running;
   run8 + M5 deploy + M7 verify queued behind recovery.
+
+## Milestone 4b — binary smoke fixes (feat/e75-retrieval-gateway @ 14c23d7, pushed)
+- Local end-to-end smoke of the actual mt-retrieval-gateway/mt-companion
+  binaries against a loopback fixture + wrapper: 26/26 PASS
+  (see 05-integration/SMOKE-E75.md).
+- Fixes committed: enabled:false backends no longer installed/laddered;
+  runtime ladder = all measured backends in benchmark rank order restricted
+  to enabled (eligible lead); non-canonical IP literals denied unless the raw
+  spelling is allowlisted; IPv6 bracket handling. Tests +fmt/clippy green.
+- PR #35 head moved 5c396ca -> 14c23d7; CI reruns on the new head.
+- VM sshd still stalled (banner timeout; 50+ bounded retries): run8 (scrapling
+  pinned rerun), M5 gateway deploy, M7 verify remain queued.
