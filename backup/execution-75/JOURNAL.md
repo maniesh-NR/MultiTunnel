@@ -59,3 +59,16 @@ No paid subscriptions, no resizing. No credentials in reports/backups. PR #19 pr
 - PR #35 head moved 5c396ca -> 14c23d7; CI reruns on the new head.
 - VM sshd still stalled (banner timeout; 50+ bounded retries): run8 (scrapling
   pinned rerun), M5 gateway deploy, M7 verify remain queued.
+
+## SEAL — Execution 75 closed 2026-12-15
+- PR #35 merged expected-head 14c23d7 -> main f7a56258 (CI 4/4 + Kilo Code Review green).
+  Open PRs: only #19. Tags v0.20.0/v0.21.0 untouched. Prod xray 2725ccb6... /
+  mt-merge-server OFF untouched.
+- Dispositions: flaresolverr APPROVED (1/44); trawl/byparr/solverr/browserless/crawl4ai/
+  fastcrw REJECTED (fastcrw = hard SSRF blocklist, terminal); firecrawl DEFERRED
+  (compose infeasible on authorized VM); scrapling BLOCKED (dep chain pinned, VM sshd
+  stall prevented run8).
+- Backup branch sealed at this commit; readback-verified (blobs + secret scan NONE).
+- Final report: 05-integration/REPORT-E75.md. Next prompt: 05-integration/E76-PROMPT.md.
+- Blocker: VM sshd banner stall since ~05:00 (kernel answers TCP/ICMP only); run8,
+  M5 deploy, M7 VM verify queued for E76 when the VM answers.
