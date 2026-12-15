@@ -1,0 +1,463 @@
+{
+  "weights": {
+    "retrieval_correctness": 0.3,
+    "reliability": 0.2,
+    "latency": 0.15,
+    "ram": 0.1,
+    "cpu": 0.1,
+    "session_stability": 0.05,
+    "mcp_api_compat": 0.05,
+    "maintenance_deploy": 0.05
+  },
+  "global": [
+    {
+      "backend": "flaresolverr",
+      "score": 92.13297615946767,
+      "eligible": true,
+      "reason": "benchmark hit the campaign time cap; partial data"
+    },
+    {
+      "backend": "solverr",
+      "score": 54.90946495663539,
+      "eligible": false,
+      "reason": "correctness gate: 0% success on owner-controlled fixtures"
+    },
+    {
+      "backend": "trawl",
+      "score": 49.99995447062489,
+      "eligible": false,
+      "reason": "correctness gate: 0% success on owner-controlled fixtures"
+    },
+    {
+      "backend": "byparr",
+      "score": 44.72423124853585,
+      "eligible": false,
+      "reason": "correctness gate: 0% success on owner-controlled fixtures"
+    },
+    {
+      "backend": "browserless",
+      "score": 44.586797857967866,
+      "eligible": false,
+      "reason": "correctness gate: 0% success on owner-controlled fixtures"
+    },
+    {
+      "backend": "fastcrw",
+      "score": 34.9999999915,
+      "eligible": false,
+      "reason": "correctness gate: 0% success on owner-controlled fixtures"
+    },
+    {
+      "backend": "crawl4ai",
+      "score": 29.9990436809988,
+      "eligible": false,
+      "reason": "correctness gate: 0% success on owner-controlled fixtures"
+    },
+    {
+      "backend": "firecrawl",
+      "score": 19.99999980175,
+      "eligible": false,
+      "reason": "correctness gate: 0% success on owner-controlled fixtures"
+    },
+    {
+      "backend": "scrapling",
+      "score": 0.0,
+      "eligible": false,
+      "reason": "not benchmarked (no warm measurements recorded)"
+    }
+  ],
+  "per_operation": {
+    "html": [
+      {
+        "backend": "flaresolverr",
+        "score": 33.68335564681566,
+        "eligible": true,
+        "reason": "benchmark hit the campaign time cap; partial data"
+      },
+      {
+        "backend": "firecrawl",
+        "score": 30.0,
+        "eligible": false,
+        "reason": "no successful html retrieval measured"
+      },
+      {
+        "backend": "trawl",
+        "score": 29.999999992499998,
+        "eligible": false,
+        "reason": "no successful html retrieval measured"
+      },
+      {
+        "backend": "solverr",
+        "score": 29.999999973,
+        "eligible": false,
+        "reason": "no successful html retrieval measured"
+      },
+      {
+        "backend": "fastcrw",
+        "score": 29.999999966,
+        "eligible": false,
+        "reason": "no successful html retrieval measured"
+      },
+      {
+        "backend": "browserless",
+        "score": 29.999468081999918,
+        "eligible": false,
+        "reason": "no successful html retrieval measured"
+      },
+      {
+        "backend": "byparr",
+        "score": 29.998993630499847,
+        "eligible": false,
+        "reason": "no successful html retrieval measured"
+      },
+      {
+        "backend": "crawl4ai",
+        "score": 29.99819401699973,
+        "eligible": false,
+        "reason": "no successful html retrieval measured"
+      },
+      {
+        "backend": "scrapling",
+        "score": 0.0,
+        "eligible": false,
+        "reason": "no successful html retrieval measured"
+      }
+    ],
+    "xml": [
+      {
+        "backend": "firecrawl",
+        "score": 30.0,
+        "eligible": false,
+        "reason": "no successful xml retrieval measured"
+      },
+      {
+        "backend": "trawl",
+        "score": 29.999999992499998,
+        "eligible": false,
+        "reason": "no successful xml retrieval measured"
+      },
+      {
+        "backend": "solverr",
+        "score": 29.999999973,
+        "eligible": false,
+        "reason": "no successful xml retrieval measured"
+      },
+      {
+        "backend": "fastcrw",
+        "score": 29.999999966,
+        "eligible": false,
+        "reason": "no successful xml retrieval measured"
+      },
+      {
+        "backend": "browserless",
+        "score": 29.999468081999918,
+        "eligible": false,
+        "reason": "no successful xml retrieval measured"
+      },
+      {
+        "backend": "flaresolverr",
+        "score": 29.999145120499872,
+        "eligible": false,
+        "reason": "no successful xml retrieval measured"
+      },
+      {
+        "backend": "byparr",
+        "score": 29.998993630499847,
+        "eligible": false,
+        "reason": "no successful xml retrieval measured"
+      },
+      {
+        "backend": "crawl4ai",
+        "score": 29.99819401699973,
+        "eligible": false,
+        "reason": "no successful xml retrieval measured"
+      },
+      {
+        "backend": "scrapling",
+        "score": 0.0,
+        "eligible": false,
+        "reason": "no successful xml retrieval measured"
+      }
+    ],
+    "markdown": [
+      {
+        "backend": "firecrawl",
+        "score": 30.0,
+        "eligible": false,
+        "reason": "no successful markdown retrieval measured"
+      },
+      {
+        "backend": "trawl",
+        "score": 29.999999992499998,
+        "eligible": false,
+        "reason": "no successful markdown retrieval measured"
+      },
+      {
+        "backend": "solverr",
+        "score": 29.999999973,
+        "eligible": false,
+        "reason": "no successful markdown retrieval measured"
+      },
+      {
+        "backend": "fastcrw",
+        "score": 29.999999966,
+        "eligible": false,
+        "reason": "no successful markdown retrieval measured"
+      },
+      {
+        "backend": "browserless",
+        "score": 29.999468081999918,
+        "eligible": false,
+        "reason": "no successful markdown retrieval measured"
+      },
+      {
+        "backend": "flaresolverr",
+        "score": 29.999145120499872,
+        "eligible": false,
+        "reason": "no successful markdown retrieval measured"
+      },
+      {
+        "backend": "byparr",
+        "score": 29.998993630499847,
+        "eligible": false,
+        "reason": "no successful markdown retrieval measured"
+      },
+      {
+        "backend": "crawl4ai",
+        "score": 29.99819401699973,
+        "eligible": false,
+        "reason": "no successful markdown retrieval measured"
+      },
+      {
+        "backend": "scrapling",
+        "score": 0.0,
+        "eligible": false,
+        "reason": "no successful markdown retrieval measured"
+      }
+    ],
+    "render": [
+      {
+        "backend": "firecrawl",
+        "score": 30.0,
+        "eligible": false,
+        "reason": "no successful render retrieval measured"
+      },
+      {
+        "backend": "trawl",
+        "score": 29.999999992499998,
+        "eligible": false,
+        "reason": "no successful render retrieval measured"
+      },
+      {
+        "backend": "solverr",
+        "score": 29.999999973,
+        "eligible": false,
+        "reason": "no successful render retrieval measured"
+      },
+      {
+        "backend": "fastcrw",
+        "score": 29.999999966,
+        "eligible": false,
+        "reason": "no successful render retrieval measured"
+      },
+      {
+        "backend": "browserless",
+        "score": 29.999468081999918,
+        "eligible": false,
+        "reason": "no successful render retrieval measured"
+      },
+      {
+        "backend": "flaresolverr",
+        "score": 29.999145120499872,
+        "eligible": false,
+        "reason": "no successful render retrieval measured"
+      },
+      {
+        "backend": "byparr",
+        "score": 29.998993630499847,
+        "eligible": false,
+        "reason": "no successful render retrieval measured"
+      },
+      {
+        "backend": "crawl4ai",
+        "score": 29.99819401699973,
+        "eligible": false,
+        "reason": "no successful render retrieval measured"
+      },
+      {
+        "backend": "scrapling",
+        "score": 0.0,
+        "eligible": false,
+        "reason": "no successful render retrieval measured"
+      }
+    ],
+    "extract": [
+      {
+        "backend": "firecrawl",
+        "score": 30.0,
+        "eligible": false,
+        "reason": "no successful extract retrieval measured"
+      },
+      {
+        "backend": "trawl",
+        "score": 29.999999992499998,
+        "eligible": false,
+        "reason": "no successful extract retrieval measured"
+      },
+      {
+        "backend": "solverr",
+        "score": 29.999999973,
+        "eligible": false,
+        "reason": "no successful extract retrieval measured"
+      },
+      {
+        "backend": "fastcrw",
+        "score": 29.999999966,
+        "eligible": false,
+        "reason": "no successful extract retrieval measured"
+      },
+      {
+        "backend": "browserless",
+        "score": 29.999468081999918,
+        "eligible": false,
+        "reason": "no successful extract retrieval measured"
+      },
+      {
+        "backend": "flaresolverr",
+        "score": 29.999145120499872,
+        "eligible": false,
+        "reason": "no successful extract retrieval measured"
+      },
+      {
+        "backend": "byparr",
+        "score": 29.998993630499847,
+        "eligible": false,
+        "reason": "no successful extract retrieval measured"
+      },
+      {
+        "backend": "crawl4ai",
+        "score": 29.99819401699973,
+        "eligible": false,
+        "reason": "no successful extract retrieval measured"
+      },
+      {
+        "backend": "scrapling",
+        "score": 0.0,
+        "eligible": false,
+        "reason": "no successful extract retrieval measured"
+      }
+    ],
+    "screenshot": [
+      {
+        "backend": "firecrawl",
+        "score": 30.0,
+        "eligible": false,
+        "reason": "no successful screenshot retrieval measured"
+      },
+      {
+        "backend": "trawl",
+        "score": 29.999999992499998,
+        "eligible": false,
+        "reason": "no successful screenshot retrieval measured"
+      },
+      {
+        "backend": "solverr",
+        "score": 29.999999973,
+        "eligible": false,
+        "reason": "no successful screenshot retrieval measured"
+      },
+      {
+        "backend": "fastcrw",
+        "score": 29.999999966,
+        "eligible": false,
+        "reason": "no successful screenshot retrieval measured"
+      },
+      {
+        "backend": "browserless",
+        "score": 29.999468081999918,
+        "eligible": false,
+        "reason": "no successful screenshot retrieval measured"
+      },
+      {
+        "backend": "flaresolverr",
+        "score": 29.999145120499872,
+        "eligible": false,
+        "reason": "no successful screenshot retrieval measured"
+      },
+      {
+        "backend": "byparr",
+        "score": 29.998993630499847,
+        "eligible": false,
+        "reason": "no successful screenshot retrieval measured"
+      },
+      {
+        "backend": "crawl4ai",
+        "score": 29.99819401699973,
+        "eligible": false,
+        "reason": "no successful screenshot retrieval measured"
+      },
+      {
+        "backend": "scrapling",
+        "score": 0.0,
+        "eligible": false,
+        "reason": "no successful screenshot retrieval measured"
+      }
+    ],
+    "json": [
+      {
+        "backend": "firecrawl",
+        "score": 30.0,
+        "eligible": false,
+        "reason": "no successful json retrieval measured"
+      },
+      {
+        "backend": "trawl",
+        "score": 29.999999992499998,
+        "eligible": false,
+        "reason": "no successful json retrieval measured"
+      },
+      {
+        "backend": "solverr",
+        "score": 29.999999973,
+        "eligible": false,
+        "reason": "no successful json retrieval measured"
+      },
+      {
+        "backend": "fastcrw",
+        "score": 29.999999966,
+        "eligible": false,
+        "reason": "no successful json retrieval measured"
+      },
+      {
+        "backend": "browserless",
+        "score": 29.999468081999918,
+        "eligible": false,
+        "reason": "no successful json retrieval measured"
+      },
+      {
+        "backend": "flaresolverr",
+        "score": 29.999145120499872,
+        "eligible": false,
+        "reason": "no successful json retrieval measured"
+      },
+      {
+        "backend": "byparr",
+        "score": 29.998993630499847,
+        "eligible": false,
+        "reason": "no successful json retrieval measured"
+      },
+      {
+        "backend": "crawl4ai",
+        "score": 29.99819401699973,
+        "eligible": false,
+        "reason": "no successful json retrieval measured"
+      },
+      {
+        "backend": "scrapling",
+        "score": 0.0,
+        "eligible": false,
+        "reason": "no successful json retrieval measured"
+      }
+    ]
+  },
+  "generated_from": "E75 M3 campaign results dir C:\\Users\\Maniesh\\multitunnel-checkpoint-75-retrieval-gateway\\05-integration\\bench\\results-final"
+}

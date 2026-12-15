@@ -67,8 +67,24 @@ pub fn provisional_ranking() -> RankingReport {
     }
 }
 
-/// Load config + ranking (file if configured, else provisional) and build
-/// the shared gateway.
+/// Benchmark-derived ranking compiled into the binary: the E75 M4 campaign
+/// output produced by `mt-bench-report` from the VM results
+/// (05-integration/bench/results-final). Used when no `ranking_file` is
+/// configured. If the embedded copy ever fails to parse we log and fall back
+/// to the labeled provisional report — never fabricated measurements.
+pub fn embedded_ranking() -> RankingReport {
+    let raw = include_str!("../ranking/e75.ranking.json");
+    match serde_json::from_str(raw) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!("embedded e75 ranking failed to parse: {e}; using provisional");
+            provisional_ranking()
+        }
+    }
+}
+
+/// Load config + ranking (file if configured, else the embedded M4 ranking)
+/// and build the shared gateway.
 pub fn build_gateway(cfg: &config::GatewayConfig) -> Result<Arc<Gateway>, GatewayError> {
     let ranking = match &cfg.ranking_file {
         Some(p) => {
@@ -77,7 +93,7 @@ pub fn build_gateway(cfg: &config::GatewayConfig) -> Result<Arc<Gateway>, Gatewa
                 GatewayError::BadRequest(format!("ranking file {}: {}", p.display(), e))
             })?
         }
-        None => provisional_ranking(),
+        None => embedded_ranking(),
     };
     Ok(Arc::new(Gateway::new(cfg, ranking)))
 }

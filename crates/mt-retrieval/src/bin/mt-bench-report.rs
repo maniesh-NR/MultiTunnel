@@ -298,9 +298,17 @@ fn main() {
     );
     let sensitivity = weight_sensitivity(&measurements, &source);
 
-    let ranking_json = serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".into());
-    std::fs::write(format!("{prefix}.ranking.json"), ranking_json)
-        .unwrap_or_else(|e| panic!("write ranking: {e}"));
+    let ranking_json = match serde_json::to_string_pretty(&report) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("serialize ranking: {e}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(e) = std::fs::write(format!("{prefix}.ranking.json"), ranking_json) {
+        eprintln!("write ranking: {e}");
+        std::process::exit(1);
+    }
 
     #[derive(Serialize)]
     struct Out {
@@ -313,9 +321,17 @@ fn main() {
         sensitivity,
         candidates: reports,
     };
-    let raw_json = serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".into());
-    std::fs::write(format!("{prefix}.raw.json"), raw_json)
-        .unwrap_or_else(|e| panic!("write raw: {e}"));
+    let raw_json = match serde_json::to_string_pretty(&out) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("serialize raw: {e}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(e) = std::fs::write(format!("{prefix}.raw.json"), raw_json) {
+        eprintln!("write raw: {e}");
+        std::process::exit(1);
+    }
 
     for c in &out.candidates {
         println!(
