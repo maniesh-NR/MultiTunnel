@@ -215,39 +215,114 @@ fn is_addr_in_use(e: &std::io::Error) -> bool {
     m.contains("address already in use") || m.contains("only one usage of each socket address")
 }
 
-/// Best-effort, READ-ONLY owner hint for an in-use port (Incident C):
-/// Windows only — parses `netstat -ano` for the LISTENING line on the port
-/// and reports the owning PID. Never terminates or signals anything;
-/// `None` when it cannot determine one (the caller still surfaces the
-/// plain error).
+/// E77/Workstream-E: parse a netstat local-address column (`addr:port`,
+/// IPv6 in brackets) into an IpAddr + port. None if unparseable.
 #[cfg(windows)]
-fn in_use_owner_hint(addr: SocketAddr) -> Option<String> {
-    let port = addr.port();
-    let out = std::process::Command::new("netstat")
-        .args(["-ano"])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
+fn parse_netstat_local(addrport: &str) -> Option<(IpAddr, u16)> {
+    let s = addrport.trim();
+    if let Some(rest) = s.strip_prefix('[') {
+        // [v6addr]:port
+        let close = rest.find(']')?;
+        let addr = rest[..close].parse::<IpAddr>().ok()?;
+        let port = rest[close + 1..].strip_prefix(':')?.parse::<u16>().ok()?;
+        Some((addr, port))
+    } else {
+        let (addr, port) = s.rsplit_once(':')?;
+        Some((addr.parse::<IpAddr>().ok()?, port.parse::<u16>().ok()?))
+    }
+}
+
+/// Does a LISTENING row on `row_addr:row_port` conflict with binding
+/// `target`? Exact address:port (same family) conflicts; a covering wildcard
+/// (0.0.0.0 for IPv4, [::] for IPv6) conflicts for a same-family target; a
+/// specific row conflicts with a same-family wildcard target. Different
+/// families (e.g. 127.0.0.1 vs [::1]) do NOT conflict, and neither does a
+/// same-port/different-address row — there is deliberately no port-only
+/// fallback (that previously misattributed the owner PID).
+#[cfg(windows)]
+fn row_conflicts_with(target: SocketAddr, row_addr: IpAddr, row_port: u16) -> bool {
+    if row_port != target.port() {
+        return false;
+    }
+    let t = target.ip();
+    if row_addr == t {
+        return true; // exact
+    }
+    match (row_addr, t) {
+        // row wildcard covers a same-family target (specific or wildcard)
+        (IpAddr::V4(r), IpAddr::V4(_)) if r == Ipv4Addr::UNSPECIFIED => true,
+        (IpAddr::V6(r), IpAddr::V6(_)) if r == std::net::Ipv6Addr::UNSPECIFIED => true,
+        // target wildcard; a specific same-family row conflicts with it
+        (IpAddr::V4(_), IpAddr::V4(x)) if x == Ipv4Addr::UNSPECIFIED => true,
+        (IpAddr::V6(_), IpAddr::V6(x)) if x == std::net::Ipv6Addr::UNSPECIFIED => true,
+        // different families, or same-family unrelated specifics -> no conflict
+        _ => false,
+    }
+}
+
+/// E77/Workstream-E: best-effort owner PID for `target` from `netstat -ano`
+/// output: the PID of a LISTENING row that actually CONFLICTS with `target`,
+/// preferring an exact address match over a covering wildcard. Returns None
+/// when no row conflicts (never a same-port/different-address row).
+#[cfg(windows)]
+fn netstat_owner_pid(output: &str, target: SocketAddr) -> Option<u16> {
+    let mut other_pid: Option<u16> = None;
+    for line in output.lines() {
         if !line.to_uppercase().contains("LISTENING") {
             continue;
         }
         let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 5 {
+            continue;
+        }
         // windows netstat -ano: Proto, Local, Foreign, State, PID
-        if cols.len() >= 5 {
-            let local_port = cols[1]
-                .rsplit(':')
-                .next()
-                .and_then(|p| p.parse::<u16>().ok());
-            if local_port == Some(port) {
-                return Some(format!(
-                    "port {port} is held by PID {} (another process — NOT terminated automatically)",
-                    cols[4]
-                ));
+        let Some((row_addr, row_port)) = parse_netstat_local(cols[1]) else {
+            continue;
+        };
+        if row_port != target.port() {
+            continue;
+        }
+        let Ok(pid) = cols[4].parse::<u16>() else {
+            continue;
+        };
+        if row_conflicts_with(target, row_addr, row_port) {
+            if row_addr == target.ip() {
+                return Some(pid); // exact match wins
+            }
+            if other_pid.is_none() {
+                other_pid = Some(pid);
             }
         }
     }
-    None
+    other_pid
+}
+
+/// Best-effort, READ-ONLY owner hint for an in-use port (Incident C).
+/// Windows only — runs bounded `netstat -ano` (2s budget via tokio async;
+/// timeout, spawn failure, or non-zero exit => None) and reports the PID of
+/// a row that actually conflicts with the target (address-aware; see
+/// netstat_owner_pid). Never terminates or signals the holder; the caller
+/// still surfaces the plain error when None.
+#[cfg(windows)]
+async fn in_use_owner_hint(addr: SocketAddr) -> Option<String> {
+    let out = match timeout(
+        Duration::from_secs(2),
+        tokio::process::Command::new("netstat")
+            .args(["-ano"])
+            .output(),
+    )
+    .await
+    {
+        Ok(Ok(out)) if out.status.success() => out,
+        _ => return None, // bounded timeout, spawn failure, or non-zero exit
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    netstat_owner_pid(&text, addr).map(|pid| {
+        format!(
+            "port {} is held by PID {pid} (another process — NOT terminated automatically)",
+            addr.port()
+        )
+    })
 }
 
 impl ProxyServer {
@@ -484,7 +559,7 @@ impl ProxyServer {
                         // read-only) so a 10048 is diagnosable without
                         // guessing. Never terminates the holder.
                         #[cfg(windows)]
-                        let hint = in_use_owner_hint(addr);
+                        let hint = in_use_owner_hint(addr).await;
                         #[cfg(not(windows))]
                         let hint: Option<String> = None;
                         let msg = match hint {
@@ -1255,6 +1330,77 @@ mod tests {
             "the holder process must still be alive/listening"
         );
         drop(held);
+    }
+
+    /// E77/Workstream-E: the owner hint must name a row that actually
+    /// CONFLICTS with the target, not the first same-port row. Regression
+    /// for the reproduced misattribution (IPv4 loopback row returned for a
+    /// LAN-IP target). Pure parsing — no real sockets needed.
+    #[cfg(windows)]
+    #[test]
+    fn netstat_owner_pid_picks_conflicting_row_not_first_same_port() {
+        // target 172.30.0.1:10697 (holder PID 3956); an IPv4 loopback row
+        // for the same port (PID 34676) appears FIRST and does NOT conflict.
+        let out = "  TCP    127.0.0.1:10697    0.0.0.0:0    LISTENING    34676\n  TCP    172.30.0.1:10697    0.0.0.0:0    LISTENING    3956\n";
+        let t: SocketAddr = "172.30.0.1:10697".parse().unwrap();
+        assert_eq!(
+            netstat_owner_pid(out, t),
+            Some(3956),
+            "must pick the conflicting 172.30.0.1 row, not the first same-port row"
+        );
+    }
+
+    /// E77/Workstream-E: family-aware — an IPv6 target must not be matched
+    /// to an IPv4 wildcard row on the same port (audit case 2).
+    #[cfg(windows)]
+    #[test]
+    fn netstat_owner_pid_is_family_aware_no_cross_family() {
+        // target [::1]:10702 (holder PID 30416); rows are IPv4 wildcard 0.0.0.0
+        // (PID 5124, first) then IPv6 [::1] (PID 30416). Must return 30416.
+        let out = "  TCP    0.0.0.0:10702    0.0.0.0:0    LISTENING    5124\n  TCP    [::1]:10702    [::]:0    LISTENING    30416\n";
+        let t: SocketAddr = "[::1]:10702".parse().unwrap();
+        assert_eq!(
+            netstat_owner_pid(out, t),
+            Some(30416),
+            "must pick the IPv6 [::1] row, not the IPv4 wildcard"
+        );
+    }
+
+    /// E77/Workstream-E: no port-only fallback — a non-conflicting same-port
+    /// row yields None rather than a wrong PID.
+    #[cfg(windows)]
+    #[test]
+    fn netstat_owner_pid_no_conflict_returns_none() {
+        let out = "  TCP    127.0.0.1:10800    0.0.0.0:0    LISTENING    111\n";
+        let t: SocketAddr = "[::1]:10800".parse().unwrap();
+        assert_eq!(
+            netstat_owner_pid(out, t),
+            None,
+            "IPv4 row must not satisfy an IPv6 target"
+        );
+    }
+
+    /// E77/Workstream-E: wildcard target and wildcard cover both resolve.
+    #[cfg(windows)]
+    #[test]
+    fn netstat_owner_pid_wildcard_target_and_cover() {
+        // wildcard target 0.0.0.0:P conflicts with a specific IPv4 row
+        let out = "  TCP    127.0.0.1:10900    0.0.0.0:0    LISTENING    222\n";
+        let t: SocketAddr = "0.0.0.0:10900".parse().unwrap();
+        assert_eq!(netstat_owner_pid(out, t), Some(222));
+        // specific target covered by a 0.0.0.0 wildcard row
+        let out2 = "  TCP    0.0.0.0:10901    0.0.0.0:0    LISTENING    333\n";
+        let t2: SocketAddr = "127.0.0.1:10901".parse().unwrap();
+        assert_eq!(netstat_owner_pid(out2, t2), Some(333));
+    }
+
+    /// E77/Workstream-E: non-LISTENING and malformed rows are skipped.
+    #[cfg(windows)]
+    #[test]
+    fn netstat_owner_pid_skips_non_listening_and_malformed() {
+        let out = "  TCP    127.0.0.1:11000    0.0.0.0:0    TIME_WAIT    444\n  garbage line without enough columns\n  TCP    127.0.0.1:11001    0.0.0.0:0    LISTENING    555\n";
+        let t: SocketAddr = "127.0.0.1:11001".parse().unwrap();
+        assert_eq!(netstat_owner_pid(out, t), Some(555));
     }
 
     /// Incident C: partial init — when the SECOND listener (http) conflicts,

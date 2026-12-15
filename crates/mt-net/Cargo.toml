@@ -7,7 +7,7 @@ publish = false
 description = "MultiTunnel native data plane: SOCKS5/HTTP inbound, router, link aggregation"
 
 [dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros", "fs", "process"] }
 async-trait = "0.1"
 anyhow = "1"
 thiserror = "2"
