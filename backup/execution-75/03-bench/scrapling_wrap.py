@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 def do_fetch(url, render, wait):
-    from scraplingFetcher import fetch  # type: ignore
+    from scrapling_fetcher import fetch  # type: ignore
     return fetch(url, render=render, wait=wait)
 
 

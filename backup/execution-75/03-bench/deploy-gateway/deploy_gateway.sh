@@ -10,14 +10,22 @@ cp ~/e75-deploy/gateway.json "$G/gateway.json"
 if [ -f ~/e75-deploy/ranking.json ]; then cp ~/e75-deploy/ranking.json "$G/ranking.json"; fi
 cp ~/e75-deploy/bin/mt-retrieval-gateway "$G/bin/mt-retrieval-gateway"
 chmod 755 "$G/bin/mt-retrieval-gateway"
-if [ ! -f "$G/token.env" ]; then
+if [ -f "$G/token.env" ]; then
+  chmod 600 "$G/token.env"
+  TOK=$(sed -n 's/^MT_RETRIEVAL_TOKEN=//p' "$G/token.env")
+  BTOK=$(sed -n 's/^MT_BACKEND_SECRET_BROWSERLESS=//p' "$G/token.env")
+  echo "token.env already present (0600)"
+else
   TOK=$("$G/bin/mt-retrieval-gateway" --gen-token)
-  ( umask 077; printf 'MT_RETRIEVAL_TOKEN=%s\nMT_BACKEND_SECRET_BROWSERLESS=e75bench-local-token\n' "$TOK" > "$G/token.env" )
+  BTOK=$(openssl rand -hex 24)
+  ( umask 077; printf 'MT_RETRIEVAL_TOKEN=%s\nMT_BACKEND_SECRET_BROWSERLESS=%s\n' "$TOK" "$BTOK" > "$G/token.env" )
   chmod 600 "$G/token.env"
   echo "token.env created (0600)"
-else
-  chmod 600 "$G/token.env"
-  echo "token.env already present (0600)"
+fi
+# inject the real backend secret into the VM-local gateway.json copy only
+if [ -n "${BTOK:-}" ]; then sed -i "s/REDACTED-BENCH-TOKEN/$BTOK/g" "$G/gateway.json"; fi
+if grep -q REDACTED-BENCH-TOKEN "$G/gateway.json"; then
+  echo "ERROR: token placeholder not replaced in $G/gateway.json"; exit 1
 fi
 sudo cp ~/e75-deploy/mt-retrieval-gateway.service /etc/systemd/system/mt-retrieval-gateway.service
 sudo systemctl daemon-reload

@@ -60,10 +60,12 @@ def probe_flaresolverr_family(cfg, url, op, timeout_s):
 def probe_browserless(cfg, url, op, timeout_s):
     tok = cfg.get("token", "")
     if op == "screenshot":
-        body = {"url": url, "options": {"type": "png", "fullPage": False}}
+        body = {"url": url, "elements": [], "options": {"type": "png", "fullPage": False}}
         ep = "/screenshot"
     else:
-        body = {"url": url, "gotoOptions": {"waitUntil": "networkidle2", "timeout": int(timeout_s * 1000)}}
+        # browserless v2 schema requires "elements" (array) in the body
+        body = {"url": url, "elements": [],
+                "gotoOptions": {"waitUntil": "load", "timeout": int(timeout_s * 1000)}}
         ep = "/scrape"
     dt, status, hdrs, raw = http_json(
         f"{cfg['base'].rstrip('/')}{ep}?token={tok}", body, None, timeout_s + 15)
@@ -83,9 +85,13 @@ def probe_browserless(cfg, url, op, timeout_s):
     md = data.get("markdown") or ""
     html = data.get("html") or ""
     text = md or html
-    return {"ok": status == 200 and bool(text), "status": status,
-            "ctype": data.get("contentType", "text/html"), "bytes": len(text),
-            "latency_ms": dt * 1000, "text": text, "error_class": None if status == 200 else f"http_{status}"}
+    if status != 200:
+        # keep the raw body so 4xx schema mismatches are diagnosable
+        text = raw[:500].decode("utf-8", "replace")
+    return {"ok": status == 200 and bool(md or html), "status": status,
+            "ctype": data.get("contentType", "text/html"), "bytes": len(md or html),
+            "latency_ms": dt * 1000, "text": (md or html) if status == 200 else text,
+            "error_class": None if status == 200 else f"http_{status}"}
 
 
 def probe_firecrawl(cfg, url, op, timeout_s):
@@ -236,6 +242,7 @@ def run_case(probe, cfg, case, fixture_base, warm=False):
             "marker_ok": marker_ok, "status": res.get("status"),
             "latency_ms": round(res.get("latency_ms", 0), 1), "bytes": res.get("bytes", 0),
             "ctype": res.get("ctype"), "error_class": res.get("error_class"),
+            "detail": (res.get("text") or "")[:300],
             "resources": sample_resources(cfg)}
 
 

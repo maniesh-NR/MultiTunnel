@@ -1,4 +1,4 @@
-# Execution 75 — Retrieval Backend Evaluation + MCP Gateway + MultiTunnel Web Access Companion
+# Execution 75 ï¿½ Retrieval Backend Evaluation + MCP Gateway + MultiTunnel Web Access Companion
 
 Checkpoint: C:\Users\Maniesh\multitunnel-checkpoint-75-retrieval-gateway (04-gcp-local is LOCAL-ONLY, never pushed).
 Worktree: C:\Users\Maniesh\multitunnel-75-retrieval @ feat/e75-retrieval-gateway (from origin/main 42df369).
@@ -27,3 +27,23 @@ No paid subscriptions, no resizing. No credentials in reports/backups. PR #19 pr
   on the swapping 952MB VM (2400s bench caps); firecrawl DEFERRED (root compose needs
   foundationdb/rabbitmq/redis + source builds; infeasible on authorized hardware; no resizing).
   Local bench token string redacted from all artifacts; no credentials in backups.
+
+## Milestone 4 status (backup/execution-75 @ this commit)
+- M3 COMPLETE (campaigns 1-7 archived; best-of assembly in 03-bench/results-final).
+- M4 COMPLETE for available data: gates + normalized scoring + global/per-op rankings in
+  04-ranking/ (e75.ranking.json = the copy embedded in crates/mt-retrieval/ranking/ and
+  shipped as deploy-gateway/ranking.json; e75.raw.json + RANKING.md = evidence).
+  Dispositions: flaresolverr APPROVED (only candidate passing the correctness gate, 1/44);
+  trawl/byparr/solverr/browserless/crawl4ai/fastcrw REJECTED (0% on owner-controlled
+  fixtures; fastcrw additionally hard-SSRF-denies loopback with no allowlist knob);
+  firecrawl DEFERRED (compose infeasible on authorized 2vCPU/952MB VM, no resizing);
+  scrapling pending run8 with pinned scrapling[fetchers]==0.5.4 (dependency chain fully
+  resolved from upstream metadata; VM sshd banner stall blocks the run for now).
+- Weight sensitivity: top-3 stable under latency+50%/correctness-50%.
+- Harness hardened: interruption-tolerant run_campaign.sh + e75-campaign@.service
+  (unique run id, atomic meta json with pid/start/end/exit, incremental results,
+  E75_SKIP_EXISTING resume); bench token redacted everywhere (verified NONE leak).
+- Code on feat/e75-retrieval-gateway: a1b7f6f (embedded ranking fallback + robust
+  mt-bench-report IO) + 5c396ca (refreshed ranking). fmt/clippy -D warnings/tests green.
+- VM sshd banner stall since ~05:00 (TCP/ICMP/443 fine): long retry loop running;
+  run8 + M5 deploy + M7 verify queued behind recovery.

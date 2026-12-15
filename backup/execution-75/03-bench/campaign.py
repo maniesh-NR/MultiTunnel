@@ -1,11 +1,31 @@
 #!/usr/bin/env python3
-"""E75 sequential candidate campaign. Runs on the VM detached.
-One resource-heavy candidate at a time; records everything to results/."""
-import json, pathlib, subprocess, time
+"""E75 sequential candidate campaign. Runs on the VM under a supervised
+runner (run_campaign.sh / e75-campaign@.service) — interruption tolerant:
+unique run id, atomic meta file with pid/start/end/exit, incremental
+results (bench.py appends+flushes), resume via E75_SKIP_EXISTING=1."""
+import json, os, pathlib, subprocess, sys, tempfile, time
 
 BENCH = pathlib.Path("/home/maniesh93/e75-bench")
 RESULTS = BENCH / "results"
 RESULTS.mkdir(exist_ok=True)
+
+RUN_ID = os.environ.get("E75_RUN_ID") or time.strftime("run%Y%m%d-%H%M%S")
+META = RESULTS / f"campaign-{RUN_ID}.meta.json"
+SKIP_EXISTING = os.environ.get("E75_SKIP_EXISTING") == "1"
+
+
+def write_meta(**kw):
+    data = {}
+    if META.exists():
+        try:
+            data = json.loads(META.read_text())
+        except Exception:
+            data = {}
+    data.update(kw)
+    fd, tmp = tempfile.mkstemp(dir=RESULTS, suffix=".meta.tmp")
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, META)  # atomic
 
 
 def sh(cmd, timeout=900, cwd=BENCH):
@@ -53,10 +73,22 @@ def docker_cand(c):
     log(f"=== {name}: pulling {img}")
     t0 = time.time()
     r = sh(f"docker pull {img}", timeout=1200)
+    for attempt in range(2):  # transient registry resets seen on this VM
+        if r.returncode == 0:
+            break
+        time.sleep(5)
+        log(f"pull retry {attempt + 1} for {img}: {r.stderr[-120:]}")
+        r = sh(f"docker pull {img}", timeout=1200)
     if r.returncode != 0 and c.get("image_fallback"):
         img = c["image_fallback"]
         log(f"fallback pull {img}: {r.stderr[-150:]}")
         r = sh(f"docker pull {img}", timeout=1200)
+        for attempt in range(2):
+            if r.returncode == 0:
+                break
+            time.sleep(5)
+            log(f"fallback pull retry {attempt + 1} for {img}: {r.stderr[-120:]}")
+            r = sh(f"docker pull {img}", timeout=1200)
     pull_s = round(time.time() - t0, 1)
     size = sh(f"docker images --format '{{{{.Size}}}}' {img}").stdout.strip()
     record(name, "pull", {"image": img, "pull_s": pull_s, "size": size, "rc": r.returncode,
@@ -107,11 +139,19 @@ def venv_cand(c):
         record(name, "venv_create", {"rc": r.returncode})
     pip = str(venv / "bin" / "pip")
     if name == "scrapling":
-        r = sh(f"{pip} install -q scrapling playwright 2>&1 | tail -3; "
+        # Complete pinned fetcher dependency set per upstream metadata:
+        # scrapling[fetchers]==0.5.4 pulls click, curl_cffi, playwright,
+        # playwright-blocker, patchright, browserforge,
+        # apify-fingerprint-datapoints, anyio, protego. `scrapling install`
+        # fetches the browser binaries + system deps. Manifest preserved.
+        r = sh(f"{pip} install -q 'scrapling[fetchers]==0.5.4' 2>&1 | tail -3; "
+               f"{venv}/bin/scrapling install 2>&1 | tail -3 || true; "
                f"sudo -n {venv}/bin/playwright install --with-deps chromium 2>&1 | tail -2 "
-               f"|| {venv}/bin/playwright install chromium 2>&1 | tail -2 || true",
+               f"|| {venv}/bin/playwright install chromium 2>&1 | tail -2 || true; "
+               f"{pip} freeze > {BENCH}/requirements-scrapling.txt 2>/dev/null || true",
                timeout=1800)
-        record(name, "pip_install", {"rc": r.returncode, "tail": r.stdout[-300:] + r.stderr[-300:]})
+        record(name, "pip_install", {"rc": r.returncode, "tail": r.stdout[-300:] + r.stderr[-300:],
+                                     "manifest": "requirements-scrapling.txt"})
         wrap, port = "scrapling_wrap.py", c["host_port"]
     else:
         r = sh(f"{pip} install -q crawl4ai 2>&1 | tail -3; {venv}/bin/crawl4ai-setup 2>&1 | tail -3 || true",
@@ -188,26 +228,42 @@ def firecrawl_compose(c):
 
 
 def main():
-    cands = json.loads((BENCH / "candidates.json").read_text())
-    only = __import__("sys").argv[1:] if len(__import__("sys").argv) > 1 else None
-    for c in cands:
-        if only and c["name"] not in only:
-            continue
-        log(f"########## CANDIDATE {c['name']} ##########")
-        t0 = time.time()
-        try:
-            if c.get("compose"):
-                firecrawl_compose(c)
-            elif c["image"] == "venv":
-                venv_cand(c)
-            elif c["image"] == "npm":
-                npm_cand(c)
-            else:
-                docker_cand(c)
-        except Exception as e:
-            record(c["name"], "error", {"error": f"{type(e).__name__}: {e}"})
-        log(f"########## {c['name']} finished in {round(time.time()-t0,1)}s ##########")
-    log("CAMPAIGN COMPLETE")
+    write_meta(run_id=RUN_ID, status="running", pid=os.getpid(),
+               started_ts=time.time(), cmd=" ".join(sys.argv),
+               skip_existing=SKIP_EXISTING)
+    exit_code = 0
+    try:
+        cands = json.loads((BENCH / "candidates.json").read_text())
+        only = sys.argv[1:] if len(sys.argv) > 1 else None
+        for c in cands:
+            if only and c["name"] not in only:
+                continue
+            if SKIP_EXISTING and (RESULTS / f"{c['name']}.jsonl").exists():
+                log(f"########## SKIP {c['name']} (results exist, resume mode) ##########")
+                continue
+            log(f"########## CANDIDATE {c['name']} ##########")
+            t0 = time.time()
+            try:
+                if c.get("compose"):
+                    firecrawl_compose(c)
+                elif c["image"] == "venv":
+                    venv_cand(c)
+                elif c["image"] == "npm":
+                    npm_cand(c)
+                else:
+                    docker_cand(c)
+            except Exception as e:
+                record(c["name"], "error", {"error": f"{type(e).__name__}: {e}"})
+            log(f"########## {c['name']} finished in {round(time.time()-t0,1)}s ##########")
+        log("CAMPAIGN COMPLETE")
+    except Exception as e:
+        exit_code = 1
+        write_meta(status="failed", error=f"{type(e).__name__}: {e}",
+                   ended_ts=time.time(), exit=exit_code)
+        log(f"CAMPAIGN FAILED: {type(e).__name__}: {e}")
+        sys.exit(exit_code)
+    write_meta(status="complete", ended_ts=time.time(), exit=0)
+    log(f"CAMPAIGN COMPLETE run_id={RUN_ID}")
 
 
 if __name__ == "__main__":

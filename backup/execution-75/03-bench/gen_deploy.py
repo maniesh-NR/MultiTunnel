@@ -6,7 +6,7 @@ OUT = pathlib.Path(r"C:\Users\Maniesh\multitunnel-checkpoint-75-retrieval-gatewa
 
 files = {}
 for name in ["fixture_server.py", "bench.py", "scrapling_wrap.py", "scrapling_fetcher.py",
-             "crawl4ai_wrap.py", "crw_mcp.py", "campaign.py"]:
+             "crawl4ai_wrap.py", "crw_mcp.py", "campaign.py", "run_campaign.sh"]:
     files[name] = base64.b64encode((BENCH / name).read_bytes()).decode()
 
 candidates = [
@@ -44,6 +44,13 @@ script = f"""#!/bin/bash
 set -u
 mkdir -p ~/e75-bench/results ~/e75-bench/venv-scrapling ~/e75-bench/venv-crawl4ai
 cd ~/e75-bench
+# durable campaign runner + systemd unit (interruption tolerance)
+cat > ~/e75-bench/run_campaign.sh <<'RUNEOF'
+{(BENCH / "run_campaign.sh").read_text()}RUNEOF
+chmod +x ~/e75-bench/run_campaign.sh
+sudo cat > /etc/systemd/system/e75-campaign@.service <<'UNITEOF'
+{(BENCH / "e75-campaign@.service").read_text()}UNITEOF
+sudo systemctl daemon-reload || true
 python3 - <<'PYEOF'
 import base64
 files = {json.dumps(files)}

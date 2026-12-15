@@ -25,10 +25,10 @@ class McpStdio:
                         return json.loads(line)
                     except Exception:
                         continue
-            import select
+            import select, os
             r, _, _ = select.select([self.p.stdout], [], [], 0.5)
             if r:
-                chunk = self.p.stdout.read1(65536)
+                chunk = os.read(self.p.stdout.fileno(), 65536)
                 if not chunk:
                     raise RuntimeError("mcp eof")
                 self.buf += chunk

@@ -115,7 +115,7 @@
         "image": "ghcr.io/browserless/chromium:v2.66.0",
         "host_port": 28195,
         "container_port": 3000,
-        "env": ["TOKEN=e75bench-local-token", "CONCURRENT=2", "TIMEOUT=30000"],
+        "env": ["TOKEN=REDACTED-BENCH-TOKEN", "CONCURRENT=2", "TIMEOUT=30000"],
         "memory_mib": 700,
         "container_name": "e75-browserless"
       }

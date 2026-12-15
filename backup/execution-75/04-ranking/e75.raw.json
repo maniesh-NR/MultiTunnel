@@ -1,0 +1,370 @@
+{
+  "source": "E75 M3 campaign results dir C:\\Users\\Maniesh\\multitunnel-checkpoint-75-retrieval-gateway\\05-integration\\bench\\results-final",
+  "sensitivity": [
+    [
+      "latency+50%/correctness-50%",
+      [
+        "flaresolverr"
+      ],
+      [
+        "flaresolverr"
+      ]
+    ]
+  ],
+  "candidates": [
+    {
+      "candidate": "flaresolverr",
+      "license": "MIT",
+      "classification": "APPROVED",
+      "measurements": {
+        "candidate": "flaresolverr",
+        "success_rate": {
+          "render": 0.0,
+          "xml": 0.0,
+          "json": 0.0,
+          "extract": 0.0,
+          "html": 0.05263157894736842,
+          "screenshot": 0.0
+        },
+        "median_ms": {
+          "html": 426.2,
+          "extract": 0.5,
+          "render": 55980.3,
+          "json": 56153.7,
+          "xml": 58414.9,
+          "screenshot": 1.2
+        },
+        "p95_ms": {
+          "screenshot": 46.8,
+          "extract": 250.8,
+          "html": 60496.4,
+          "xml": 70012.3,
+          "json": 57772.2,
+          "render": 56924.1
+        },
+        "peak_ram_mib": 437.6,
+        "mean_cpu_pct": 43.66500000000001,
+        "cold_start_s": 150.0,
+        "recovery_ok": true,
+        "restart_s": null,
+        "eligible": true,
+        "gate_reason": "benchmark hit the campaign time cap; partial data"
+      },
+      "bench_rc": 124,
+      "cold_start_s": 150.0,
+      "restart_s": null,
+      "image_size": "1.07GB",
+      "pull_s": 21.8
+    },
+    {
+      "candidate": "trawl",
+      "license": "AGPL-3.0",
+      "classification": "REJECTED",
+      "measurements": {
+        "candidate": "trawl",
+        "success_rate": {
+          "render": 0.0,
+          "xml": 0.0,
+          "html": 0.0,
+          "screenshot": 0.0,
+          "extract": 0.0,
+          "json": 0.0
+        },
+        "median_ms": {
+          "render": 0.4,
+          "extract": 0.3,
+          "xml": 0.4,
+          "json": 0.5,
+          "screenshot": 0.3,
+          "html": 0.5
+        },
+        "p95_ms": {
+          "render": 0.4,
+          "extract": 0.3,
+          "html": 36433.4,
+          "json": 0.5,
+          "screenshot": 0.4,
+          "xml": 0.5
+        },
+        "peak_ram_mib": null,
+        "mean_cpu_pct": 0.0,
+        "cold_start_s": 39.6,
+        "recovery_ok": true,
+        "restart_s": 84.0,
+        "eligible": false,
+        "gate_reason": "correctness gate: 0% success on owner-controlled fixtures"
+      },
+      "bench_rc": 0,
+      "cold_start_s": 39.6,
+      "restart_s": 84.0,
+      "image_size": "3.48GB",
+      "pull_s": 515.1
+    },
+    {
+      "candidate": "byparr",
+      "license": "GPL-3.0",
+      "classification": "REJECTED",
+      "measurements": {
+        "candidate": "byparr",
+        "success_rate": {
+          "screenshot": 0.0,
+          "json": 0.0,
+          "xml": 0.0,
+          "extract": 0.0,
+          "html": 0.0,
+          "render": 0.0
+        },
+        "median_ms": {
+          "html": 40039.4,
+          "render": 40038.7,
+          "xml": 40032.8,
+          "json": 40204.9,
+          "screenshot": 922.3,
+          "extract": 40036.7
+        },
+        "p95_ms": {
+          "extract": 40038.2,
+          "json": 53418.5,
+          "render": 40156.0,
+          "xml": 40041.2,
+          "html": 52499.9,
+          "screenshot": 40041.0
+        },
+        "peak_ram_mib": 373.1,
+        "mean_cpu_pct": 2.751818181818181,
+        "cold_start_s": 40.8,
+        "recovery_ok": false,
+        "restart_s": 43.5,
+        "eligible": false,
+        "gate_reason": "correctness gate: 0% success on owner-controlled fixtures"
+      },
+      "bench_rc": 124,
+      "cold_start_s": 40.8,
+      "restart_s": 43.5,
+      "image_size": "3.62GB",
+      "pull_s": 627.9
+    },
+    {
+      "candidate": "solverr",
+      "license": "GPL-3.0",
+      "classification": "REJECTED",
+      "measurements": {
+        "candidate": "solverr",
+        "success_rate": {
+          "xml": 0.0,
+          "json": 0.0,
+          "extract": 0.0,
+          "screenshot": 0.0,
+          "html": 0.0,
+          "render": 0.0
+        },
+        "median_ms": {
+          "render": 1.0,
+          "json": 1.2,
+          "screenshot": 1.1,
+          "xml": 1.0,
+          "html": 1.1,
+          "extract": 0.9
+        },
+        "p95_ms": {
+          "xml": 1.0,
+          "screenshot": 1.6,
+          "html": 1099.1,
+          "extract": 1.2,
+          "json": 1.4,
+          "render": 80.4
+        },
+        "peak_ram_mib": 135.6,
+        "mean_cpu_pct": 0.9053333333333333,
+        "cold_start_s": null,
+        "recovery_ok": true,
+        "restart_s": null,
+        "eligible": false,
+        "gate_reason": "correctness gate: 0% success on owner-controlled fixtures"
+      },
+      "bench_rc": 0,
+      "cold_start_s": null,
+      "restart_s": null,
+      "image_size": "2.44GB",
+      "pull_s": 674.5
+    },
+    {
+      "candidate": "scrapling",
+      "license": "BSD-3-Clause",
+      "classification": "DEFERRED",
+      "measurements": {
+        "candidate": "scrapling",
+        "success_rate": {},
+        "median_ms": {},
+        "p95_ms": {},
+        "peak_ram_mib": null,
+        "mean_cpu_pct": null,
+        "cold_start_s": null,
+        "recovery_ok": false,
+        "restart_s": null,
+        "eligible": false,
+        "gate_reason": "not benchmarked (no warm measurements recorded)"
+      },
+      "bench_rc": 0,
+      "cold_start_s": null,
+      "restart_s": null,
+      "image_size": null,
+      "pull_s": null
+    },
+    {
+      "candidate": "crawl4ai",
+      "license": "Apache-2.0",
+      "classification": "REJECTED",
+      "measurements": {
+        "candidate": "crawl4ai",
+        "success_rate": {
+          "extract": 0.0,
+          "screenshot": 0.0,
+          "render": 0.0,
+          "html": 0.0,
+          "json": 0.0,
+          "xml": 0.0
+        },
+        "median_ms": {
+          "screenshot": 60003.9,
+          "render": 60183.1,
+          "extract": 60100.4,
+          "json": 60148.0,
+          "html": 60195.2,
+          "xml": 60566.9
+        },
+        "p95_ms": {
+          "json": 60439.5,
+          "html": 96135.2,
+          "render": 60351.3,
+          "screenshot": 60409.1,
+          "xml": 66200.3,
+          "extract": 60336.7
+        },
+        "peak_ram_mib": 111.671875,
+        "mean_cpu_pct": null,
+        "cold_start_s": null,
+        "recovery_ok": false,
+        "restart_s": null,
+        "eligible": false,
+        "gate_reason": "correctness gate: 0% success on owner-controlled fixtures"
+      },
+      "bench_rc": 124,
+      "cold_start_s": null,
+      "restart_s": null,
+      "image_size": null,
+      "pull_s": null
+    },
+    {
+      "candidate": "firecrawl",
+      "license": "AGPL-3.0",
+      "classification": "DEFERRED",
+      "measurements": {
+        "candidate": "firecrawl",
+        "success_rate": {},
+        "median_ms": {},
+        "p95_ms": {},
+        "peak_ram_mib": null,
+        "mean_cpu_pct": null,
+        "cold_start_s": null,
+        "recovery_ok": null,
+        "restart_s": null,
+        "eligible": false,
+        "gate_reason": "not benchmarked (no warm measurements recorded)"
+      },
+      "bench_rc": 0,
+      "cold_start_s": null,
+      "restart_s": null,
+      "image_size": null,
+      "pull_s": null
+    },
+    {
+      "candidate": "browserless",
+      "license": "SSPL-1.0-or-commercial",
+      "classification": "REJECTED",
+      "measurements": {
+        "candidate": "browserless",
+        "success_rate": {
+          "xml": 0.0,
+          "render": 0.0,
+          "json": 0.0,
+          "html": 0.0,
+          "extract": 0.0,
+          "screenshot": 0.0
+        },
+        "median_ms": {
+          "xml": 31785.2,
+          "extract": 3142.5,
+          "render": 31136.1,
+          "json": 35634.3,
+          "screenshot": 9.9,
+          "html": 4676.5
+        },
+        "p95_ms": {
+          "json": 45462.0,
+          "extract": 11407.6,
+          "render": 44029.2,
+          "html": 53749.6,
+          "xml": 45875.5,
+          "screenshot": 12968.2
+        },
+        "peak_ram_mib": 343.1,
+        "mean_cpu_pct": 4.128,
+        "cold_start_s": 33.3,
+        "recovery_ok": false,
+        "restart_s": 27.0,
+        "eligible": false,
+        "gate_reason": "correctness gate: 0% success on owner-controlled fixtures"
+      },
+      "bench_rc": 0,
+      "cold_start_s": 33.3,
+      "restart_s": 27.0,
+      "image_size": "3.78GB",
+      "pull_s": 631.9
+    },
+    {
+      "candidate": "fastcrw",
+      "license": "AGPL-3.0",
+      "classification": "REJECTED",
+      "measurements": {
+        "candidate": "fastcrw",
+        "success_rate": {
+          "json": 0.0,
+          "html": 0.0,
+          "render": 0.0,
+          "screenshot": 0.0,
+          "extract": 0.0,
+          "xml": 0.0
+        },
+        "median_ms": {
+          "render": 1.7,
+          "extract": 1.1,
+          "html": 1.4,
+          "screenshot": 1.1,
+          "json": 1.2,
+          "xml": 1.2
+        },
+        "p95_ms": {
+          "extract": 1.2,
+          "screenshot": 1.4,
+          "xml": 1.5,
+          "json": 1.3,
+          "html": 6.1,
+          "render": 2.0
+        },
+        "peak_ram_mib": null,
+        "mean_cpu_pct": null,
+        "cold_start_s": null,
+        "recovery_ok": true,
+        "restart_s": null,
+        "eligible": false,
+        "gate_reason": "correctness gate: 0% success on owner-controlled fixtures"
+      },
+      "bench_rc": 0,
+      "cold_start_s": null,
+      "restart_s": null,
+      "image_size": null,
+      "pull_s": null
+    }
+  ]
+}
