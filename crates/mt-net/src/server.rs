@@ -486,7 +486,7 @@ impl ProxyServer {
                         #[cfg(windows)]
                         let hint = in_use_owner_hint(addr);
                         #[cfg(not(windows))]
-                        let hint = None;
+                        let hint: Option<String> = None;
                         let msg = match hint {
                             Some(h) => format!("{e} — {h}"),
                             None => format!(
