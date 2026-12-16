@@ -1,0 +1,8 @@
+# Execution 80 preflight — 2026-12-16 UTC
+
+- Fetched main: `255a7d15cbaecc01b4d2e4647b042aa403bb670c`. The annotated `v0.21.0` tag peels to `024ad4c8cca09ad5b9df2a471dc15c58e774dc05`.
+- Running Windows client is in a `v0.21.0` distribution directory. Executable SHA-256: `280ee8141a032e5ea53ab70da126b15a1ccf79fd7acdad3df345680a0d38ac27`. Started 2026-12-15 21:23:03 +06:30 (14:53:03 UTC). Release artifact byte equivalence is unverified.
+- Strict host-key SSH succeeded. At 14:09 UTC the VM uptime was 22h02m, both tunnel units were active, available RAM was 611 MiB, swap occupied was 265 MiB, and 102 TCP connections were established. This is a snapshot. The services had started after the Windows app process.
+- Remote backup refs E74–E79 were present. E78 is `588dd38e92edc3d548d6b7a33b261ffbfb4c96c4`; E79 is `5b19dcd2fde97d32e76dc2e6be5abb65df7c51eb`. E79 has files in 14 milestone directories. Its final report tree entry is `backup/execution-79/15-final-report/E79-final-report-A-through-T.md`, blob `ca9be18266c31960f090d7db2a644053414d5a46`.
+- An output-suppressed credential-pattern scan confirmed sensitive material in the E78/E79 history. This branch starts at main. No historical evidence has been rewritten. Credential invalidation and remote exposure remediation require coordination without disrupting the live service.
+- Incident attribution and profile equivalence are open. A source audit found the v0.21.0 failure path can publish Failed after detaching, before its listener and pump tasks finish. This is a reconnect lifecycle defect; no evidence yet attributes the original long-duration loss to it.
