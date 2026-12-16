@@ -830,13 +830,20 @@ struct ProxyAccess {
     endpoint: Mutex<Option<String>>,
     #[cfg(test)]
     reject_set: AtomicBool,
+    #[cfg(test)]
+    snapshot_exists: AtomicBool,
 }
 
 impl ProxyAccess {
     fn has_snapshot(&self, state_dir: &Path) -> bool {
         #[cfg(all(windows, not(test)))]
         return crate::sysproxy::has_snapshot(state_dir);
-        #[cfg(any(not(windows), test))]
+        #[cfg(test)]
+        {
+            let _ = state_dir;
+            self.snapshot_exists.load(Ordering::SeqCst)
+        }
+        #[cfg(all(not(windows), not(test)))]
         {
             let _ = state_dir;
             false
@@ -962,6 +969,21 @@ struct Core {
 }
 
 impl Core {
+    fn recover_proxy_snapshot(&self, settings: &SettingsFile) {
+        let _guard = lock(&self.proxy_mtx);
+        if !self.sysproxy_set.load(Ordering::SeqCst)
+            && self.proxy.has_snapshot(&self.paths.state_dir)
+        {
+            self.sysproxy_set.store(true, Ordering::SeqCst);
+            self.proxy_blocked.store(true, Ordering::SeqCst);
+            // Only a known fail-open policy permits restoring a prior
+            // process's snapshot before the listeners are ready.
+            if settings.proxy_policy_known && !settings.settings.kill_switch {
+                self.restore_owned_proxy();
+            }
+        }
+    }
+
     fn live_socks_for(&self, profile: &Profile) -> Option<SocketAddr> {
         let session = lock(&self.session);
         session
@@ -1394,16 +1416,7 @@ impl RealService {
         let settings = SettingsFile::load(&self.core.paths.settings_file());
         // Heal a previous process's stale snapshot. During an in-process
         // rebuild, preserve owned kill-switch state until listeners are ready.
-        {
-            let _guard = lock(&self.core.proxy_mtx);
-            let engaged = self.core.sysproxy_set.load(Ordering::SeqCst);
-            let should_restore =
-                !engaged && self.core.proxy.has_snapshot(&self.core.paths.state_dir);
-            if should_restore && self.core.proxy.restore(&self.core.paths.state_dir).is_ok() {
-                self.core.sysproxy_set.store(false, Ordering::SeqCst);
-                stop_blackhole(&self.core);
-            }
-        }
+        self.core.recover_proxy_snapshot(&settings);
 
         // S9: refresh the engine log level BEFORE links are built.
         // S19: diagnostics mode forces `debug` for the session (the whole
@@ -4031,8 +4044,16 @@ mod tests {
         file.settings.system_proxy = true;
         file.settings.kill_switch = true;
         file.save(&path).expect("valid settings");
-        svc.core.sysproxy_set.store(true, Ordering::SeqCst);
         std::fs::write(&path, "{invalid").expect("corrupt fixture");
+        svc.core.proxy.snapshot_exists.store(true, Ordering::SeqCst);
+        *lock(&svc.core.proxy.endpoint) = Some("previous blocking endpoint".into());
+        let unreadable = SettingsFile::load(&path);
+        svc.core.recover_proxy_snapshot(&unreadable);
+        assert_eq!(
+            lock(&svc.core.proxy.endpoint).as_deref(),
+            Some("previous blocking endpoint")
+        );
+        assert!(svc.core.sysproxy_set.load(Ordering::SeqCst));
         let (stop, _) = tokio::sync::watch::channel(false);
         give_up(&svc.core, &stop).await;
         let blocked = lock(&svc.core.proxy.endpoint)

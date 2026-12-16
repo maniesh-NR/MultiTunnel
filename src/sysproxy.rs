@@ -69,13 +69,9 @@ enum SnapValue<T> {
 /// the JSON round-trip. Missing JSON fields deserialize to `Absent` so a
 /// hand-edited snapshot still restores.
 ///
-/// Mid-set half-applied window: `set` writes `ProxyEnable=1` BEFORE
-/// `ProxyServer`/`ProxyOverride`, and registry writes are not
-/// transactional — a crash between them leaves the proxy "enabled" with the
-/// previous server value. The snapshot saved just before the first write
-/// makes the next `restore()` (a manual disconnect, or the stale-snapshot
-/// self-heal at the start of the next `connect()`) roll that half-applied
-/// state back to the true pre-change values.
+/// The registry writes are not transactional across a process crash.
+/// The keep-first snapshot allows a later explicit `restore()` to
+/// recover the original values.
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Snapshot {
@@ -440,6 +436,34 @@ fn refresh_internet_settings() -> crate::error::Result<()> {
     Ok(())
 }
 
+#[cfg(any(windows, test))]
+fn apply_with_rollback(
+    apply: impl FnOnce() -> crate::error::Result<()>,
+    rollback: impl FnOnce() -> crate::error::Result<()>,
+) -> crate::error::Result<()> {
+    match apply() {
+        Ok(()) => Ok(()),
+        Err(error) => match rollback() {
+            Ok(()) => Err(error),
+            Err(rollback_error) => Err(crate::err!(
+                "{error}; restoring prior proxy failed: {rollback_error}"
+            )),
+        },
+    }
+}
+
+#[cfg(windows)]
+fn apply_strings(key: &winreg::RegKey, snapshot: &Snapshot) -> crate::error::Result<()> {
+    for (name, action) in string_write_plan(snapshot) {
+        match action {
+            StrAction::Write(v) => reg_set_string(key, name, &v)?,
+            StrAction::Delete => reg_delete_string(key, name)?,
+            StrAction::Leave => {}
+        }
+    }
+    Ok(())
+}
+
 /// Enable the system proxy pointing at `proxy_addr` (see module contract).
 /// `proxy_override` is written VERBATIM — including when empty, which
 /// means "no local exceptions" in WinINET semantics (S2-REV-C P2-8/10);
@@ -456,7 +480,10 @@ pub fn set(proxy_addr: &str, proxy_override: &str, state_dir: &Path) -> crate::e
         );
         // S5-REV-C P1b: refuse rather than destroy exotic-typed user data
         // (nothing has been written yet — no snapshot is saved either).
-        let opaque = opaque_overwritten_string_names(&current);
+        let mut opaque = opaque_overwritten_string_names(&current);
+        if matches!(current.proxy_enable, SnapValue::Opaque { .. }) {
+            opaque.push("ProxyEnable");
+        }
         if !opaque.is_empty() {
             return Err(crate::err!(
                 "registry value(s) {} present with an unexpected type — refusing \
@@ -468,17 +495,28 @@ pub fn set(proxy_addr: &str, proxy_override: &str, state_dir: &Path) -> crate::e
         // Save the pre-change state once; never clobber an existing snapshot.
         save_snapshot(state_dir, &current)?;
 
-        // Mid-set half-applied window (see the Snapshot docs):
-        // ProxyEnable=1 is written BEFORE ProxyServer/ProxyOverride and the
-        // writes are not transactional — a crash in between leaves the proxy
-        // "enabled" with the previous server value. The snapshot saved just
-        // above lets the next restore() (disconnect, or the next connect()'s
-        // stale-snapshot self-heal) roll that state back.
-        reg_set_dword(&key, "ProxyEnable", 1)?;
-        for (name, value) in set_string_plan(proxy_addr, proxy_override) {
-            reg_set_string(&key, name, &value)?;
-        }
-        refresh_internet_settings()?;
+        // Restore the immediate prior endpoint on a failed handoff.
+        // The disk snapshot predates the tunnel and may describe an
+        // unprotected route; it is for explicit relinquishment.
+        apply_with_rollback(
+            || {
+                for (name, value) in set_string_plan(proxy_addr, proxy_override) {
+                    reg_set_string(&key, name, &value)?;
+                }
+                reg_set_dword(&key, "ProxyEnable", 1)?;
+                refresh_internet_settings()
+            },
+            || {
+                let strings = apply_strings(&key, &current);
+                let enable = match current.proxy_enable {
+                    SnapValue::Value(value) => reg_set_dword(&key, "ProxyEnable", value),
+                    SnapValue::Absent => reg_delete_string(&key, "ProxyEnable"),
+                    SnapValue::Opaque { .. } => Ok(()),
+                };
+                let refresh = refresh_internet_settings();
+                strings.and(enable).and(refresh)
+            },
+        )?;
     }
     #[cfg(not(windows))]
     {
@@ -501,15 +539,7 @@ pub fn restore(state_dir: &Path) -> crate::error::Result<()> {
                 // real value was captured.
                 let EnableAction::Write(enable) = enable_action(&saved.proxy_enable);
                 reg_set_dword(&key, "ProxyEnable", enable)?;
-                for (name, action) in string_write_plan(&saved) {
-                    match action {
-                        StrAction::Write(v) => reg_set_string(&key, name, &v)?,
-                        StrAction::Delete => reg_delete_string(&key, name)?,
-                        // Opaque (present, unexpected type pre-change):
-                        // NEVER delete or overwrite (S2-REV-C P2-5).
-                        StrAction::Leave => {}
-                    }
-                }
+                apply_strings(&key, &saved)?;
                 remove_snapshot(state_dir)?;
                 refresh_internet_settings()?;
             }
@@ -555,6 +585,26 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn failed_notification_rolls_back_the_immediate_endpoint() {
+        let proxy = std::cell::Cell::new("owned blocking listener");
+        let old = proxy.get();
+        let result = super::apply_with_rollback(
+            || {
+                proxy.set("new listener");
+                Err(crate::err!(
+                    "injected notification failure after registry write"
+                ))
+            },
+            || {
+                proxy.set(old);
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(proxy.get(), "owned blocking listener");
+    }
 
     /// Unique throwaway state_dir per test. Tests are registry-free: they
     /// only exercise the pure serde/file helpers, never HKCU.
