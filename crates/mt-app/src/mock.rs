@@ -470,6 +470,7 @@ impl MtService for MockService {
     async fn status(&self) -> StatusSnapshot {
         let g = self.inner.lock().await;
         StatusSnapshot {
+            sequence: 0,
             state: g.state,
             active_profile: g
                 .active
@@ -481,6 +482,7 @@ impl MtService for MockService {
             links: g.links.clone(),
             // E72: the mock carries no bond — honest Off telemetry.
             compression: Default::default(),
+            recovery: Default::default(),
         }
     }
 

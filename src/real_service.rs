@@ -126,8 +126,9 @@ use mt_net::{
 use mt_platform::NetAdapter;
 use mt_service::{
     adapter_of_link_name, AdapterView, CompressionDirectionStats, CompressionState,
-    CompressionStatus, ExitInfo, LinkStatus, MtService, ProfileDetails, ProfileView, RuleView,
-    ServiceEvent, ServiceState, SettingsView, SpeedTestInfo, StatusSnapshot,
+    CompressionStatus, ExitInfo, LinkStatus, MtService, ProfileDetails, ProfileView, RecoveryPhase,
+    RecoveryStatus, RuleView, ServiceEvent, ServiceState, SettingsView, SpeedTestInfo,
+    StatusSnapshot,
 };
 use tokio::sync::broadcast;
 
@@ -149,6 +150,7 @@ const BIND_WAIT: Duration = Duration::from_secs(8);
 // races lingering-socket teardown waits, it does not fail.
 /// Bind-wait poll slice.
 const BIND_POLL: Duration = Duration::from_millis(10);
+const NO_SELECTED_ADAPTER: &str = "No selected adapter has usable IPv4";
 /// `ServiceEvent` broadcast buffer (slow GUI receivers lag, never block).
 const EVENT_BUFFER: usize = 256;
 /// S23 (v2rayN 7.25.6 parity): stale-log retention — files in the log
@@ -189,12 +191,7 @@ const SPEED_TEST_UPLOAD_BYTES: u64 = 25 * 1024 * 1024;
 /// snapshot stays intact for the eventual restore. While engaged the
 /// app also BINDS the port (see [`spawn_blackhole`]) so a local process
 /// cannot pre-bind it and turn the black hole into its own proxy.
-const KILL_SWITCH_BLACKHOLE_PROXY: &str = "127.0.0.1:9";
-/// S19 (review fix): the port [`KILL_SWITCH_BLACKHOLE_PROXY`] names.
-/// Windows does not reserve ports < 1024 for admins, so an unprivileged
-/// app can own it; on hosts where the bind fails the dead-port semantics
-/// (instant connection-refused) still hold.
-const KILL_SWITCH_BLACKHOLE_PORT: u16 = 9;
+const KILL_SWITCH_LOOPBACK: &str = "127.0.0.1:0";
 
 /// Filesystem locations the service works with (injected in tests).
 #[derive(Debug, Clone)]
@@ -350,7 +347,7 @@ pub fn engine_specs_for(profile: &Profile, bonded: &[BondedAdapter]) -> Vec<mt_e
 /// a tether/hotspot re-address heals at the next respawn instead of
 /// blackholing the pinned `sendThrough` (WSAEADDRNOTAVAIL) for hours.
 /// `None` = adapter gone or IPv4-less → the engine dials unpinned (the
-/// engine logs the warning; strictly better than a dead pin).
+/// engine defers the respawn rather than dialing unpinned.
 struct AdapterBindSource {
     /// Stable adapter id (same id space as [`resolve_bonded`]).
     id: String,
@@ -361,17 +358,7 @@ impl mt_engine::SendThroughSource for AdapterBindSource {
         let a = mt_platform::enumerate_adapters()
             .into_iter()
             .find(|a| a.id == self.id)?;
-        match a.bind_ip() {
-            // Usable (non-APIPA) IPv4: re-pin it (self-heals DHCP re-acquire).
-            Some(ip) => Some(ip.to_string()),
-            // Only APIPA (or IPv4-less): do NOT unpin silently — unpinning
-            // could egress via an unintended adapter. Return the APIPA so the
-            // engine attempts the bind, fails, and bounded-degrades (no
-            // infinite loop, no escape); the per-connection fallback skips it.
-            // None only when the adapter is gone or has no IPv4 at all.
-            None if a.ipv4.is_empty() => None,
-            None => Some(a.ipv4[0].to_string()),
-        }
+        a.bind_ip().map(|ip| ip.to_string())
     }
 }
 
@@ -652,6 +639,8 @@ pub(crate) struct SettingsFile {
     /// older) deserializes as 0 and is migrated on load.
     #[serde(default)]
     pub settings_version: u32,
+    #[serde(skip)]
+    proxy_policy_known: bool,
 }
 
 impl Default for SettingsFile {
@@ -670,6 +659,7 @@ impl Default for SettingsFile {
             http_port: DEFAULT_HTTP_PORT,
             probe_target: DEFAULT_PROBE_TARGET.to_string(),
             settings_version: SETTINGS_VERSION,
+            proxy_policy_known: true,
         }
     }
 }
@@ -680,12 +670,29 @@ const SETTINGS_VERSION: u32 = 2;
 
 impl SettingsFile {
     fn load(path: &Path) -> Self {
-        let mut file = match std::fs::read_to_string(path) {
-            Ok(raw) => serde_json::from_str::<SettingsFile>(&raw).unwrap_or_else(|e| {
-                tracing::warn!("settings.json unreadable ({e}); using defaults");
-                Self::default()
+        let result = match std::fs::read_to_string(path) {
+            Ok(raw) => serde_json::from_str::<SettingsFile>(&raw)
+                .map(|mut file| {
+                    file.proxy_policy_known = true;
+                    file
+                })
+                .map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
+                proxy_policy_known: false,
+                ..Self::default()
             }),
-            Err(_) => Self::default(),
+            Err(e) => Err(e.to_string()),
+        };
+        let mut file = match result {
+            Ok(file) => file,
+            Err(e) => {
+                tracing::warn!("settings.json unreadable ({e}); automatic reconnection disabled");
+                let mut file = Self::default();
+                file.settings.auto_reconnect.enabled = false;
+                file.settings.auto_reconnect.max_attempts = 0;
+                file.proxy_policy_known = false;
+                return file;
+            }
         };
         // S9 migration: v0.4 persisted socks/http/probe at the TOP LEVEL
         // (the view did not carry them). Top-level wins on load — it is
@@ -806,6 +813,8 @@ struct Session {
     /// they actually belong to the target profile (otherwise the old
     /// tunnel's exit gets reported against the new profile's endpoint).
     profile_id: String,
+    profile_tag: String,
+    generation: u64,
     /// S9: present when stream bonding engaged — the per-carrier status
     /// surface AND the owner of the per-adapter engines.
     bond: Option<Arc<BondOutbound>>,
@@ -813,6 +822,85 @@ struct Session {
     run_handle: tokio::task::JoinHandle<anyhow::Result<()>>,
     pump_handle: tokio::task::JoinHandle<()>,
     started_at: SystemTime,
+}
+
+#[derive(Default)]
+struct ProxyAccess {
+    #[cfg(test)]
+    endpoint: Mutex<Option<String>>,
+    #[cfg(test)]
+    reject_set: AtomicBool,
+}
+
+impl ProxyAccess {
+    fn has_snapshot(&self, state_dir: &Path) -> bool {
+        #[cfg(all(windows, not(test)))]
+        return crate::sysproxy::has_snapshot(state_dir);
+        #[cfg(any(not(windows), test))]
+        {
+            let _ = state_dir;
+            false
+        }
+    }
+
+    fn set(&self, endpoint: &str, overrides: &str, state_dir: &Path) -> crate::error::Result<()> {
+        #[cfg(not(test))]
+        return crate::sysproxy::set(endpoint, overrides, state_dir);
+        #[cfg(test)]
+        {
+            let _ = (overrides, state_dir);
+            if self.reject_set.load(Ordering::SeqCst) {
+                return Err(crate::err!("injected proxy write failure"));
+            }
+            *lock(&self.endpoint) = Some(endpoint.into());
+            Ok(())
+        }
+    }
+
+    fn restore(&self, state_dir: &Path) -> crate::error::Result<()> {
+        #[cfg(not(test))]
+        return crate::sysproxy::restore(state_dir);
+        #[cfg(test)]
+        {
+            let _ = state_dir;
+            *lock(&self.endpoint) = None;
+            Ok(())
+        }
+    }
+}
+
+impl Session {
+    async fn stop(self) {
+        let _ = self.shutdown.send(true);
+        if let Some(bond) = &self.bond {
+            bond.shutdown_and_join().await;
+        }
+        drop(self.shutdown);
+        let _ = self.run_handle.await;
+        let _ = self.pump_handle.await;
+    }
+}
+
+#[derive(Default)]
+struct Recovery {
+    generation: u64,
+    status: RecoveryStatus,
+    failed_at: Option<tokio::time::Instant>,
+    deadline: Option<tokio::time::Instant>,
+    immediate: bool,
+    worker_active: bool,
+}
+
+impl Recovery {
+    fn snapshot(&self) -> RecoveryStatus {
+        let mut status = self.status.clone();
+        status.generation = self.generation;
+        status.retry_in_seconds = self.deadline.map(|deadline| {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0)
+        });
+        status
+    }
 }
 
 /// Shared service state. Every field is either atomic or behind a
@@ -830,9 +918,14 @@ struct Core {
     state: RwLock<ServiceState>,
     events: broadcast::Sender<ServiceEvent>,
     session: Mutex<Option<Session>>,
+    lifecycle: tokio::sync::Mutex<()>,
+    recovery: Mutex<Recovery>,
+    recovery_changed: tokio::sync::watch::Sender<()>,
     /// Per-link `(up, down)` byte totals accrued from `ConnClosed` events.
     bytes: Mutex<HashMap<String, (u64, u64)>>,
     sysproxy_set: AtomicBool,
+    proxy_blocked: AtomicBool,
+    proxy: ProxyAccess,
     /// S20 (Copilot round 2): serializes every system-proxy hand-off
     /// (give_up's kill-switch engage, both disconnect restore paths, the
     /// kill-switch toggle-off escape hatch, connect step-0 self-heal and
@@ -848,7 +941,7 @@ struct Core {
     /// (or collide on the shared per-PID temp name).
     store_mtx: Mutex<()>,
     /// S19 (review fix): the kill switch's black-hole listener — while
-    /// engaged we OWN [`KILL_SWITCH_BLACKHOLE_PORT`] so a local process
+    /// engaged we own the loopback listener so a local process
     /// cannot pre-bind it and turn the black hole into its own proxy.
     /// Accept loop drops every connection; the watch sender stops it.
     blackhole: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
@@ -865,9 +958,112 @@ struct Core {
     settings_revision: AtomicU64,
     disconnect_requested: AtomicBool,
     restarts: AtomicU32,
+    status_sequence: AtomicU64,
 }
 
 impl Core {
+    fn live_socks_for(&self, profile: &Profile) -> Option<SocketAddr> {
+        let session = lock(&self.session);
+        session
+            .as_ref()
+            .filter(|s| s.profile_id == profile.id && self.get_state() == ServiceState::Connected)
+            .and_then(|s| s.server.socks_local_addr())
+    }
+
+    async fn wait_for_cancellation(&self, generation: u64) {
+        let mut changes = self.recovery_changed.subscribe();
+        while lock(&self.recovery).generation == generation {
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Caller holds proxy_mtx; retain protection if restore fails.
+    fn restore_owned_proxy(&self) {
+        if !self.sysproxy_set.load(Ordering::SeqCst) {
+            return;
+        }
+        match self.proxy.restore(&self.paths.state_dir) {
+            Ok(()) => {
+                self.sysproxy_set.store(false, Ordering::SeqCst);
+                self.proxy_blocked.store(false, Ordering::SeqCst);
+                stop_blackhole(self);
+                self.emit(ServiceEvent::LogLine("system proxy restored".into()));
+            }
+            Err(e) => self.emit(ServiceEvent::LogLine(format!(
+                "system proxy restore failed: {e}"
+            ))),
+        }
+    }
+
+    /// Caller holds proxy_mtx. A recovered listener is not a successful
+    /// recovery while the proxy we own still points at the block target.
+    fn handoff_proxy(
+        &self,
+        latest: &SettingsFile,
+        fixed_listeners: bool,
+        http_addr: Option<SocketAddr>,
+    ) -> Result<(), String> {
+        let owned = self.sysproxy_set.load(Ordering::SeqCst);
+        if !latest.proxy_policy_known {
+            return if owned {
+                Err("could not read proxy settings; keeping owned proxy protection".into())
+            } else {
+                Ok(())
+            };
+        }
+        if !latest.settings.system_proxy {
+            self.restore_owned_proxy();
+            return if self.sysproxy_set.load(Ordering::SeqCst) {
+                Err("could not release owned system-proxy protection".into())
+            } else {
+                Ok(())
+            };
+        }
+        if let Some(http_addr) = http_addr.filter(|_| fixed_listeners) {
+            let endpoint = SocketAddr::from(([127, 0, 0, 1], http_addr.port()));
+            self.proxy
+                .set(
+                    &endpoint.to_string(),
+                    &crate::config::default_proxy_override(),
+                    &self.paths.state_dir,
+                )
+                .map_err(|e| format!("system proxy handoff failed: {e}"))?;
+            self.sysproxy_set.store(true, Ordering::SeqCst);
+            self.proxy_blocked.store(false, Ordering::SeqCst);
+            stop_blackhole(self);
+            self.emit(ServiceEvent::LogLine("system proxy set".into()));
+        } else if owned {
+            return Err(
+                "cannot replace owned system-proxy protection with ephemeral listeners".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn reset_recovery(&self) {
+        let mut recovery = lock(&self.recovery);
+        *recovery = Recovery {
+            generation: recovery.generation.wrapping_add(1),
+            ..Recovery::default()
+        };
+        self.recovery_changed.send_replace(());
+    }
+
+    fn cancel_pending_recovery(&self, expected: Option<u64>) {
+        let mut recovery = lock(&self.recovery);
+        if recovery.worker_active
+            && expected.is_none_or(|generation| generation == recovery.generation)
+        {
+            *recovery = Recovery {
+                generation: recovery.generation.wrapping_add(1),
+                ..Recovery::default()
+            };
+            self.recovery_changed.send_replace(());
+        }
+    }
+
     fn set_state(&self, s: ServiceState) {
         *wlock(&self.state) = s;
         let _ = self.events.send(ServiceEvent::StateChanged(s));
@@ -957,6 +1153,7 @@ async fn probe_links_mask(
     // Cancel outstanding tasks on deadline (cancel, not detach) so they
     // cannot retain engine ownership past the budget.
     set.abort_all();
+    while set.join_next().await.is_some() {}
     flags
         .iter()
         .map(|f| f.load(AtomicOrdering::SeqCst))
@@ -1000,6 +1197,53 @@ pub struct RealService {
 }
 
 impl RealService {
+    async fn choose_profile(&self, id: &str, restart_live: bool) -> Result<(), String> {
+        let snapshot = self.core.load_store_lossy();
+        if find_profile(&snapshot, id)
+            .is_some_and(|p| snapshot.active.as_deref() != Some(p.id.as_str()))
+        {
+            self.core.cancel_pending_recovery(None);
+        }
+        let _lifecycle = self.core.lifecycle.lock().await;
+        let target = {
+            let _store = lock(&self.core.store_mtx);
+            let mut store = self.core.load_store().map_err(|e| e.to_string())?;
+            let target = find_profile(&store, id)
+                .ok_or_else(|| format!("no profile matches {id:?}"))?
+                .id
+                .clone();
+            if store.active.as_deref() != Some(target.as_str()) {
+                store.set_active(Some(&target));
+                self.core.save_store(&store).map_err(|e| e.to_string())?;
+                self.core.reset_recovery();
+            }
+            target
+        };
+        let live_profile_differs = lock(&self.core.session)
+            .as_ref()
+            .is_some_and(|session| session.profile_id != target);
+        if restart_live && self.core.get_state() == ServiceState::Connected && live_profile_differs
+        {
+            self.rebuild_locked().await;
+        }
+        Ok(())
+    }
+
+    /// Caller holds lifecycle.
+    async fn rebuild_locked(&self) {
+        self.core.reset_recovery();
+        let generation = lock(&self.core.recovery).generation;
+        self.core
+            .disconnect_requested
+            .store(false, Ordering::SeqCst);
+        self.core.set_state(ServiceState::Connecting);
+        let session = lock(&self.core.session).take();
+        if let Some(session) = session {
+            session.stop().await;
+        }
+        self.connect_flow(None, generation).await;
+    }
+
     /// Production constructor: platform paths + engine-backed links.
     pub fn new() -> Self {
         let paths = ServicePaths::from_platform();
@@ -1033,8 +1277,13 @@ impl RealService {
                 state: RwLock::new(ServiceState::Disconnected),
                 events,
                 session: Mutex::new(None),
+                lifecycle: tokio::sync::Mutex::new(()),
+                recovery: Mutex::new(Recovery::default()),
+                recovery_changed: tokio::sync::watch::channel(()).0,
                 bytes: Mutex::new(HashMap::new()),
                 sysproxy_set: AtomicBool::new(false),
+                proxy_blocked: AtomicBool::new(false),
+                proxy: ProxyAccess::default(),
                 proxy_mtx: Mutex::new(()),
                 store_mtx: Mutex::new(()),
                 blackhole: Mutex::new(None),
@@ -1042,6 +1291,7 @@ impl RealService {
                 settings_revision: AtomicU64::new(0),
                 disconnect_requested: AtomicBool::new(false),
                 restarts: AtomicU32::new(0),
+                status_sequence: AtomicU64::new(0),
             }),
         };
         // S22: a diagnostics toggle persisted ON must actually write —
@@ -1098,6 +1348,9 @@ impl RealService {
     /// The bound local listeners of the live session, `(socks, http)`.
     /// Diagnostics hook (CLI/tests); the GUI sees state through the trait.
     pub fn session_addrs(&self) -> (Option<SocketAddr>, Option<SocketAddr>) {
+        if self.core.get_state() != ServiceState::Connected {
+            return (None, None);
+        }
         let guard = lock(&self.core.session);
         match guard.as_ref() {
             Some(s) => (s.server.socks_local_addr(), s.server.http_local_addr()),
@@ -1115,51 +1368,43 @@ impl RealService {
         if !matches!(*st, ServiceState::Disconnected | ServiceState::Failed) {
             return false;
         }
-        *st = ServiceState::Connecting;
-        drop(st);
         self.core
             .disconnect_requested
             .store(false, Ordering::SeqCst);
+        *st = ServiceState::Connecting;
+        drop(st);
         self.core
             .emit(ServiceEvent::StateChanged(ServiceState::Connecting));
         true
     }
 
     /// Shared connect-failure landing: log, emit a LogLine, mark Failed.
-    async fn fail_connect(core: &Core, reason: String) {
-        tracing::warn!("connect failed: {reason}");
-        core.emit(ServiceEvent::LogLine(format!("connect failed: {reason}")));
-        core.set_state(ServiceState::Failed);
-    }
-
     /// Build links + server, probe, and finish the state transition.
-    async fn connect_flow(&self) {
-        // 0. Stale sysproxy self-heal (v0.2 connect step 0 / D5,
-        //    S6-REV-C P1-3b): a previous run that died without disconnecting
-        //    may have left the registry pointing at a dead local listener.
-        //    Best-effort — a failure never blocks connecting. This also
-        //    clears any KILL SWITCH black-hole from a previous session.
-        //    S20 (Copilot round 2): under the proxy lock — and the OWNERSHIP
-        //    flag clears with a successful restore. Leaving it set after
-        //    the self-heal consumed the snapshot meant a later disconnect
-        //    "restored" with no snapshot, which DISABLES the user's
-        //    pre-existing proxy instead of leaving it untouched.
+    async fn connect_flow(&self, expected_profile: Option<&str>, generation: u64) {
+        let fail = |reason: String| {
+            let mut recovery = lock(&self.core.recovery);
+            if recovery.generation == generation {
+                tracing::warn!("connect failed: {reason}");
+                self.core
+                    .emit(ServiceEvent::LogLine(format!("connect failed: {reason}")));
+                recovery.status.last_failure = Some(reason);
+            }
+            self.core.set_state(ServiceState::Failed);
+        };
+        let settings = SettingsFile::load(&self.core.paths.settings_file());
+        // Heal a previous process's stale snapshot. During an in-process
+        // rebuild, preserve owned kill-switch state until listeners are ready.
         {
             let _guard = lock(&self.core.proxy_mtx);
             let engaged = self.core.sysproxy_set.load(Ordering::SeqCst);
-            if crate::sysproxy::restore(&self.core.paths.state_dir).is_ok() {
+            let should_restore =
+                !engaged && self.core.proxy.has_snapshot(&self.core.paths.state_dir);
+            if should_restore && self.core.proxy.restore(&self.core.paths.state_dir).is_ok() {
                 self.core.sysproxy_set.store(false, Ordering::SeqCst);
                 stop_blackhole(&self.core);
-            } else if !engaged {
-                // Nothing owned — release any dangling listener.
-                stop_blackhole(&self.core);
             }
-            // engaged && restore failed: keep the flag AND the listener —
-            // the proxy still points at the black hole (fail-closed) and
-            // the next disconnect retries the restore.
         }
 
-        let settings = SettingsFile::load(&self.core.paths.settings_file());
         // S9: refresh the engine log level BEFORE links are built.
         // S19: diagnostics mode forces `debug` for the session (the whole
         // point is capturing enough signal for a support conversation).
@@ -1180,7 +1425,7 @@ impl RealService {
         let store = match self.core.load_store() {
             Ok(s) => s,
             Err(e) => {
-                Self::fail_connect(&self.core, format!("{e}")).await;
+                fail(e.to_string());
                 return;
             }
         };
@@ -1191,14 +1436,22 @@ impl RealService {
             .and_then(|id| store.profiles.iter().find(|p| p.id == id))
             .cloned();
         let Some(profile) = profile else {
-            Self::fail_connect(&self.core, "no active profile — import one first".into()).await;
+            fail("no active profile — import one first".into());
             return;
         };
+        if expected_profile.is_some_and(|id| id != profile.id) {
+            fail("active profile changed".into());
+            return;
+        }
 
         let bonded = resolve_bonded(
             &settings.settings.bonded_adapters,
             &mt_platform::enumerate_adapters(),
         );
+        if bonded.is_empty() && !settings.settings.bonded_adapters.is_empty() {
+            fail(NO_SELECTED_ADAPTER.into());
+            return;
+        }
         // D20 visibility: a ticked adapter that resolve_bonded SKIPPED
         // (absent at connect time, or no IPv4) was silent tracing-only —
         // the user ticks two adapters, gets one link, and reads the idle
@@ -1211,14 +1464,29 @@ impl RealService {
                 )));
             }
         }
-        let raw_links = match self.core.factory.build(&profile, &bonded).await {
-            Ok(l) if !l.is_empty() => l,
-            Ok(_) => {
-                Self::fail_connect(&self.core, "link factory produced no links".into()).await;
+        let built = tokio::select! {
+            biased;
+            _ = self.core.wait_for_cancellation(generation) => {
+                fail("connection cancelled".into());
                 return;
             }
-            Err(e) => {
-                Self::fail_connect(&self.core, format!("{e}")).await;
+            result = tokio::time::timeout(
+                CONNECT_PROBE_BUDGET,
+                self.core.factory.build(&profile, &bonded),
+            ) => result,
+        };
+        let raw_links = match built {
+            Ok(Ok(l)) if !l.is_empty() => l,
+            Ok(Ok(_)) => {
+                fail("link factory produced no links".into());
+                return;
+            }
+            Ok(Err(e)) => {
+                fail(e.to_string());
+                return;
+            }
+            Err(_) => {
+                fail("building links exceeded its deadline".into());
                 return;
             }
         };
@@ -1266,7 +1534,16 @@ impl RealService {
                 policy,
                 compression_request(&settings.settings),
             );
-            match candidate.ensure_carriers(CONNECT_PROBE_BUDGET).await {
+            let result = tokio::select! {
+                biased;
+                _ = self.core.wait_for_cancellation(generation) => {
+                    candidate.shutdown_and_join().await;
+                    fail("connection cancelled".into());
+                    return;
+                }
+                result = candidate.ensure_carriers(CONNECT_PROBE_BUDGET) => result,
+            };
+            match result {
                 Ok(report) => {
                     // D20: per-carrier verdicts in the GUI log — a dead
                     // carrier (e.g. a WiFi engine dial failure) must be
@@ -1292,6 +1569,7 @@ impl RealService {
                     Some(candidate)
                 }
                 Err(e) => {
+                    candidate.shutdown_and_join().await;
                     // Never black-hole (D17 §5): per-connection mode.
                     self.core.emit(ServiceEvent::LogLine(format!(
                         "WARN  stream bonding unavailable ({e}) — per-connection \
@@ -1320,7 +1598,17 @@ impl RealService {
         // (Incident C partial-init rollback). The old post-install
         // first-link probe is redundant: this is the same engine-level
         // probe, already covering every selected link.
-        let health = probe_links_mask(&raw_links, &probe_target, CONNECT_PROBE_BUDGET).await;
+        let health = tokio::select! {
+            biased;
+            _ = self.core.wait_for_cancellation(generation) => {
+                if let Some(candidate) = &bond_candidate {
+                    candidate.shutdown_and_join().await;
+                }
+                fail("connection cancelled".into());
+                return;
+            }
+            health = probe_links_mask(&raw_links, &probe_target, CONNECT_PROBE_BUDGET) => health,
+        };
         let bond_ok = bond_candidate.is_some();
         let plan = plan_links(stream_mode, bond_ok, &health);
         let (links, bond): (Vec<Arc<dyn Outbound>>, Option<Arc<BondOutbound>>) = match plan {
@@ -1354,15 +1642,11 @@ impl RealService {
                     .map(|(i, _)| format!("link {i}: probe failed"))
                     .collect::<Vec<_>>()
                     .join("; ");
-                Self::fail_connect(
-                    &self.core,
-                    format!(
-                        "all {} links failed the connectivity probe ({detail}) — \
+                fail(format!(
+                    "all {} links failed the connectivity probe ({detail}) — \
                          refusing to start a black-hole connection",
-                        raw_links.len()
-                    ),
-                )
-                .await;
+                    raw_links.len()
+                ));
                 return;
             }
         };
@@ -1384,14 +1668,6 @@ impl RealService {
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let run_handle = tokio::spawn(Arc::clone(&server).run(shutdown_rx.clone()));
-        let pump_handle = tokio::spawn(pump(
-            Arc::clone(&self.core),
-            Arc::clone(&server),
-            proxy_events,
-            shutdown_tx.clone(),
-            shutdown_rx,
-        ));
-
         // Wait for the listeners to bind (run binds at startup; a bind
         // failure ends the run task).
         let deadline = Instant::now() + BIND_WAIT;
@@ -1404,9 +1680,10 @@ impl RealService {
                 };
                 let _ = shutdown_tx.send(true);
                 drop(shutdown_tx);
-                drop(server); // last sender Arc — lets the pump drain + exit
-                let _ = pump_handle.await;
-                Self::fail_connect(&self.core, reason).await;
+                if let Some(bond) = &bond {
+                    bond.shutdown_and_join().await;
+                }
+                fail(reason);
                 return;
             }
             if server.socks_local_addr().is_some() || Instant::now() >= deadline {
@@ -1418,99 +1695,197 @@ impl RealService {
         let Some(proxy_addr) = server.socks_local_addr() else {
             let _ = shutdown_tx.send(true);
             drop(shutdown_tx);
-            drop(server); // last sender Arc — lets the pump drain + exit
             let _ = run_handle.await;
-            let _ = pump_handle.await;
-            Self::fail_connect(&self.core, "proxy listeners did not bind in time".into()).await;
-            return;
-        };
-
-        // Note: the old post-install first-link probe (which aborted the
-        // connect when links.first() was dead) is replaced by the pre-bind
-        // all-link probe above — Incident B. The disconnect race check and
-        // session install below are unchanged.
-
-        // A disconnect request landing mid-connect wins.
-        if self.core.disconnect_requested.swap(false, Ordering::SeqCst) {
-            self.abort_connect(shutdown_tx, run_handle, pump_handle)
-                .await;
-            self.core.set_state(ServiceState::Disconnected);
-            return;
-        }
-
-        let session = Session {
-            server,
-            profile_id: profile.id.clone(),
-            bond,
-            shutdown: shutdown_tx,
-            run_handle,
-            pump_handle,
-            started_at: SystemTime::now(),
-        };
-        {
-            let mut slot = lock(&self.core.session);
-            if slot.is_some() {
-                // Raced with another successful connect (should not happen:
-                // begin_connect gates); keep the newest, drop the older.
-                tracing::warn!("replacing an existing session");
+            if let Some(bond) = &bond {
+                bond.shutdown_and_join().await;
             }
-            *slot = Some(session);
-        }
-        self.core.bytes_reset();
-        self.core.restarts.fetch_add(1, Ordering::SeqCst);
-        self.core.set_state(ServiceState::Connected);
+            fail("proxy listeners did not bind in time".into());
+            return;
+        };
 
-        // System proxy AFTER Connected, non-fatal (step 5 of the v0.2
-        // connect_sequence discipline). Skipped for ephemeral binds (port 0
-        // in settings — the tests' mode; a registry write would be pointless).
-        // S20 (Copilot round 2): under the proxy lock — an explicit
-        // disconnect landing mid-connect must never observe a half-armed
-        // proxy hand-off.
-        if settings.settings.system_proxy && settings.socks_port != 0 && settings.http_port != 0 {
-            let http_addr = lock(&self.core.session)
-                .as_ref()
-                .and_then(|s| s.server.http_local_addr());
-            if let Some(http) = http_addr {
-                // The v0.2 full LAN-bypass override (S6-REV-C P1-4): LAN and
-                // loopback hosts must never ride the tunnel.
-                let override_list = crate::config::default_proxy_override();
-                let _guard = lock(&self.core.proxy_mtx);
-                match crate::sysproxy::set(
-                    &http.to_string(),
-                    &override_list,
-                    &self.core.paths.state_dir,
+        let rejection = 'publication: {
+            // A retry either commits under the same gate as cancellation,
+            // or tears down its startup resources before releasing lifecycle.
+            let _settings = lock(&self.core.settings_mtx);
+            let mut recovery = lock(&self.core.recovery);
+            if recovery.generation == generation
+                && !self.core.disconnect_requested.load(Ordering::SeqCst)
+            {
+                let latest = SettingsFile::load(&self.core.paths.settings_file());
+                let _proxy = lock(&self.core.proxy_mtx);
+                if let Err(reason) = self.core.handoff_proxy(
+                    &latest,
+                    settings.socks_port != 0 && settings.http_port != 0,
+                    server.http_local_addr(),
                 ) {
-                    Ok(()) => {
-                        self.core.sysproxy_set.store(true, Ordering::SeqCst);
-                        self.core
-                            .emit(ServiceEvent::LogLine("system proxy set".into()));
-                    }
-                    Err(e) => {
-                        tracing::warn!("system proxy not set (tunnel stays up): {e}");
-                        self.core.emit(ServiceEvent::LogLine(format!(
-                            "system proxy not set (tunnel stays up): {e}"
-                        )));
-                    }
+                    break 'publication reason;
                 }
+
+                let session_generation = generation.wrapping_add(1);
+                recovery.generation = session_generation;
+                let pump_handle = tokio::spawn(pump(
+                    Arc::clone(&self.core),
+                    Arc::clone(&server),
+                    proxy_events,
+                    shutdown_tx.clone(),
+                    shutdown_rx,
+                    (profile.id.clone(), session_generation),
+                ));
+                let mut slot = lock(&self.core.session);
+                debug_assert!(slot.is_none(), "previous session must be joined first");
+                *slot = Some(Session {
+                    server,
+                    profile_id: profile.id,
+                    profile_tag: profile.tag,
+                    generation: session_generation,
+                    bond,
+                    shutdown: shutdown_tx,
+                    run_handle,
+                    pump_handle,
+                    started_at: SystemTime::now(),
+                });
+                self.core.bytes_reset();
+                self.core.restarts.fetch_add(1, Ordering::SeqCst);
+                recovery.status.phase = RecoveryPhase::Idle;
+                recovery.status.last_failure = None;
+                recovery.worker_active = false;
+                self.core.set_state(ServiceState::Connected);
+                self.core.emit(ServiceEvent::LogLine(format!(
+                    "connected via {:?} - socks {proxy_addr}",
+                    links.first().map(|l| l.name()).unwrap_or("?")
+                )));
+                return;
             }
+            "connection cancelled".into()
+        };
+        if let Some(bond) = &bond {
+            bond.shutdown_and_join().await;
         }
-        self.core.emit(ServiceEvent::LogLine(format!(
-            "connected via {:?} — socks {proxy_addr}",
-            links.first().map(|l| l.name()).unwrap_or("?")
-        )));
+        let _ = shutdown_tx.send(true);
+        let _ = run_handle.await;
+        fail(rejection);
     }
 
-    /// Tear down an in-flight (not yet installed) session.
-    async fn abort_connect(
-        &self,
-        shutdown: tokio::sync::watch::Sender<bool>,
-        run_handle: tokio::task::JoinHandle<anyhow::Result<()>>,
-        pump_handle: tokio::task::JoinHandle<()>,
-    ) {
-        let _ = shutdown.send(true);
-        drop(shutdown); // run() also exits when the sender drops
-        let _ = run_handle.await;
-        let _ = pump_handle.await;
+    fn schedule_recovery(core: Arc<Core>, profile_id: String, generation: u64) {
+        {
+            let mut recovery = lock(&core.recovery);
+            if recovery.generation == generation {
+                if recovery.worker_active {
+                    return;
+                }
+                recovery.worker_active = true;
+                recovery.status.last_failure = Some("All tunnel links are down".into());
+                recovery.failed_at = Some(tokio::time::Instant::now());
+            }
+        }
+        let service = Self { core };
+        // Type erase the worker at the spawn boundary: a successful
+        // recovery installs a new health pump which may report another loss.
+        let worker: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+            Box::pin(async move { service.recover(profile_id, generation).await });
+        tokio::spawn(worker);
+    }
+
+    async fn recover(&self, profile_id: String, generation: u64) {
+        let mut changed = self.core.recovery_changed.subscribe();
+        loop {
+            let _lifecycle = self.core.lifecycle.lock().await;
+            let retired = {
+                let mut slot = lock(&self.core.session);
+                if self.core.get_state() == ServiceState::Failed
+                    && slot.as_ref().is_some_and(|s| s.generation == generation)
+                {
+                    slot.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(retired) = retired {
+                retired.stop().await;
+            }
+            let settings = SettingsFile::load(&self.core.paths.settings_file())
+                .settings
+                .auto_reconnect;
+            let store = self.core.load_store_lossy();
+            let profile = store
+                .profiles
+                .iter()
+                .find(|profile| profile.id == profile_id);
+            let deadline = {
+                let mut recovery = lock(&self.core.recovery);
+                if recovery.generation != generation {
+                    return;
+                }
+                recovery.deadline = None;
+                if store.active.as_deref() != Some(profile_id.as_str()) {
+                    recovery.worker_active = false;
+                    recovery.status.phase = RecoveryPhase::Idle;
+                    return;
+                }
+                if settings.validate().is_err()
+                    || !profile.is_some_and(|p| endpoint_from_profile(p).is_ok())
+                {
+                    recovery.worker_active = false;
+                    recovery.status.phase = RecoveryPhase::InvalidConfiguration;
+                    return;
+                }
+                if !settings.enabled {
+                    recovery.worker_active = false;
+                    recovery.status.phase = RecoveryPhase::Idle;
+                    return;
+                }
+                recovery.status.limit = (!settings.unlimited).then_some(settings.max_attempts);
+                if recovery
+                    .status
+                    .limit
+                    .is_some_and(|limit| recovery.status.attempts >= u64::from(limit))
+                {
+                    recovery.worker_active = false;
+                    recovery.status.phase = RecoveryPhase::Exhausted;
+                    return;
+                }
+                let now = tokio::time::Instant::now();
+                let deadline = if recovery.immediate {
+                    now
+                } else {
+                    recovery.failed_at.unwrap_or(now)
+                        + Duration::from_secs(u64::from(settings.interval_seconds))
+                };
+                if deadline > now {
+                    recovery.status.phase = RecoveryPhase::Waiting;
+                    recovery.deadline = Some(deadline);
+                    Some(deadline)
+                } else {
+                    recovery.immediate = false;
+                    recovery.status.phase = RecoveryPhase::Retrying;
+                    recovery.status.attempts = recovery.status.attempts.saturating_add(1);
+                    None
+                }
+            };
+            if let Some(deadline) = deadline {
+                drop(_lifecycle);
+                tokio::select! {
+                    biased;
+                    _ = changed.changed() => {}
+                    _ = tokio::time::sleep_until(deadline) => {}
+                }
+                continue;
+            }
+            if !self.begin_connect() {
+                return;
+            }
+            self.connect_flow(Some(&profile_id), generation).await;
+            let mut recovery = lock(&self.core.recovery);
+            if recovery.generation != generation {
+                return;
+            }
+            if self.core.get_state() == ServiceState::Connected {
+                recovery.status.phase = RecoveryPhase::Idle;
+                recovery.status.last_failure = None;
+                return;
+            }
+            recovery.failed_at = Some(tokio::time::Instant::now());
+        }
     }
 }
 
@@ -1533,10 +1908,12 @@ async fn pump(
     mut events: broadcast::Receiver<ProxyEvent>,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
+    (profile_id, generation): (String, u64),
 ) {
     let started = tokio::time::Instant::now();
     let mut next_check = started + SUPERVISE_INTERVAL;
     let mut strikes = 0u32;
+    let mut healthy_since = started;
     loop {
         let ev = tokio::select! {
             biased;
@@ -1565,10 +1942,18 @@ async fn pump(
                         );
                         if strikes >= SUPERVISE_STRIKES {
                             give_up(&core, &shutdown_tx).await;
+                            RealService::schedule_recovery(Arc::clone(&core), profile_id, generation);
                             break;
                         }
+                        healthy_since = tokio::time::Instant::now();
                     } else {
                         strikes = 0;
+                        if healthy_since.elapsed() >= Duration::from_secs(60) {
+                            let mut recovery = lock(&core.recovery);
+                            if recovery.generation == generation {
+                                recovery.status.attempts = 0;
+                            }
+                        }
                     }
                 }
                 continue;
@@ -1601,14 +1986,10 @@ async fn pump(
 /// (set-then-bind) left a window where a local process could own port 9
 /// and receive the black-holed traffic.
 async fn bind_blackhole() -> Option<tokio::net::TcpListener> {
-    let addr = SocketAddr::from(([127, 0, 0, 1], KILL_SWITCH_BLACKHOLE_PORT));
-    match tokio::net::TcpListener::bind(addr).await {
+    match tokio::net::TcpListener::bind(KILL_SWITCH_LOOPBACK).await {
         Ok(l) => Some(l),
         Err(e) => {
-            tracing::warn!(
-                "kill switch: could not own the black-hole port {addr} ({e}) \
-                 — dead-port fallback (still fail-closed)"
-            );
+            tracing::warn!("kill switch: could not bind a loopback blocking listener: {e}");
             None
         }
     }
@@ -1617,11 +1998,12 @@ async fn bind_blackhole() -> Option<tokio::net::TcpListener> {
 /// S20 (Copilot round 2): install the accept loop for an ALREADY-BOUND
 /// listener and record it in [`Core::blackhole`]. Sync by design — called
 /// with the proxy lock held (the bind was done beforehand).
-fn engage_blackhole(core: &Core, listener: tokio::net::TcpListener) {
+fn engage_blackhole(core: &Core, listener: tokio::net::TcpListener) -> tokio::task::JoinHandle<()> {
     let (tx, mut rx) = tokio::sync::watch::channel(false);
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         loop {
             tokio::select! {
+                biased;
                 changed = rx.changed() => {
                     if changed.is_err() || *rx.borrow() {
                         break;
@@ -1638,6 +2020,7 @@ fn engage_blackhole(core: &Core, listener: tokio::net::TcpListener) {
         }
     });
     *lock(&core.blackhole) = Some(tx);
+    task
 }
 
 /// S19 (review fix): stop the black-hole listener (every proxy-restore
@@ -1657,7 +2040,7 @@ fn stop_blackhole(core: &Core) {
 ///   RESTORED — the user's browsing keeps working, traffic silently goes
 ///   direct (fail-open by design).
 /// - **kill switch ON**: the proxy is re-pointed at
-///   [`KILL_SWITCH_BLACKHOLE_PROXY`] — a dead loopback port. WinINET
+///   an owned loopback listener that discards connections. WinINET
 ///   consumers then FAIL instead of leaking outside the tunnel
 ///   (fail-closed). The original pre-tunnel snapshot stays on disk
 ///   (keep-first), so a later connect's step-0 self-heal or an explicit
@@ -1686,29 +2069,30 @@ async fn give_up(core: &Core, shutdown: &tokio::sync::watch::Sender<bool>) {
     {
         let _guard = lock(&core.proxy_mtx);
         if core.sysproxy_set.load(Ordering::SeqCst) {
-            let kill_switch = SettingsFile::load(&core.paths.settings_file())
-                .settings
-                .kill_switch;
+            let settings = SettingsFile::load(&core.paths.settings_file());
+            let kill_switch = !settings.proxy_policy_known || settings.settings.kill_switch;
             if kill_switch {
+                core.proxy_blocked.store(true, Ordering::SeqCst);
                 // Keep sysproxy_set TRUE: we still own the proxy state (the
                 // black hole IS ours); the next explicit disconnect or
                 // connect self-heal restores it.
                 let override_list = crate::config::default_proxy_override();
-                if let Some(listener) = listener {
-                    match crate::sysproxy::set(
-                        KILL_SWITCH_BLACKHOLE_PROXY,
-                        &override_list,
-                        &core.paths.state_dir,
-                    ) {
+                if let Some((listener, addr)) = listener
+                    .and_then(|listener| listener.local_addr().ok().map(|addr| (listener, addr)))
+                {
+                    match core
+                        .proxy
+                        .set(&addr.to_string(), &override_list, &core.paths.state_dir)
+                    {
                         Ok(()) => {
                             // Review fix: OWN the port so a local process
                             // cannot pre-bind it and turn the black hole
                             // into a proxy of its own (the accept loop
                             // swallows connections).
-                            engage_blackhole(core, listener);
+                            drop(engage_blackhole(core, listener));
                             core.emit(ServiceEvent::LogLine(
-                                "KILL SWITCH engaged: the tunnel died on its own — system traffic is \
-                                 now BLOCKED (fail-closed) instead of leaking direct. Connect again \
+                                "KILL SWITCH engaged: the tunnel died on its own — system-proxy \
+                                 traffic is blocked. Connect again \
                                  to resume, or toggle the kill switch off in Settings."
                                     .into(),
                             ));
@@ -1736,22 +2120,17 @@ async fn give_up(core: &Core, shutdown: &tokio::sync::watch::Sender<bool>) {
                             .into(),
                     ));
                 }
-            } else if core.sysproxy_set.swap(false, Ordering::SeqCst) {
-                if let Err(e) = crate::sysproxy::restore(&core.paths.state_dir) {
-                    tracing::warn!("system proxy restore failed: {e}");
-                }
+            } else {
+                core.restore_owned_proxy();
             }
         }
     }
-    // Retire the session so status/profiles views stop reporting the dead
-    // server (the next connect replaces it anyway; dropping it also drops
-    // the last server Arc → run() exits).
-    drop(lock(&core.session).take());
+    // Keep the handles for the lifecycle owner to join before rebuilding.
+    let _ = shutdown.send(true);
     core.emit(ServiceEvent::LogLine(
         "all tunnel links down — disconnected".into(),
     ));
     core.set_state(ServiceState::Failed);
-    let _ = shutdown.send(true);
 }
 
 async fn handle_proxy_event(core: &Core, ev: ProxyEvent) {
@@ -2008,9 +2387,14 @@ pub fn fmt_utc(t: SystemTime) -> String {
 #[async_trait::async_trait]
 impl MtService for RealService {
     async fn status(&self) -> StatusSnapshot {
-        let state = self.core.get_state();
+        let sequence = self.core.status_sequence.fetch_add(1, Ordering::Relaxed);
+        let (state, mut recovery) = {
+            let recovery = lock(&self.core.recovery);
+            (self.core.get_state(), recovery.snapshot())
+        };
+        recovery.system_proxy_blocked = self.core.proxy_blocked.load(Ordering::SeqCst);
         let store = self.core.load_store_lossy();
-        let active_profile = store.active.as_deref().and_then(|id| {
+        let mut active_profile = store.active.as_deref().and_then(|id| {
             store
                 .profiles
                 .iter()
@@ -2019,12 +2403,15 @@ impl MtService for RealService {
         });
         let (up_since, server, bond) = {
             let guard = lock(&self.core.session);
-            match guard.as_ref() {
-                Some(s) => (
-                    Some(fmt_utc(s.started_at)),
-                    Some(Arc::clone(&s.server)),
-                    s.bond.clone(),
-                ),
+            match guard.as_ref().filter(|_| state == ServiceState::Connected) {
+                Some(s) => {
+                    active_profile = Some(s.profile_tag.clone());
+                    (
+                        Some(fmt_utc(s.started_at)),
+                        Some(Arc::clone(&s.server)),
+                        s.bond.clone(),
+                    )
+                }
                 None => (None, None, None),
             }
         }; // guard dropped before the await below (never hold a std lock
@@ -2065,89 +2452,50 @@ impl MtService for RealService {
             }
         };
         StatusSnapshot {
+            sequence,
             state,
             active_profile,
             up_since,
             restarts: self.core.restarts.load(Ordering::SeqCst),
             links,
             compression,
+            recovery,
         }
     }
 
     async fn connect(&self) {
+        let _lifecycle = self.core.lifecycle.lock().await;
         if !self.begin_connect() {
             tracing::info!("connect ignored: state is {:?}", self.core.get_state());
             return;
         }
-        self.connect_flow().await;
+        self.core.reset_recovery();
+        let generation = lock(&self.core.recovery).generation;
+        let previous = lock(&self.core.session).take();
+        if let Some(previous) = previous {
+            previous.stop().await;
+        }
+        self.connect_flow(None, generation).await;
     }
 
     async fn disconnect(&self) {
-        let session = lock(&self.core.session).take();
-        let Some(session) = session else {
-            // Nothing installed: a connect may still be in flight — flag it
-            // so the in-flight flow aborts right after its probe.
-            if self.core.get_state() == ServiceState::Connecting {
+        self.core.reset_recovery();
+        {
+            let state = wlock(&self.core.state);
+            if *state == ServiceState::Connecting {
                 self.core.disconnect_requested.store(true, Ordering::SeqCst);
             }
-            // S19: an explicit disconnect must ALSO release a kill-switch
-            // black-hole (or any proxy state we still own from a session
-            // that already died) — the user asked to stop tunneling, not
-            // to keep the network blocked.
-            // S20 (Copilot round 2): under the proxy lock, and the
-            // ownership/listener are only released when the restore
-            // SUCCEEDED — a failed restore keeps the black-hole engaged
-            // (fail-closed) and this same path retries on the next
-            // disconnect; the "restored" log line is only truthful then.
-            {
-                let _guard = lock(&self.core.proxy_mtx);
-                if self.core.sysproxy_set.load(Ordering::SeqCst) {
-                    match crate::sysproxy::restore(&self.core.paths.state_dir) {
-                        Ok(()) => {
-                            self.core.sysproxy_set.store(false, Ordering::SeqCst);
-                            stop_blackhole(&self.core);
-                            self.core
-                                .emit(ServiceEvent::LogLine("system proxy restored".into()));
-                        }
-                        Err(e) => {
-                            tracing::warn!("system proxy restore failed: {e}");
-                            self.core.emit(ServiceEvent::LogLine(format!(
-                                "ERROR system proxy restore failed: {e} — the kill switch stays \
-                                 engaged; disconnect again to retry"
-                            )));
-                        }
-                    }
-                }
-            }
-            return;
-        };
-        // S9: stop the bond's carriers/sweeper before the engines drop.
-        if let Some(bond) = &session.bond {
-            bond.shutdown();
         }
-        let _ = session.shutdown.send(true);
-        drop(session.shutdown); // run() also exits when the sender drops
-        let _ = session.run_handle.await;
-        let _ = session.pump_handle.await;
-        // S20 (Copilot round 2): same locked, restore-first discipline as
-        // the no-session branch above.
+        let _lifecycle = self.core.lifecycle.lock().await;
+        self.core.reset_recovery();
+        let session = lock(&self.core.session).take();
+        if let Some(session) = session {
+            session.stop().await;
+        }
+        // Release owned proxy state even when no session is installed.
         {
             let _guard = lock(&self.core.proxy_mtx);
-            if self.core.sysproxy_set.load(Ordering::SeqCst) {
-                match crate::sysproxy::restore(&self.core.paths.state_dir) {
-                    Ok(()) => {
-                        self.core.sysproxy_set.store(false, Ordering::SeqCst);
-                        stop_blackhole(&self.core);
-                    }
-                    Err(e) => {
-                        tracing::warn!("system proxy restore failed: {e}");
-                        self.core.emit(ServiceEvent::LogLine(format!(
-                            "ERROR system proxy restore failed: {e} — the kill switch stays \
-                             engaged; disconnect again to retry"
-                        )));
-                    }
-                }
-            }
+            self.core.restore_owned_proxy();
         }
         self.core.bytes_reset();
         self.core.set_state(ServiceState::Disconnected);
@@ -2156,20 +2504,33 @@ impl MtService for RealService {
 
     /// E72 (Q2): explicit restart so persisted settings that do NOT
     /// auto-reconnect (compression request changes) take effect on a
-    /// live tunnel. No-op unless Connected — a pending connect already
-    /// re-reads settings.json, and a disconnected service has nothing
-    /// to restart (the next connect picks the values up).
+    /// live tunnel. A failed session can also be rebuilt in place.
     async fn reconnect(&self) -> Result<(), String> {
-        if self.core.get_state() != ServiceState::Connected {
+        let _lifecycle = self.core.lifecycle.lock().await;
+        if !matches!(
+            self.core.get_state(),
+            ServiceState::Connected | ServiceState::Failed
+        ) {
             tracing::info!("reconnect ignored: state is {:?}", self.core.get_state());
             return Ok(());
         }
         self.core.emit(ServiceEvent::LogLine(
             "reconnecting to apply settings".into(),
         ));
-        self.disconnect().await;
-        self.connect().await;
+        self.rebuild_locked().await;
         Ok(())
+    }
+
+    async fn retry_now(&self, generation: u64) {
+        let mut recovery = lock(&self.core.recovery);
+        if recovery.generation == generation && recovery.status.phase == RecoveryPhase::Waiting {
+            recovery.immediate = true;
+            self.core.recovery_changed.send_replace(());
+        }
+    }
+
+    async fn cancel_recovery(&self, generation: u64) {
+        self.core.cancel_pending_recovery(Some(generation));
     }
 
     async fn profiles(&self) -> Vec<ProfileView> {
@@ -2190,6 +2551,7 @@ impl MtService for RealService {
 
     async fn import_link(&self, link: &str) -> Result<ProfileView, String> {
         let profile = parse_share_link(link).map_err(|e| e.to_string())?;
+        let _lifecycle = self.core.lifecycle.lock().await;
         // S21 P0 fix (H3): the load→upsert→save cycle is serialized with
         // the other store mutations (lock never held across an await —
         // the whole section below is synchronous filesystem work).
@@ -2209,14 +2571,24 @@ impl MtService for RealService {
     }
 
     async fn remove_profile(&self, id: &str) -> Result<(), String> {
+        let store = self.core.load_store_lossy();
+        if find_profile(&store, id).is_some_and(|p| store.active.as_deref() == Some(p.id.as_str()))
+        {
+            self.core.cancel_pending_recovery(None);
+        }
+        let _lifecycle = self.core.lifecycle.lock().await;
         let _store_guard = lock(&self.core.store_mtx); // S21 H3 serialization
         let mut store = self.core.load_store().map_err(|e| e.to_string())?;
         let target = find_profile(&store, id)
             .ok_or_else(|| format!("no profile matches {id:?}"))?
             .id
             .clone();
+        let was_active = store.active.as_deref() == Some(target.as_str());
         if store.remove(&target) {
             self.core.save_store(&store).map_err(|e| e.to_string())?;
+            if was_active {
+                self.core.reset_recovery();
+            }
             Ok(())
         } else {
             Err(format!("no profile matches {id:?}"))
@@ -2224,18 +2596,11 @@ impl MtService for RealService {
     }
 
     async fn set_active_profile(&self, id: &str) -> Result<(), String> {
-        let _store_guard = lock(&self.core.store_mtx); // S21 H3 serialization
-        let mut store = self.core.load_store().map_err(|e| e.to_string())?;
-        let target = find_profile(&store, id)
-            .ok_or_else(|| format!("no profile matches {id:?}"))?
-            .id
-            .clone();
-        if store.set_active(Some(&target)) {
-            self.core.save_store(&store).map_err(|e| e.to_string())?;
-            Ok(())
-        } else {
-            Err(format!("no profile matches {id:?}"))
-        }
+        self.choose_profile(id, false).await
+    }
+
+    async fn switch_profile(&self, id: &str) -> Result<(), String> {
+        self.choose_profile(id, true).await
     }
 
     async fn test_latency(&self, id: &str) -> Result<u32, String> {
@@ -2257,6 +2622,9 @@ impl MtService for RealService {
             &settings.settings.bonded_adapters,
             &mt_platform::enumerate_adapters(),
         );
+        if bonded.is_empty() && !settings.settings.bonded_adapters.is_empty() {
+            return Err(NO_SELECTED_ADAPTER.into());
+        }
         let links = self
             .core
             .factory
@@ -2369,6 +2737,9 @@ impl MtService for RealService {
             return Ok(());
         }
         let mut file = SettingsFile::load(&self.core.paths.settings_file());
+        if file.settings.auto_reconnect != settings.auto_reconnect {
+            settings.auto_reconnect.validate().map_err(str::to_string)?;
+        }
         let autostart_changed = file.settings.autostart != settings.autostart;
         // Validate the S9 advanced knobs BEFORE persisting (fail loud, no
         // partial writes). Port 0 = "ephemeral" is legal on BOTH listeners
@@ -2474,6 +2845,7 @@ impl MtService for RealService {
         // attached session — no reconnect (nothing in the data plane
         // changes; the scheduler's enabled flag is atomic).
         let qos_changed = file.settings.qos_fair != settings.qos_fair;
+        let recovery_changed = file.settings.auto_reconnect != settings.auto_reconnect;
         // S20 (Copilot round 2): the engines only pick up the debug log
         // level at SPAWN time, so enabling diagnostics while CONNECTED
         // must reconnect — otherwise the file silently misses the engine
@@ -2490,6 +2862,12 @@ impl MtService for RealService {
         file.sync_legacy();
         file.save(&self.core.paths.settings_file())
             .map_err(|e| e.to_string())?;
+        if recovery_changed {
+            if !settings.auto_reconnect.enabled {
+                self.core.cancel_pending_recovery(None);
+            }
+            self.core.recovery_changed.send_replace(());
+        }
         // S19: diagnostics mode transitions (only after a successful save —
         // a rejected settings change never touches the log file).
         if diagnostics_changed {
@@ -2589,24 +2967,7 @@ impl MtService for RealService {
         // owner.
         if kill_switch_disabled && self.core.get_state() != ServiceState::Connected {
             let _guard = lock(&self.core.proxy_mtx);
-            if self.core.sysproxy_set.load(Ordering::SeqCst) {
-                match crate::sysproxy::restore(&self.core.paths.state_dir) {
-                    Ok(()) => {
-                        self.core.sysproxy_set.store(false, Ordering::SeqCst);
-                        stop_blackhole(&self.core);
-                        self.core.emit(ServiceEvent::LogLine(
-                            "kill switch disabled — system proxy restored".into(),
-                        ));
-                    }
-                    Err(e) => {
-                        tracing::warn!("system proxy restore failed: {e}");
-                        self.core.emit(ServiceEvent::LogLine(format!(
-                            "ERROR system proxy restore failed: {e} — the black hole stays \
-                             engaged; toggle the kill switch off again to retry"
-                        )));
-                    }
-                }
-            }
+            self.core.restore_owned_proxy();
         }
         if autostart_changed {
             let exe = std::env::current_exe()
@@ -2675,8 +3036,7 @@ impl MtService for RealService {
                 self.core.emit(ServiceEvent::LogLine(
                     "bonded adapters changed — reconnecting".into(),
                 ));
-                self.disconnect().await;
-                self.connect().await;
+                self.reconnect().await?;
             }
             ServiceState::Connecting => {
                 self.core.emit(ServiceEvent::LogLine(
@@ -2707,13 +3067,7 @@ impl MtService for RealService {
         else {
             return Err("no active profile — pick a server first".to_string());
         };
-        let socks_addr = {
-            let guard = lock(&self.core.session);
-            match guard.as_ref() {
-                Some(s) if s.profile_id == profile.id => s.server.socks_local_addr(),
-                _ => None,
-            }
-        };
+        let socks_addr = self.core.live_socks_for(&profile);
         let settings = SettingsFile::load(&self.core.paths.settings_file());
         let url = settings.settings.exit_probe_url;
         let (host, port, path) =
@@ -2804,10 +3158,7 @@ impl MtService for RealService {
         //    be switched without reconnecting, so matching on "is the
         //    target the active one" is not enough); otherwise a temporary
         //    tunnel through the target profile.
-        let live_socks = lock(&self.core.session)
-            .as_ref()
-            .filter(|s| s.profile_id == profile.id)
-            .and_then(|s| s.server.socks_local_addr());
+        let live_socks = self.core.live_socks_for(&profile);
         let via_temp = live_socks.is_none();
         let connect = async {
             Ok::<_, anyhow::Error>(if let Some(socks) = live_socks {
@@ -2955,10 +3306,7 @@ impl MtService for RealService {
         // 2. Live session only when BUILT from the target profile (the
         //    S20 rule the download side carries); otherwise a temporary
         //    tunnel through the target profile.
-        let live_socks = lock(&self.core.session)
-            .as_ref()
-            .filter(|s| s.profile_id == profile.id)
-            .and_then(|s| s.server.socks_local_addr());
+        let live_socks = self.core.live_socks_for(&profile);
         let via_temp = live_socks.is_none();
         let connect = async {
             Ok::<_, anyhow::Error>(if let Some(socks) = live_socks {
@@ -3075,6 +3423,7 @@ impl MtService for RealService {
     }
 
     async fn update_profile(&self, id: &str, edit: ProfileDetails) -> Result<ProfileView, String> {
+        let _lifecycle = self.core.lifecycle.lock().await;
         let _store_guard = lock(&self.core.store_mtx); // S21 H3 serialization
         let mut store = self.core.load_store().map_err(|e| e.to_string())?;
         let target = find_profile(&store, id)
@@ -3288,6 +3637,9 @@ async fn temp_link_for(core: &Core, profile: &Profile) -> Result<Arc<dyn Outboun
         &settings.settings.bonded_adapters,
         &mt_platform::enumerate_adapters(),
     );
+    if bonded.is_empty() && !settings.settings.bonded_adapters.is_empty() {
+        return Err(NO_SELECTED_ADAPTER.into());
+    }
     let links = core
         .factory
         .build(profile, &bonded)
@@ -3538,6 +3890,252 @@ mod tests {
         }
     }
 
+    struct RecoveryFactory {
+        online: Arc<AtomicBool>,
+        calls: Mutex<Vec<tokio::time::Instant>>,
+    }
+
+    struct RecoveryLink(Arc<AtomicBool>);
+
+    #[async_trait::async_trait]
+    impl Outbound for RecoveryLink {
+        fn name(&self) -> &str {
+            "simulated connectivity"
+        }
+
+        async fn connect(&self, _: &TargetAddr) -> anyhow::Result<mt_net::ProxyStream> {
+            anyhow::bail!("fixture supports only health probes")
+        }
+
+        async fn probe(&self, _: &TargetAddr) -> anyhow::Result<Duration> {
+            anyhow::ensure!(self.0.load(Ordering::SeqCst), "fixture offline");
+            Ok(Duration::from_millis(1))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LinkFactory for RecoveryFactory {
+        async fn build(
+            &self,
+            _: &Profile,
+            _: &[BondedAdapter],
+        ) -> anyhow::Result<Vec<Arc<dyn Outbound>>> {
+            lock(&self.calls).push(tokio::time::Instant::now());
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            Ok(vec![Arc::new(RecoveryLink(Arc::clone(&self.online)))])
+        }
+    }
+
+    async fn recovery_fixture(
+        name: &str,
+        max_attempts: u16,
+        unlimited: bool,
+    ) -> (RealService, Arc<RecoveryFactory>, String) {
+        let paths = scratch(name);
+        write_settings(&paths, 9, false);
+        let factory = Arc::new(RecoveryFactory {
+            online: Arc::new(AtomicBool::new(true)),
+            calls: Mutex::new(Vec::new()),
+        });
+        let svc = RealService::with(paths, factory.clone());
+        let profile = svc.import_link(VLESS_REALITY).await.expect("import");
+        svc.set_active_profile(&profile.id).await.expect("select");
+        let mut settings = svc.settings().await;
+        settings.auto_reconnect.max_attempts = max_attempts;
+        settings.auto_reconnect.unlimited = unlimited;
+        svc.set_settings(settings).await.expect("save");
+        (svc, factory, profile.id)
+    }
+
+    async fn wait_phase(svc: &RealService, phase: RecoveryPhase) -> RecoveryStatus {
+        tokio::time::timeout(Duration::from_secs(120), async {
+            loop {
+                let status = svc.status().await.recovery;
+                if status.phase == phase {
+                    return status;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("recovery phase reached")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recovery_fixed_delay_counts_completed_failure_time_and_exhausts() {
+        let (svc, factory, profile_id) = recovery_fixture("retry-fixed", 3, false).await;
+        factory.online.store(false, Ordering::SeqCst);
+        svc.core.set_state(ServiceState::Failed);
+        let generation = lock(&svc.core.recovery).generation;
+        RealService::schedule_recovery(Arc::clone(&svc.core), profile_id.clone(), generation);
+        RealService::schedule_recovery(Arc::clone(&svc.core), profile_id.clone(), generation);
+        assert_eq!(wait_phase(&svc, RecoveryPhase::Waiting).await.attempts, 0);
+        let done = wait_phase(&svc, RecoveryPhase::Exhausted).await;
+        assert_eq!((done.attempts, done.limit), (3, Some(3)));
+        let calls = lock(&factory.calls);
+        assert_eq!(calls.len(), 3);
+        for pair in calls.windows(2) {
+            assert!(pair[1] - pair[0] >= Duration::from_secs(17));
+            assert!(pair[1] - pair[0] < Duration::from_secs(18));
+        }
+        assert_eq!(
+            svc.core.load_store_lossy().active.as_deref(),
+            Some(profile_id.as_str())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recovery_retry_now_and_cancel_in_flight_preserve_proxy_and_profile() {
+        let (svc, factory, profile_id) = recovery_fixture("retry-cancel", 1, true).await;
+        let mut settings = svc.settings().await;
+        settings.kill_switch = true;
+        svc.set_settings(settings).await.expect("save kill switch");
+        svc.core.sysproxy_set.store(true, Ordering::SeqCst);
+        let (stop, _) = tokio::sync::watch::channel(false);
+        give_up(&svc.core, &stop).await;
+        let blocked = lock(&svc.core.proxy.endpoint)
+            .clone()
+            .expect("blocking proxy");
+        let generation = lock(&svc.core.recovery).generation;
+        RealService::schedule_recovery(Arc::clone(&svc.core), profile_id.clone(), generation);
+        let waiting = wait_phase(&svc, RecoveryPhase::Waiting).await;
+        assert_eq!(waiting.limit, None);
+        let started = tokio::time::Instant::now();
+        svc.retry_now(waiting.generation).await;
+        wait_phase(&svc, RecoveryPhase::Retrying).await;
+        assert!(started.elapsed() < Duration::from_secs(2));
+        svc.cancel_recovery(waiting.generation).await;
+        {
+            let _lifecycle = svc.core.lifecycle.lock().await;
+            assert!(svc.session_addrs().0.is_none());
+            assert_eq!(svc.core.get_state(), ServiceState::Failed);
+        }
+        assert_eq!(lock(&factory.calls).len(), 1);
+        assert_eq!(
+            lock(&svc.core.proxy.endpoint).as_deref(),
+            Some(blocked.as_str())
+        );
+        assert_eq!(
+            svc.core.load_store_lossy().active.as_deref(),
+            Some(profile_id.as_str())
+        );
+        svc.disconnect().await;
+        assert!(lock(&svc.core.proxy.endpoint).is_none());
+    }
+
+    #[tokio::test]
+    async fn unreadable_proxy_policy_and_failed_handoff_keep_owned_protection() {
+        let (svc, _, _) = recovery_fixture("proxy-failed-handoff", 1, false).await;
+        let path = svc.core.paths.settings_file();
+        let mut file = SettingsFile::load(&path);
+        file.settings.system_proxy = true;
+        file.settings.kill_switch = true;
+        file.save(&path).expect("valid settings");
+        svc.core.sysproxy_set.store(true, Ordering::SeqCst);
+        std::fs::write(&path, "{invalid").expect("corrupt fixture");
+        let (stop, _) = tokio::sync::watch::channel(false);
+        give_up(&svc.core, &stop).await;
+        let blocked = lock(&svc.core.proxy.endpoint)
+            .clone()
+            .expect("blocking endpoint");
+        assert!(svc.status().await.recovery.system_proxy_blocked);
+        let listener = "127.0.0.1:11555".parse().unwrap();
+        assert!(svc
+            .core
+            .handoff_proxy(&SettingsFile::load(&path), true, Some(listener))
+            .is_err());
+        file.save(&path).expect("repair settings");
+        svc.core.proxy.reject_set.store(true, Ordering::SeqCst);
+        assert!(svc.core.handoff_proxy(&file, true, Some(listener)).is_err());
+        assert_eq!(
+            lock(&svc.core.proxy.endpoint).as_deref(),
+            Some(blocked.as_str())
+        );
+        assert!(svc.status().await.recovery.system_proxy_blocked);
+        svc.core.proxy.reject_set.store(false, Ordering::SeqCst);
+        svc.core
+            .handoff_proxy(&file, true, Some(listener))
+            .expect("successful handoff");
+        assert!(!svc.status().await.recovery.system_proxy_blocked);
+        svc.disconnect().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recovery_rebuilds_same_profile_after_simulated_long_sessions() {
+        let (svc, factory, profile_id) = recovery_fixture("retry-endurance", 1, false).await;
+        svc.connect().await;
+        assert_eq!(svc.core.get_state(), ServiceState::Connected);
+        let start = tokio::time::Instant::now();
+        for (index, hours) in [12, 15, 24, 48, 72].into_iter().enumerate() {
+            let checkpoint = start + Duration::from_secs(hours * 3600);
+            tokio::time::advance(checkpoint - tokio::time::Instant::now()).await;
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            factory.online.store(false, Ordering::SeqCst);
+            let waiting = wait_phase(&svc, RecoveryPhase::Waiting).await;
+            assert_eq!(
+                waiting.attempts, 0,
+                "stable session replenishes budget at {hours}h"
+            );
+            assert!(
+                lock(&svc.core.session).is_none(),
+                "failed session is already joined"
+            );
+            factory.online.store(true, Ordering::SeqCst);
+            svc.retry_now(waiting.generation).await;
+            wait_phase(&svc, RecoveryPhase::Idle).await;
+            assert_eq!(svc.core.get_state(), ServiceState::Connected);
+            assert_eq!(svc.status().await.restarts, (index + 2) as u32);
+            assert_eq!(
+                svc.core.load_store_lossy().active.as_deref(),
+                Some(profile_id.as_str())
+            );
+        }
+        svc.disconnect().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recovery_profile_switch_cancels_wait_and_ignores_obsolete_controls() {
+        let (svc, factory, old_profile) = recovery_fixture("retry-profile", 3, false).await;
+        let url = VLESS_REALITY.replace("203.0.113.10", "203.0.113.11");
+        let new_profile = svc.import_link(&url).await.expect("second profile").id;
+        assert_ne!(new_profile, old_profile);
+        svc.core.set_state(ServiceState::Failed);
+        let generation = lock(&svc.core.recovery).generation;
+        RealService::schedule_recovery(Arc::clone(&svc.core), old_profile, generation);
+        let old = wait_phase(&svc, RecoveryPhase::Waiting).await;
+        svc.set_active_profile(&new_profile).await.expect("switch");
+        svc.retry_now(old.generation).await;
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert!(lock(&factory.calls).is_empty());
+        assert_eq!(svc.status().await.recovery.phase, RecoveryPhase::Idle);
+        svc.connect().await;
+        let active = lock(&svc.core.session)
+            .as_ref()
+            .expect("session")
+            .profile_id
+            .clone();
+        assert_eq!(active, new_profile);
+        svc.disconnect().await;
+    }
+
+    #[tokio::test]
+    async fn unavailable_selected_adapter_never_starts_an_unpinned_engine() {
+        let (svc, factory, _) = recovery_fixture("adapter-absent", 3, false).await;
+        let path = svc.core.paths.settings_file();
+        let mut file = SettingsFile::load(&path);
+        file.settings.bonded_adapters = vec!["unavailable-test-adapter".into()];
+        file.save(&path).expect("fixture settings");
+        svc.connect().await;
+        let status = svc.status().await;
+        assert_eq!(status.state, ServiceState::Failed);
+        assert_eq!(
+            status.recovery.last_failure.as_deref(),
+            Some(NO_SELECTED_ADAPTER)
+        );
+        assert!(lock(&factory.calls).is_empty());
+        assert!(svc.session_addrs().0.is_none());
+    }
+
     /// FakeLink variant with an owned name (bonded links are named after
     /// adapters, which are runtime strings).
     struct FakeLinkNamed {
@@ -3624,6 +4222,7 @@ mod tests {
             http_port: 0,
             probe_target: format!("127.0.0.1:{echo_port}"),
             settings_version: SETTINGS_VERSION,
+            proxy_policy_known: true,
         };
         std::fs::create_dir_all(&paths.config_dir).expect("config dir");
         file.save(&paths.settings_file()).expect("save settings");
@@ -4474,24 +5073,24 @@ mod tests {
         );
         // Engage (bind first, then install the accept loop — the give_up
         // order).
-        if let Some(listener) = bind_blackhole().await {
-            engage_blackhole(&svc.core, listener);
-            let guard_taken = svc.core.blackhole.lock().unwrap().is_some();
-            assert!(guard_taken, "engage records the listener");
-            // The port answers to US: a connect lands (accepted + dropped).
-            let dial = tokio::net::TcpStream::connect("127.0.0.1:9").await;
-            assert!(dial.is_ok(), "our own listener owns the port");
-            // Release: the next connect is refused again.
-            stop_blackhole(&svc.core);
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            let refused = tokio::net::TcpStream::connect("127.0.0.1:9").await;
-            assert!(refused.is_err(), "port released after stop");
-        } else {
-            // Documented fallback host (e.g. Linux without CAP_NET_BIND_SERVICE):
-            // dead-port semantics — nothing listens, connects are refused.
-            let refused = tokio::net::TcpStream::connect("127.0.0.1:9").await;
-            assert!(refused.is_err(), "fallback keeps the port dead");
-        }
+        let listener = bind_blackhole().await.expect("bind blocking listener");
+        let addr = listener.local_addr().expect("blocking address");
+        let task = engage_blackhole(&svc.core, listener);
+        assert!(lock(&svc.core.blackhole).is_some());
+        let mut client = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("dial owned listener");
+        let mut buf = [0];
+        use tokio::io::AsyncReadExt as _;
+        let dropped = tokio::time::timeout(Duration::from_secs(1), client.read(&mut buf))
+            .await
+            .expect("blocking listener dropped the socket");
+        assert!(matches!(dropped, Ok(0) | Err(_)));
+        stop_blackhole(&svc.core);
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("blocking listener stopped")
+            .expect("blocking listener task joined");
     }
 
     /// S20 (Copilot round 2, high finding): the connect step-0 self-heal
@@ -6018,7 +6617,10 @@ mod tests {
         // one (Linux CI: eth0; Windows runners: several). None at all →
         // only the validation path above is exercisable; skip the rest.
         let adapters = svc.adapters().await;
-        let Some(first) = adapters.iter().find(|a| a.up || !a.ipv4.is_empty()) else {
+        let Some(first) = adapters
+            .iter()
+            .find(|a| a.bind_ipv4().is_some() && !a.bind_is_apipa())
+        else {
             return;
         };
         let pick = first.id.clone();

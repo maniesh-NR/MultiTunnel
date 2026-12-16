@@ -127,6 +127,7 @@ impl BondOutbound {
     /// Every link keeps its slot index (carrier idx == link idx) so the
     /// respawn path maps a dead slot back to its own link.
     pub async fn ensure_carriers(&self, budget: Duration) -> anyhow::Result<CarrierReport> {
+        anyhow::ensure!(!self.endpoint.is_shutting_down(), "bond is shutting down");
         if self.established.load(Ordering::Relaxed) && self.endpoint.live_carriers() > 0 {
             return Ok(CarrierReport {
                 live: self.endpoint.live_carriers(),
@@ -155,26 +156,25 @@ impl BondOutbound {
             let target = self.merge_target.clone();
             dialer.spawn(async move { (idx, name, link.connect(&target).await) });
         }
-        let dial = async {
-            let mut results: Vec<Option<(String, anyhow::Result<ProxyStream>)>> =
-                (0..self.links.len()).map(|_| None).collect();
-            while let Some(joined) = dialer.join_next().await {
-                match joined {
-                    Ok((idx, name, res)) => {
-                        if let Some(slot) = results.get_mut(idx) {
-                            *slot = Some((name, res));
+        let mut results: Vec<Option<(String, anyhow::Result<ProxyStream>)>> =
+            (0..self.links.len()).map(|_| None).collect();
+        let deadline = tokio::time::Instant::now() + budget;
+        loop {
+            match tokio::time::timeout_at(deadline, dialer.join_next()).await {
+                Ok(Some(Ok((idx, name, result)))) => results[idx] = Some((name, result)),
+                Ok(Some(Err(e))) => tracing::warn!("bond dial task failed: {e}"),
+                Ok(None) => break,
+                Err(_) => {
+                    dialer.abort_all();
+                    while let Some(result) = dialer.join_next().await {
+                        if let Ok((idx, name, result)) = result {
+                            results[idx] = Some((name, result));
                         }
                     }
-                    Err(e) => {
-                        tracing::warn!("bond dial task panicked: {e}");
-                    }
+                    break;
                 }
             }
-            results
-        };
-        let results = tokio::time::timeout(budget, dial)
-            .await
-            .map_err(|_| anyhow::anyhow!("carrier establishment timed out"))?;
+        }
         // S11 honest carriers: a successful DIAL is not enough. Xray's
         // SOCKS inbound replies "connected" BEFORE the upstream tunnel is
         // established, so with the merge daemon absent (or the server's
@@ -238,7 +238,8 @@ impl BondOutbound {
         }
         self.established.store(true, Ordering::Relaxed);
         if !self.sweeper_spawned.swap(true, Ordering::Relaxed) {
-            tokio::spawn(Arc::clone(&self.endpoint).sweeper_task());
+            self.endpoint
+                .spawn_task(Arc::clone(&self.endpoint).sweeper_task());
         }
         Ok(CarrierReport { live, lines })
     }
@@ -270,7 +271,12 @@ impl BondOutbound {
 
     /// Tear the bond down (drops carriers; engines die with the links).
     pub fn shutdown(&self) {
-        let _ = self.endpoint.shutdown_handle().send(true);
+        self.endpoint.shutdown_handle().send_replace(true);
+    }
+
+    /// Stop and join the tasks owning this client's old carrier sockets.
+    pub async fn shutdown_and_join(&self) {
+        self.endpoint.stop_tasks().await;
     }
 
     async fn connect_stream(

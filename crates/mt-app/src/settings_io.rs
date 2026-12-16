@@ -380,6 +380,7 @@ fn merge_and_validate(
 /// the GUI assumes. Returns every problem in one message so the preview is
 /// actionable.
 pub fn validate_settings(settings: &SettingsView) -> Result<(), String> {
+    settings.auto_reconnect.validate().map_err(str::to_string)?;
     let mut errors = Vec::new();
     if settings.socks_port != 0 && settings.socks_port == settings.http_port {
         errors.push("SOCKS and HTTP ports must differ".to_string());

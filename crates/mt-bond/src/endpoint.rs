@@ -823,6 +823,7 @@ pub(crate) struct Endpoint {
     /// Server mode: notifies the daemon pump of newly announced sessions.
     new_session_tx: Mutex<Option<mpsc::UnboundedSender<u32>>>,
     shutdown: watch::Sender<bool>,
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Carrier-death reports (writer/reader tasks never await
     /// `carrier_died` directly — that would be an opaque-type cycle;
     /// the sweeper consumes these). Each report carries the GENERATION
@@ -906,6 +907,7 @@ impl Endpoint {
             next_session_id: AtomicU32::new(1),
             new_session_tx: Mutex::new(None),
             shutdown,
+            tasks: Mutex::new(Vec::new()),
             death_tx,
             death_rx: Mutex::new(Some(death_rx)),
             links,
@@ -959,6 +961,7 @@ impl Endpoint {
             next_session_id: AtomicU32::new(1),
             new_session_tx: Mutex::new(None),
             shutdown,
+            tasks: Mutex::new(Vec::new()),
             death_tx,
             death_rx: Mutex::new(Some(death_rx)),
             links: Vec::new(),
@@ -989,6 +992,33 @@ impl Endpoint {
 
     pub fn is_shutting_down(&self) -> bool {
         *self.shutdown.borrow()
+    }
+
+    pub(crate) fn spawn_task(
+        &self,
+        future: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        let mut tasks = lock(&self.tasks);
+        if !self.is_shutting_down() {
+            tasks.retain(|task| !task.is_finished());
+            tasks.push(tokio::spawn(future));
+        }
+    }
+
+    pub(crate) async fn stop_tasks(&self) {
+        let tasks = {
+            let mut tasks = lock(&self.tasks);
+            self.shutdown.send_replace(true);
+            std::mem::take(&mut *tasks)
+        };
+        // A carrier write (including HELLO) may be stalled. Aborting each
+        // task closes its socket half even if it hasn't started polling.
+        for task in &tasks {
+            task.abort();
+        }
+        for task in tasks {
+            let _ = task.await;
+        }
     }
 
     // -- E72 compression -------------------------------------------------
@@ -1133,6 +1163,7 @@ impl Endpoint {
         name: String,
         replace_idx: Option<usize>,
     ) -> anyhow::Result<usize> {
+        anyhow::ensure!(!self.is_shutting_down(), "bond is shutting down");
         let (tx, rx) = mpsc::channel::<Vec<u8>>(WRITER_QUEUE);
         // S26: fresh identity for the attached carrier (death reports and
         // unacked-frame tags refer to it by generation).
@@ -1168,7 +1199,7 @@ impl Endpoint {
         let (rh, wh) = tokio::io::split(stream);
         let this = Arc::clone(self);
         let writer_carrier = Arc::clone(&carrier);
-        tokio::spawn(async move {
+        self.spawn_task(async move {
             // HELLO must precede everything else on this carrier.
             let mut wh = wh;
             if let Err(e) = wh.write_all(&hello).await {
@@ -1180,7 +1211,7 @@ impl Endpoint {
                 .await;
         });
         let this = Arc::clone(self);
-        tokio::spawn(async move { this.reader_task(idx, generation, rh).await });
+        self.spawn_task(async move { this.reader_task(idx, generation, rh).await });
         if self.is_server {
             // The server has no dial-phantom problem: freedom handed it the
             // stream, so the tunnel demonstrably exists. Verified at attach.
@@ -1286,7 +1317,7 @@ impl Endpoint {
         mut rx: mpsc::Receiver<Vec<u8>>,
     ) {
         let mut shutdown = self.shutdown.subscribe();
-        loop {
+        while !*shutdown.borrow() {
             let batch = tokio::select! {
                 biased;
                 changed = shutdown.changed() => {
@@ -1341,7 +1372,7 @@ impl Endpoint {
         mut r: tokio::io::ReadHalf<ProxyStream>,
     ) {
         let mut shutdown = self.shutdown.subscribe();
-        loop {
+        while !*shutdown.borrow() {
             let frame = tokio::select! {
                 biased;
                 changed = shutdown.changed() => {
@@ -2761,7 +2792,7 @@ impl Endpoint {
             let respawn: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
                 this.respawn_carrier(idx, links, target).await;
             });
-            tokio::spawn(respawn);
+            self.spawn_task(respawn);
         }
     }
 

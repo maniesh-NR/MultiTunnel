@@ -54,6 +54,9 @@ mt-platform = { path = "crates/mt-platform" }
 # root `mock-gui` feature re-enables the mock for development/testing.
 mt-app = { path = "crates/mt-app", default-features = false }
 
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
 [features]
 default = []
 # Dev/CI: build the `gui` command against mt-app's MockService instead of the

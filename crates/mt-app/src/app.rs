@@ -333,6 +333,13 @@ pub enum Message {
     WheelReleased,
     /// System proxy toggled.
     SystemProxyToggled(bool),
+    AutoReconnectToggled(bool),
+    AutoReconnectUnlimited(bool),
+    AutoReconnectAttemptsEdited(String),
+    AutoReconnectIntervalEdited(String),
+    AutoReconnectSaveLimits,
+    RetryNow(u64),
+    CancelRecovery(u64),
     /// Merge policy picked.
     MergePolicyPicked(String),
     /// Autostart toggled.
@@ -802,6 +809,8 @@ pub struct App {
     pub theme: MtTheme,
     /// Latest status snapshot.
     pub status: Option<StatusSnapshot>,
+    pub recovery_attempts_draft: Option<String>,
+    pub recovery_interval_draft: Option<String>,
     /// Latest throughput sample (up_bps, down_bps).
     pub throughput: Option<(u64, u64)>,
     /// Profiles for the Servers screen.
@@ -1031,6 +1040,8 @@ impl App {
             flags,
             screen: Screen::Status,
             status: None,
+            recovery_attempts_draft: None,
+            recovery_interval_draft: None,
             throughput: None,
             profiles: Vec::new(),
             paste: String::new(),
@@ -1614,6 +1625,13 @@ impl App {
                 }
             }
             Message::StatusLoaded(s) => {
+                if self
+                    .status
+                    .as_ref()
+                    .is_some_and(|current| current.sequence > s.sequence)
+                {
+                    return iced::Task::none();
+                }
                 self.sample_adapter_rates(&s);
                 #[cfg(feature = "mock")]
                 if self.flags.mock_diagnostics {
@@ -1631,6 +1649,20 @@ impl App {
                     );
                 }
                 self.status = Some(s);
+            }
+            Message::RetryNow(generation) | Message::CancelRecovery(generation) => {
+                let retry = matches!(message, Message::RetryNow(_));
+                let svc = Arc::clone(&self.service);
+                return iced::Task::perform(
+                    async move {
+                        if retry {
+                            svc.retry_now(generation).await;
+                        } else {
+                            svc.cancel_recovery(generation).await;
+                        }
+                    },
+                    |_| Message::Tick,
+                );
             }
             Message::ProfilesLoaded(p) => self.profiles = p,
             Message::PasteChanged(t) => {
@@ -1827,6 +1859,8 @@ impl App {
                 }
             },
             Message::SettingsLoaded(s) => {
+                self.recovery_attempts_draft = None;
+                self.recovery_interval_draft = None;
                 // S23: the shared "a fresh canonical settings view just
                 // arrived" path (also used by the reset button): apply
                 // theme/seed/adapters/window state from it.
@@ -1912,6 +1946,40 @@ impl App {
                 self.settings.system_proxy = v;
                 return self.save_settings(self.settings.clone());
             }
+            Message::AutoReconnectToggled(enabled) => {
+                self.settings.auto_reconnect.enabled = enabled;
+                return self.save_settings(self.settings.clone());
+            }
+            Message::AutoReconnectUnlimited(unlimited) => {
+                self.settings.auto_reconnect.unlimited = unlimited;
+                return self.save_settings(self.settings.clone());
+            }
+            Message::AutoReconnectAttemptsEdited(value) => {
+                self.recovery_attempts_draft = Some(value);
+            }
+            Message::AutoReconnectIntervalEdited(value) => {
+                self.recovery_interval_draft = Some(value);
+            }
+            Message::AutoReconnectSaveLimits => {
+                let mut settings = self.settings.clone();
+                let recovery = &mut settings.auto_reconnect;
+                if !recovery.unlimited {
+                    if let Some(value) = &self.recovery_attempts_draft {
+                        recovery.max_attempts = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                if let Some(value) = &self.recovery_interval_draft {
+                    recovery.interval_seconds = value.trim().parse().unwrap_or(0);
+                }
+                if let Err(error) = recovery.validate() {
+                    self.settings_status = Some(error.into());
+                    return iced::Task::none();
+                }
+                self.recovery_attempts_draft = None;
+                self.recovery_interval_draft = None;
+                self.settings = settings;
+                return self.save_settings(self.settings.clone());
+            }
             Message::MergePolicyPicked(p) => {
                 if MERGE_POLICIES.contains(&p.as_str()) {
                     self.settings.merge_policy = p;
@@ -1948,6 +2016,8 @@ impl App {
                 }
                 self.reset_armed = false;
                 self.settings_reset_pending = true;
+                self.recovery_attempts_draft = None;
+                self.recovery_interval_draft = None;
                 let stock = SettingsView::default();
                 let apply = self.apply_settings_view(stock.clone());
                 // Reset restores the stock window size too (a live
@@ -2279,23 +2349,11 @@ impl App {
                 let Some(profile) = self.profiles.iter().find(|p| p.tag == tag).cloned() else {
                     return iced::Task::none();
                 };
-                let was_connected = matches!(
-                    self.status.as_ref().map(|s| s.state),
-                    Some(ServiceState::Connected)
-                );
                 let id = profile.id.clone();
                 let svc = Arc::clone(&self.service);
-                return iced::Task::perform(
-                    async move {
-                        svc.set_active_profile(&id).await?;
-                        if was_connected {
-                            svc.disconnect().await;
-                            svc.connect().await;
-                        }
-                        Ok::<(), String>(())
-                    },
-                    |_| Message::Tick,
-                );
+                return iced::Task::perform(async move { svc.switch_profile(&id).await }, |_| {
+                    Message::Tick
+                });
             }
             Message::ExitProbe => {
                 if self.exit_probing {
@@ -4168,6 +4226,8 @@ mod tests {
                 mk_link("gcp-vm [Wi-Fi]", wifi),
             ],
             compression: Default::default(),
+            sequence: 0,
+            recovery: Default::default(),
         };
         fn mk_link(name: &str, bytes: (u64, u64)) -> mt_service::LinkStatus {
             mt_service::LinkStatus {
@@ -4206,6 +4266,8 @@ mod tests {
             restarts: 0,
             links: vec![mk_link("gcp-vm [Ethernet]", eth)],
             compression: Default::default(),
+            sequence: 0,
+            recovery: Default::default(),
         };
         app.sample_adapter_rates(&snap_eth_only((5000, 12000)));
         assert_eq!(
@@ -4751,6 +4813,8 @@ mod tests {
                 bytes_down: eth.1,
             }],
             compression: Default::default(),
+            sequence: 0,
+            recovery: Default::default(),
         };
         // first sight: zero.
         app.sample_adapter_rates(&snap((1000, 5000)));

@@ -152,7 +152,7 @@ struct Shared {
     /// second profile landed `Failed` and the tunnel was dead until the
     /// whole app restarted. Tracked handles let the shutdown path FORCE-
     /// close whatever the grace period could not drain.
-    conns: std::sync::Mutex<Vec<tokio::task::AbortHandle>>,
+    conns: std::sync::Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Default for Shared {
@@ -483,55 +483,46 @@ impl ProxyServer {
         for t in &background {
             t.abort();
         }
+        let _ = socks_task.await;
+        let _ = http_task.await;
+        for task in background {
+            let _ = task.await;
+        }
         tracing::debug!(
             active = self.shared.active.load(Ordering::SeqCst),
             "shutdown: listeners closed; draining connections"
         );
         let drained = timeout(DRAIN_GRACE, self.wait_idle()).await.is_ok();
+        let connections =
+            std::mem::take(&mut *self.shared.conns.lock().unwrap_or_else(|p| p.into_inner()));
         if !drained {
-            // S21 P0 fix: force-close whatever the grace period could not
-            // drain. Every lingering task pins its accepted socket — whose
-            // LOCAL endpoint sits on a listener port — and would keep the
-            // next `run` from re-binding ("tunnel dies until restart").
-            // Aborting drops the sockets (RST/FIN at the kernel); the bind
-            // retry below covers the microscopic teardown race.
-            let forced = self.abort_lingering_conns();
+            let mut forced = 0;
+            for task in &connections {
+                if !task.is_finished() {
+                    task.abort();
+                    forced += 1;
+                }
+            }
             tracing::info!(
                 forced,
                 "shutdown: drain grace expired — force-closed lingering connections"
             );
+        }
+        for task in connections {
+            let _ = task.await;
         }
         tracing::info!("mt-net proxy server stopped");
         self.emit(ProxyEvent::Stopped);
         Ok(())
     }
 
-    /// Abort every tracked in-flight connection task; returns how many
-    /// were still running (aborting a finished task is a documented
-    /// no-op). Completed connections leave dead handles behind; the
-    /// push-side pruning keeps the list bounded.
-    fn abort_lingering_conns(&self) -> usize {
-        let mut conns = self.shared.conns.lock().unwrap_or_else(|p| p.into_inner());
-        let mut forced = 0;
-        conns.retain(|h| {
-            if h.is_finished() {
-                false
-            } else {
-                h.abort();
-                forced += 1;
-                false
-            }
-        });
-        forced
-    }
-
     /// Register a freshly spawned connection task for shutdown tracking.
-    fn track_conn(&self, handle: &tokio::task::JoinHandle<()>) {
+    fn track_conn(&self, handle: JoinHandle<()>) {
         let mut conns = self.shared.conns.lock().unwrap_or_else(|p| p.into_inner());
         if conns.len() >= CONN_TRACK_PRUNE {
             conns.retain(|h| !h.is_finished());
         }
-        conns.push(handle.abort_handle());
+        conns.push(handle);
     }
 
     /// Bind a listener, retrying briefly on failure (S21 P0 fix — see
@@ -805,7 +796,7 @@ impl ProxyServer {
         });
         let (client_rd, client_wr) = tokio::io::split(client);
         let (up_rd, up_wr) = tokio::io::split(upstream);
-        let pump_up = tokio::spawn(pump(
+        let pump_up = pump(
             client_rd,
             up_wr,
             prefix_up,
@@ -813,8 +804,8 @@ impl ProxyServer {
             Arc::clone(&self.shared.up_total),
             link_counter.clone(),
             qos.clone(),
-        ));
-        let pump_down = tokio::spawn(pump(
+        );
+        let pump_down = pump(
             up_rd,
             client_wr,
             Vec::new(),
@@ -822,20 +813,11 @@ impl ProxyServer {
             Arc::clone(&self.shared.down_total),
             link_counter,
             qos,
-        ));
-        // S21 P0 fix: the pumps are DETACHED children of this task — if a
-        // shutdown force-close aborts THIS task, dropping their JoinHandles
-        // would leave them running and keep the socket halves (and the
-        // listener-port local endpoint) open forever. Abort them when this
-        // future dies, whichever way it dies (drop of the guard runs on the
-        // normal path too — aborting a finished task is a no-op).
-        let pumps_guard = AbortPumpsOnDrop(vec![pump_up.abort_handle(), pump_down.abort_handle()]);
-        let (ra, rb) = join_pumps(pump_up, pump_down).await;
-        drop(pumps_guard);
-        for r in [&ra, &rb] {
-            if let Err(e) = r {
-                tracing::trace!(target = %target, link, "tunnel half ended: {e}");
-            }
+        );
+        // The connection task directly owns both halves. Joining that
+        // task on shutdown also guarantees the sockets have been dropped.
+        if let Err(e) = join_pumps(pump_up, pump_down).await {
+            tracing::trace!(target = %target, link, "tunnel half ended: {e}");
         }
         let up = up_count.load(Ordering::Relaxed);
         let down = down_count.load(Ordering::Relaxed);
@@ -903,40 +885,24 @@ fn bump(conn: &AtomicU64, global: &AtomicU64, per_link: Option<&AtomicU64>, n: u
     }
 }
 
-/// S21 P0 fix: abort the tunnel's pump tasks when the owning connection
-/// task dies (see the `pumps_guard` in [`ProxyServer::tunnel`]).
-struct AbortPumpsOnDrop(Vec<tokio::task::AbortHandle>);
-
-impl Drop for AbortPumpsOnDrop {
-    fn drop(&mut self) {
-        for h in &self.0 {
-            h.abort();
-        }
-    }
-}
-
 /// Await both pumps: when the first one finishes with an ERROR, abort the
 /// other; a clean first finish keeps the other relaying until its own EOF.
 async fn join_pumps(
-    a: JoinHandle<std::io::Result<()>>,
-    b: JoinHandle<std::io::Result<()>>,
-) -> (std::io::Result<()>, std::io::Result<()>) {
+    a: impl std::future::Future<Output = std::io::Result<()>>,
+    b: impl std::future::Future<Output = std::io::Result<()>>,
+) -> std::io::Result<()> {
     use futures::future::Either;
-    let (first, other) = match futures::future::select(a, b).await {
-        Either::Left((ra, rest)) => (ra, rest),
-        Either::Right((rb, rest)) => (rb, rest),
-    };
-    let first_failed = matches!(first, Err(_) | Ok(Err(_)));
-    if first_failed {
-        other.abort();
+    futures::pin_mut!(a, b);
+    match futures::future::select(a, b).await {
+        Either::Left((result, rest)) => {
+            result?;
+            rest.await
+        }
+        Either::Right((result, rest)) => {
+            result?;
+            rest.await
+        }
     }
-    let first =
-        first.unwrap_or_else(|e| Err(std::io::Error::other(format!("pump task panicked: {e}"))));
-    let second = match other.await {
-        Ok(r) => r,
-        Err(e) => Err(std::io::Error::other(format!("pump task aborted: {e}"))),
-    };
-    (first, second)
 }
 
 async fn accept_loop(server: Arc<ProxyServer>, listener: TcpListener, kind: InboundKind) {
@@ -983,7 +949,7 @@ async fn accept_loop(server: Arc<ProxyServer>, listener: TcpListener, kind: Inbo
                 });
                 // S21 P0 fix: track the task so a later shutdown can force-
                 // close it (its socket holds a listener-port local endpoint).
-                server.track_conn(&handle);
+                server.track_conn(handle);
             }
             Err(e) => {
                 // Never unwrap-panic a listener (fail-open): log, breathe,

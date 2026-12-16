@@ -607,8 +607,13 @@ fn compression_direction_column<'a>(
 /// frame (S13: the old inner-scrollable bottom card capped the visible
 /// adapter rows at the space left after three stacked cards).
 pub fn status(app: &App) -> Element<'_> {
+    use mt_service::RecoveryPhase;
+
     let s = app.theme.scheme;
-    if let Some(config) = status_empty_state(app, app.status.as_ref()) {
+    let recovery = app.status.as_ref().map(|snapshot| &snapshot.recovery);
+    if let Some(config) = status_empty_state(app, app.status.as_ref())
+        .filter(|_| recovery.is_none_or(|view| view.phase == RecoveryPhase::Idle))
+    {
         let card = container(empty_state(app, config))
             .style(t3::card(s, s.surface_container_low))
             .width(Length::Fill)
@@ -622,6 +627,25 @@ pub fn status(app: &App) -> Element<'_> {
     let ts = app.theme.ts;
 
     let (state, state_bg, state_fg) = match app.status.as_ref().map(|x| x.state) {
+        Some(ServiceState::Connected)
+            if app.status.as_ref().is_some_and(|view| {
+                !view.links.is_empty() && view.links.iter().all(|link| !link.ok)
+            }) =>
+        {
+            (
+                "Recovering links",
+                s.secondary_container,
+                s.on_secondary_container,
+            )
+        }
+        Some(ServiceState::Connected)
+            if app
+                .status
+                .as_ref()
+                .is_some_and(|view| view.links.iter().any(|link| !link.ok)) =>
+        {
+            ("Degraded", s.secondary_container, s.on_secondary_container)
+        }
         Some(ServiceState::Connected) => ("Connected", s.primary_container, s.on_primary_container),
         Some(ServiceState::Connecting) => (
             "Connecting…",
@@ -1200,17 +1224,61 @@ pub fn status(app: &App) -> Element<'_> {
 
     // --- ONE page scrollable below the frame (S13) ---------------------
     let mut below = column![].spacing(12).width(Length::Fill);
+    if let Some(view) = recovery.filter(|view| view.phase != RecoveryPhase::Idle) {
+        let headline = match view.phase {
+            RecoveryPhase::Waiting => format!(
+                "Waiting to retry · next attempt in {} s",
+                view.retry_in_seconds.unwrap_or(0)
+            ),
+            RecoveryPhase::Retrying => "Reconnecting".into(),
+            RecoveryPhase::Exhausted => "Automatic reconnection limit reached".into(),
+            RecoveryPhase::InvalidConfiguration => {
+                "Automatic reconnection stopped: invalid configuration".into()
+            }
+            RecoveryPhase::Idle => String::new(),
+        };
+        let attempt = match view.limit {
+            Some(limit) => format!("Attempts started: {} of {limit}", view.attempts),
+            None => format!("Attempts started: {} (unlimited)", view.attempts),
+        };
+        let mut card = column![section_heading(app, headline), text(attempt)].spacing(8);
+        if let Some(reason) = &view.last_failure {
+            card = card.push(text(reason));
+        }
+        if matches!(view.phase, RecoveryPhase::Waiting | RecoveryPhase::Retrying) {
+            card = card.push(
+                row![
+                    m3_button(
+                        "Retry now",
+                        view.phase == RecoveryPhase::Waiting,
+                        ButtonKind::Tonal,
+                        Message::RetryNow(view.generation),
+                        app
+                    ),
+                    m3_button(
+                        "Cancel automatic reconnection",
+                        true,
+                        ButtonKind::Outlined,
+                        Message::CancelRecovery(view.generation),
+                        app
+                    ),
+                ]
+                .spacing(8),
+            );
+        }
+        below = below.push(
+            container(card)
+                .padding(12)
+                .style(t3::card(s, s.surface_container_low)),
+        );
+    }
     // S19 (review fix): a KILL SWITCH banner when the tunnel FAILED with
     // the switch armed — the state give_up() leaves the machine in.
-    if crate::app::kill_switch_banner_visible(
-        snap.as_ref()
-            .map_or(ServiceState::Disconnected, |s| s.state),
-        app.settings.kill_switch,
-    ) {
+    if recovery.is_some_and(|view| view.system_proxy_blocked) {
         below = below.push(
             container(
                 column![
-                    text("KILL SWITCH ACTIVE — traffic is blocked")
+                    text("KILL SWITCH ACTIVE - system-proxy traffic is blocked")
                         .size(ts.title_s.size)
                         .color(s.on_error_container),
                     text(
@@ -2510,6 +2578,52 @@ pub fn settings(app: &App) -> Element<'_> {
     ]
     .spacing(10);
 
+    let recovery = &app.settings.auto_reconnect;
+    let repair_limits = recovery.validate().is_err();
+    let attempts_value = app
+        .recovery_attempts_draft
+        .clone()
+        .unwrap_or_else(|| recovery.max_attempts.to_string());
+    let interval_value = app
+        .recovery_interval_draft
+        .clone()
+        .unwrap_or_else(|| recovery.interval_seconds.to_string());
+    let mut unlimited = toggler(recovery.unlimited)
+        .label("Unlimited retries")
+        .style(t3::switch(s));
+    let mut attempts = text_input("1–999", &attempts_value).width(100);
+    let mut interval = text_input("1–3600", &interval_value).width(100);
+    if recovery.enabled {
+        unlimited = unlimited.on_toggle(Message::AutoReconnectUnlimited);
+    }
+    if recovery.enabled || repair_limits {
+        interval = interval.on_input(Message::AutoReconnectIntervalEdited);
+    }
+    if (recovery.enabled && !recovery.unlimited) || repair_limits {
+        attempts = attempts.on_input(Message::AutoReconnectAttemptsEdited);
+    }
+    let automatic_reconnection = column![
+        section_heading(app, "Connection · Automatic Reconnection"),
+        toggler(recovery.enabled)
+            .label("Reconnect after an unexpected loss")
+            .on_toggle(Message::AutoReconnectToggled)
+            .style(t3::switch(s)),
+        unlimited,
+        row![text("Maximum attempts"), attempts].spacing(8),
+        row![text("Retry interval (seconds)"), interval].spacing(8),
+        row![
+            m3_button(
+                "Save retry limits",
+                (recovery.enabled || repair_limits)
+                    && (app.recovery_attempts_draft.is_some() || app.recovery_interval_draft.is_some()),
+                ButtonKind::Tonal,
+                Message::AutoReconnectSaveLimits,
+                app
+            ),
+            help_icon("An attempt counts when it starts. The interval runs after a failure ends. Link and carrier repairs do not use attempts. Unlimited retries can still be cancelled.", app),
+        ].spacing(8),
+    ].spacing(10);
+
     // Network card ---------------------------------------------------------
     let network = column![
         section_heading(app, "Network"),
@@ -3659,6 +3773,10 @@ pub fn settings(app: &App) -> Element<'_> {
 
     let mut col = column![
         container(appearance)
+            .padding(16)
+            .style(t3::card(s, s.surface_container_low))
+            .width(Length::Fill),
+        container(automatic_reconnection)
             .padding(16)
             .style(t3::card(s, s.surface_container_low))
             .width(Length::Fill),

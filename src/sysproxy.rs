@@ -206,6 +206,11 @@ fn snapshot_path(state_dir: &Path) -> std::path::PathBuf {
     state_dir.join(SNAPSHOT_FILE)
 }
 
+#[cfg(all(windows, not(test)))]
+pub(crate) fn has_snapshot(state_dir: &Path) -> bool {
+    snapshot_path(state_dir).is_file()
+}
+
 /// Serialize + write the snapshot to `state_dir/sysproxy.json` with
 /// keep-first semantics: an existing snapshot is NEVER overwritten (the
 /// first saved state is the one `restore` must return to, e.g. after a

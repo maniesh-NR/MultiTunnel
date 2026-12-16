@@ -503,6 +503,13 @@ impl ManagedEngine {
     /// Make sure a child is up and return its private loopback SOCKS
     /// address. This is the respawn-episode driver (see module docs).
     pub async fn ensure_alive(&self) -> anyhow::Result<SocketAddr> {
+        let bind_broken = lock(&self.inner.state).bind_broken;
+        if !bind_broken {
+            if let Some(addr) = self.inner.child_addr_if_alive() {
+                return Ok(addr);
+            }
+        }
+        let _episode = self.inner.spawn_lock.lock().await;
         // S24 (issue #4): a tripped bind-broken flag forces the respawn
         // episode even though the child process is technically alive —
         // the pinned source address is stale (WSAEADDRNOTAVAIL stream in
@@ -516,10 +523,6 @@ impl ManagedEngine {
             );
             self.inner.kill_and_clear();
         }
-        if let Some(addr) = self.inner.child_addr_if_alive() {
-            return Ok(addr);
-        }
-        let _episode = self.inner.spawn_lock.lock().await;
         // Re-check: a concurrent connect may have finished the respawn.
         if let Some(addr) = self.inner.child_addr_if_alive() {
             return Ok(addr);
@@ -555,6 +558,9 @@ impl ManagedEngine {
                 tracing::debug!(tag, "respawn attempt {attempt} after {delay:?}");
                 sleep(delay).await;
             }
+            // A missing source isn't a failed engine spawn and must not
+            // exhaust the sticky respawn budget while DHCP is unavailable.
+            self.inner.refresh_bind()?;
             match self.inner.spawn_cycle().await {
                 Ok(addr) => return Ok(addr),
                 Err(e) => {
@@ -576,30 +582,20 @@ impl EngineInner {
 
     /// S24 (issue #4): re-resolve the pinned bind address from the live
     /// source (called once per spawn cycle, BEFORE the config is written).
-    /// `None` from the source = the adapter is gone / has no IPv4: the
-    /// engine dials UNPINNED with a warning — strictly better than dialing
-    /// from an address that is no longer assigned (the stale pin is what
-    /// produced the WSAEADDRNOTAVAIL blackhole in the first place).
-    fn refresh_bind(&self) {
+    /// An unavailable source is a recoverable failure, not permission
+    /// to dial over a different interface.
+    fn refresh_bind(&self) -> anyhow::Result<()> {
         let Some(source) = &self.bind_source else {
-            return;
+            return Ok(());
         };
         let current = source.current_bind();
+        anyhow::ensure!(current.is_some(), "selected adapter has no usable IPv4");
         let mut bind = lock(&self.bind);
-        if *bind == current {
-            return;
+        if *bind != current {
+            tracing::info!(tag = self.tag(), "effective source bind changed");
+            *bind = current;
         }
-        match &current {
-            Some(ip) => tracing::info!(
-                tag = self.tag(),
-                "effective sendThrough moved -> {ip}; next config uses it"
-            ),
-            None => tracing::warn!(
-                tag = self.tag(),
-                "adapter for the pinned bind is gone or has no IPv4; dialing unpinned"
-            ),
-        }
-        *bind = current;
+        Ok(())
     }
 
     /// The spec AS EFFECTIVELY CONFIGURED: the frozen endpoint identity
@@ -692,10 +688,6 @@ impl EngineInner {
     /// One respawn attempt: resolve the command, then try the full spawn
     /// up to twice with a FRESH port each time (bind-race retry).
     async fn spawn_cycle(&self) -> anyhow::Result<SocketAddr> {
-        // S24 (issue #4): refresh the pinned bind FIRST — every spawn
-        // regenerates the config from the CURRENT effective bind, so a
-        // tether re-address heals at the next respawn.
-        self.refresh_bind();
         lock(&self.state).spawned_once = true;
         let command = self.resolve_command().await?;
         let tag = self.tag();
