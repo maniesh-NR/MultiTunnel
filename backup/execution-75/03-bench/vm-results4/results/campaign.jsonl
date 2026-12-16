@@ -1,8 +1,0 @@
-{"image": "ghcr.io/flaresolverr/flaresolverr:v3.5.2", "pull_s": 21.8, "size": "1.07GB", "rc": 0, "err_tail": "", "candidate": "flaresolverr", "phase": "pull", "ts": 1797221032.9694486, "disk_free": "/dev/root        28G   20G  8.1G  72% /"}
-{"cold_start_s": 150.0, "health_code": "200", "candidate": "flaresolverr", "phase": "start", "ts": 1797221188.3249106, "disk_free": "/dev/root        28G   20G  8.1G  72% /"}
-{"rc": 124, "stdout_tail": "", "stderr_tail": "TIMEOUT after 2400s", "candidate": "flaresolverr", "phase": "bench", "ts": 1797223604.7530916, "disk_free": "/dev/root        28G   20G  8.1G  72% /"}
-{"restart_s": null, "health_code": "timeout", "bench_rc": 0, "candidate": "flaresolverr", "phase": "recovery", "ts": 1797224022.2535787, "disk_free": "/dev/root        28G   20G  8.1G  72% /"}
-{"stats": "168.7MiB / 700MiB|1.92%", "candidate": "flaresolverr", "phase": "final_stats", "ts": 1797224024.8767982, "disk_free": "/dev/root        28G   20G  8.1G  72% /"}
-{"candidate": "flaresolverr", "phase": "done", "ts": 1797224053.4966238, "disk_free": "/dev/root        28G   19G  9.1G  68% /"}
-{"image": "ghcr.io/thephaseless/byparr:latest", "pull_s": 627.9, "size": "3.62GB", "rc": 0, "err_tail": "", "candidate": "byparr", "phase": "pull", "ts": 1797224687.2730367, "disk_free": "/dev/root        28G   23G  5.8G  80% /"}
-{"cold_start_s": 40.8, "health_code": "301", "candidate": "byparr", "phase": "start", "ts": 1797224747.2813866, "disk_free": "/dev/root        28G   23G  5.7G  80% /"}

@@ -1,0 +1,8 @@
+{
+  "name": "scrapling",
+  "kind": "scrapling-wrap",
+  "base": "http://127.0.0.1:28198",
+  "pidfile": "/home/maniesh93/e75-bench/scrapling.pid",
+  "fixture_host": "127.0.0.1",
+  "timeout_s": 30
+}
