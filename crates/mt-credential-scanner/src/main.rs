@@ -34,8 +34,11 @@ struct Finding {
     file: String,
     pattern: String,
     description: String,
+    /// Redacted placeholder; never contains credential material.
     match_preview: String,
     line: usize,
+    /// Byte span of the matched region used for priority-based dedup.
+    span: (usize, usize),
 }
 
 fn main() -> Result<()> {
@@ -104,23 +107,31 @@ fn is_binary(content: &[u8]) -> bool {
 }
 
 fn scan_content(content: &str, file: &Path, patterns: &[(String, Regex, String)], whitelist: &[String]) -> Vec<Finding> {
-    let mut findings = Vec::new();
+    let mut findings: Vec<Finding> = Vec::new();
     let file_str = file.to_string_lossy().to_string();
 
+    // Patterns are ordered specific -> generic. Keep the higher-priority
+    // (earlier) match and drop any lower-priority match whose span overlaps it.
     for (name, regex, desc) in patterns {
         for mat in regex.find_iter(content) {
             let matched = mat.as_str();
             if whitelist.iter().any(|w| matched.contains(w)) {
                 continue;
             }
-            let line = content[..mat.start()].matches('\n').count() + 1;
-            let preview = matched.chars().take(80).collect::<String>() + if matched.len() > 80 { "..." } else { "" };
+            let (start, end) = (mat.start(), mat.end());
+            if findings.iter().any(|f| f.span.0 < end && start < f.span.1) {
+                continue;
+            }
+            let line = content[..start].matches('\n').count() + 1;
+            // Never print matched values — credential material must not reach output.
+            let preview = format!("REDACTED ({} chars)", matched.chars().count());
             findings.push(Finding {
                 file: file_str.clone(),
                 pattern: name.clone(),
                 description: desc.clone(),
                 match_preview: preview,
                 line,
+                span: (start, end),
             });
         }
     }
@@ -179,8 +190,8 @@ fn collect_files(args: &Args) -> Result<Vec<PathBuf>> {
 fn build_patterns() -> Vec<(String, Regex, String)> {
     vec![
         ("VLESS_URI".into(), Regex::new(r"vless://[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}@").unwrap(), "VLESS URI containing authentication UUID".into()),
-        ("REALITY_PRIVATE_KEY".into(), Regex::new(r#"(?i)(?:private\s*key|privkey|privatekey)["\s:=]+[A-Za-z0-9_-]{43,44}"#).unwrap(), "REALITY private key (base64url)".into()),
-        ("REALITY_PUBLIC_KEY".into(), Regex::new(r#"(?i)(?:public\s*key|pubkey|publickey|pbk)["\s:=]+[A-Za-z0-9_-]{43,44}"#).unwrap(), "REALITY public key (base64url)".into()),
+        ("REALITY_PRIVATE_KEY".into(), Regex::new(r#"(?i)(?:private[_\- ]*key|privkey|privatekey)["\s:=]+[A-Za-z0-9_-]{43,44}"#).unwrap(), "REALITY private key (base64url)".into()),
+        ("REALITY_PUBLIC_KEY".into(), Regex::new(r#"(?i)(?:public[_\- ]*key|pubkey|publickey|pbk)["\s:=]+[A-Za-z0-9_-]{43,44}"#).unwrap(), "REALITY public key (base64url)".into()),
         ("SHORT_ID".into(), Regex::new(r#"(?i)(?:short[_-]?id|sid)["\s:=]+[0-9a-fA-F]{8,16}"#).unwrap(), "REALITY short ID".into()),
         ("SNI".into(), Regex::new(r#"(?i)(?:sni|server[_-]?name)["\s:=]+[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}"#).unwrap(), "SNI/domain for REALITY".into()),
         ("VLESS_PROFILE_JSON".into(), Regex::new(r#"(?i)"(?:uuid|id|identity)"\s*:\s*"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}""#).unwrap(), "VLESS profile with UUID in JSON".into()),
