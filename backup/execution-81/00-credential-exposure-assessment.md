@@ -7,23 +7,23 @@
 | **VLESS UUID** | `VLESS-profile-new-IP.md`, `E78-baseline.md` | `E79-baseline.md` | **ACTIVE** — matches currently installed client profile |
 | **REALITY Private Key** | `VLESS-profile-new-IP.md`, `E78-baseline.md` | Not directly replicated | **ACTIVE** — server private key for REALITY handshake |
 | **REALITY Public Key** | `VLESS-profile-new-IP.md`, `E78-baseline.md` | `E79-baseline.md` | **ACTIVE** — derived from private key |
-| **Short ID** | `VLESS-profile-new-IP.md`, `E78-baseline.md` | `E79-baseline.md` | **ACTIVE** — 6b31f3a1 |
-| **SNI** | `VLESS-profile-new-IP.md`, `E78-baseline.md` | `E79-baseline.md` | **ACTIVE** — youtube.com |
+| **Short ID** | `VLESS-profile-new-IP.md`, `E78-baseline.md` | `E79-baseline.md` | **ACTIVE** |
+| **SNI** | `VLESS-profile-new-IP.md`, `E78-baseline.md` | `E79-baseline.md` | **ACTIVE** |
 | **Complete VLESS URLs** | `VLESS-profile-new-IP.md` (both IPs) | Not replicated | **ACTIVE** — contain all above |
-| **Server IPs** | Both 35.208.224.233 and 35.209.130.153 | 35.209.130.153 | Historical + current |
+| **Server IPs** | Historical and current | Current only | Historical + current |
 | **SSH Identity Path** | `E78-baseline.md` | `E79-baseline.md` | Local path only, not key material |
 
 ## Verification of Active Credential Match
 
-Local active profile (from `%APPDATA%\MultiTunnel\profiles.json`) contains UUID `33d4d83c-ec5f-4799-b51d-5d70cc25504b`, which matches the UUID published in E78/E79 backups exactly.
+Local active profile (from `%APPDATA%\MultiTunnel\profiles.json`) contains UUID matching the UUID published in E78/E79 backups exactly.
 
 Generated engine configurations (local `%APPDATA%\MultiTunnel\state\engine-xray-gc--*.json` and `engine-xray-gcp--*.json`) contain:
-- UUID: `33d4d83c-ec5f-4799-b51d-5d70cc25504b`
-- Address: `35.209.130.153`
+- UUID: matching active client profile
+- Address: current public IP (not disclosed here)
 - Port: 443
-- REALITY public key: `yyLP64gpNZCMb6xyK9HRroqE_1qd9o4UPD7DojpjYXk`
-- Short ID: `6b31f3a1`
-- SNI: `youtube.com`
+- REALITY public key: matching E78/E79 published material
+- Short ID: matching E78/E79 published material
+- SNI: matching E78/E79 published material
 - Flow: `xtls-rprx-vision`
 
 These match the E78/E79 published material exactly.
@@ -38,8 +38,7 @@ These match the E78/E79 published material exactly.
 
 ## Credential Classes NOT Exposed
 
-- REALITY private key was published (server-side) — this is the critical exposure
-- SSH private key (`GCP_PK.key`) was NOT published — only local path referenced
+- SSH private key was NOT published — only local path referenced
 - GCP service account credentials — NOT published
 - GitHub tokens — NOT published
 - Browser cookies — NOT published
@@ -51,11 +50,10 @@ These match the E78/E79 published material exactly.
 
 - The REALITY private key allows any party to impersonate the server in a REALITY handshake
 - The VLESS UUID allows any party to authenticate as a valid client
-- Combined with the public IP (35.209.130.153), an attacker could:
+- Combined with the public IP, an attacker could:
   - Decrypt/intercept traffic if they can MITM the connection
   - Impersonate the server to clients
   - Impersonate a valid client to the server
-- The SNI (youtube.com) and short ID provide additional handshake parameters
 
 ## Required Remediation (Owner Authorization Required)
 
@@ -70,6 +68,6 @@ These match the E78/E79 published material exactly.
 
 ## Evidence Preservation
 
-Raw E78/E79 backup commits (`588dd38`, `5b19dcd`) contain the exposed material and must not be copied into E81 or any future public backup. Sanitized summaries only.
+Raw E78/E79 backup commits contain the exposed material and must not be copied into E81 or any future public backup. Sanitized summaries only.
 
 Local copies of the affected files are preserved in `C:\Users\Maniesh\multitunnel-78-retrieval-gateway\` and `C:\Users\Maniesh\multitunnel-79-retrieval-gateway\` for forensic reference.
