@@ -53,6 +53,7 @@ pub fn sink(
             sequence: 0,
             elapsed_ms: e.elapsed_ms,
             app: None,
+            attribution: mt_service::activity::Attribution::Unknown,
             host: e.host,
             port: e.port,
             protocol: e.protocol,
@@ -161,8 +162,10 @@ mod windows {
         let words = if client.is_ipv6() { 14 } else { 6 };
         let ipv6 = |a: &[u32]| {
             let mut ip = [0; 16];
-            for (dst, w) in ip.chunks_exact_mut(4).zip(a) {
-                dst.copy_from_slice(&w.to_ne_bytes())
+            for i in 0..4 {
+                let dst = &mut ip[i * 4..i * 4 + 4];
+                let w = a[i];
+                dst.copy_from_slice(&w.to_ne_bytes());
             }
             IpAddr::from(ip)
         };
