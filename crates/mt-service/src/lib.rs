@@ -1426,6 +1426,7 @@ impl Default for SettingsView {
     }
 }
 
+pub mod activity;
 /// Live events pushed to the GUI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ServiceEvent {
@@ -1440,6 +1441,10 @@ pub enum ServiceEvent {
 /// `RealService`, mt-app's `MockService`.
 #[async_trait::async_trait]
 pub trait MtService: Send + Sync {
+    fn activity(&self, _version: u64) -> Option<activity::Snapshot> {
+        None
+    }
+    fn clear_activity(&self) {}
     async fn status(&self) -> StatusSnapshot;
     async fn connect(&self);
     async fn disconnect(&self);

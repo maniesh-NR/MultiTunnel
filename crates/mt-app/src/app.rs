@@ -253,6 +253,7 @@ pub struct SmokeReport {
 /// Every mutation the GUI can perform.
 #[derive(Debug, Clone)]
 pub enum Message {
+    Activity(crate::explorer::Control),
     /// Periodic refresh tick (1 s subscription).
     Tick,
     /// Settings viewport movement observed by the mock capture rig.
@@ -395,6 +396,9 @@ pub enum Message {
     AdaptersReverted,
     /// Re-enumerate adapters from the OS.
     AdaptersRefresh,
+    AdaptersRefreshed(Vec<mt_service::AdapterView>),
+    AdapterHelp,
+    CompressionDetails,
     // --- S9: Status screen (server picker, exit probe) ---
     /// Server picked in the Status dropdown (set active + reconnect).
     StatusServerPicked(String),
@@ -797,6 +801,9 @@ async fn persist_replacement_port(
 
 /// The GUI view model.
 pub struct App {
+    pub adapter_help: bool,
+    pub compression_details: bool,
+    pub(crate) explorer: crate::explorer::Explorer,
     /// The service backend (mock in standalone builds; real in wave 3).
     pub service: Arc<dyn MtService>,
     /// Broadcast receiver bridged into the events subscription (guarded so
@@ -1096,6 +1103,9 @@ impl App {
             tray_icon: crate::tray::TrayIcon::Mono,
             // S17
             logs_autoscroll: true,
+            adapter_help: false,
+            compression_details: false,
+            explorer: Default::default(),
             // S18
             sys_dark,
             sys_poll: 0,
@@ -1500,7 +1510,11 @@ impl App {
     /// The MVU update function (wired into `iced::application`).
     pub fn update(&mut self, message: Message) -> iced::Task<Message> {
         match message {
+            Message::Activity(c) => return self.explorer.update(c, self.service.as_ref()),
             Message::Tick => {
+                if self.screen == Screen::Logs && self.explorer.visible {
+                    self.explorer.refresh(self.service.as_ref());
+                }
                 self.pump_events();
                 // S18: System mode follows the OS — re-check the preference
                 // every few ticks (cheap on Windows: one registry read; the
@@ -1548,6 +1562,7 @@ impl App {
                     ) {
                         // New session (or none): fresh graph, stale probe gone.
                         self.rate_history.clear();
+                        self.throughput = None;
                         self.adapter_rates.clear();
                         self.link_last_bytes.clear();
                         self.session_bytes = (0, 0);
@@ -1589,6 +1604,9 @@ impl App {
                 }
             },
             Message::Screen(s) => {
+                if s != Screen::Logs {
+                    self.explorer.hide();
+                }
                 self.screen = s;
                 return match s {
                     Screen::Servers => self.load_profiles(),
@@ -2353,9 +2371,37 @@ impl App {
                 sort_adapter_rows(&mut self.adapters, &self.settings.bonded_adapters);
                 self.adapters_status = None;
             }
+            Message::AdapterHelp => self.adapter_help = !self.adapter_help,
+            Message::CompressionDetails => self.compression_details = !self.compression_details,
+            Message::AdaptersRefreshed(views) => {
+                let order: Vec<_> = self
+                    .adapters
+                    .iter()
+                    .filter(|r| r.selected)
+                    .map(|r| r.view.id.clone())
+                    .collect();
+                let mut rows: Vec<_> = views
+                    .into_iter()
+                    .map(|view| {
+                        let old = self.adapters.iter().find(|r| r.view.id == view.id);
+                        AdapterRow {
+                            selected: old.map_or(view.selected, |r| r.selected),
+                            expanded: old.is_some_and(|r| r.expanded),
+                            view,
+                        }
+                    })
+                    .collect();
+                sort_adapter_rows(&mut rows, &order);
+                self.adapters = rows;
+                self.adapters_status = None;
+            }
             Message::AdaptersRefresh => {
                 self.adapters_status = Some("refreshing…".to_string());
-                return self.load_adapters();
+                let svc = self.service.clone();
+                return iced::Task::perform(
+                    async move { svc.adapters().await },
+                    Message::AdaptersRefreshed,
+                );
             }
             Message::StatusServerPicked(tag) => {
                 let Some(profile) = self.profiles.iter().find(|p| p.tag == tag).cloned() else {

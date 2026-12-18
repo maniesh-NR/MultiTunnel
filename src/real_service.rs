@@ -913,6 +913,7 @@ impl Recovery {
 /// Shared service state. Every field is either atomic or behind a
 /// poison-tolerant std lock; no lock is ever held across an await.
 struct Core {
+    activity: Arc<Mutex<mt_service::activity::History>>,
     paths: ServicePaths,
     factory: Arc<dyn LinkFactory>,
     /// S9: engine loglevel cell shared with the production factory
@@ -1292,6 +1293,7 @@ impl RealService {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let svc = Self {
             core: Arc::new(Core {
+                activity: Default::default(),
                 paths,
                 factory,
                 engine_log_level: Arc::new(RwLock::new(None)),
@@ -1666,6 +1668,10 @@ impl RealService {
 
         let server = Arc::new(
             ProxyServer::new(socks, http, links.clone(), router, policy)
+                .with_activity(crate::activity::sink(
+                    self.core.activity.clone(),
+                    generation.wrapping_add(1),
+                ))
                 .with_probe_target(probe_target.clone())
                 // E69: per-listener connection cap from settings
                 // (0 = unlimited, the historical behavior).
@@ -2150,8 +2156,8 @@ async fn handle_proxy_event(core: &Core, ev: ProxyEvent) {
     match ev {
         ProxyEvent::Started => core.emit(ServiceEvent::LogLine("proxy server started".into())),
         ProxyEvent::Stopped => core.emit(ServiceEvent::LogLine("proxy server stopped".into())),
-        ProxyEvent::ConnOpened { target, link } => {
-            core.emit(ServiceEvent::LogLine(format!("conn {target} via {link}")))
+        ProxyEvent::ConnOpened { .. } => {
+            core.emit(ServiceEvent::LogLine("Connection opened".into()))
         }
         ProxyEvent::ConnClosed {
             link,
@@ -2399,6 +2405,15 @@ pub fn fmt_utc(t: SystemTime) -> String {
 
 #[async_trait::async_trait]
 impl MtService for RealService {
+    fn activity(&self, version: u64) -> Option<mt_service::activity::Snapshot> {
+        let current = lock(&self.core.session).as_ref().map(|s| s.generation);
+        let mut history = lock(&self.core.activity);
+        history.set_current(current);
+        history.snapshot(version)
+    }
+    fn clear_activity(&self) {
+        lock(&self.core.activity).clear();
+    }
     async fn status(&self) -> StatusSnapshot {
         let sequence = self.core.status_sequence.fetch_add(1, Ordering::Relaxed);
         let (state, mut recovery) = {

@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 #[derive(Parser, Debug)]
-#[command(name = "mt-credential-scanner", about = "MultiTunnel credential scanner")]
+#[command(
+    name = "mt-credential-scanner",
+    about = "MultiTunnel credential scanner"
+)]
 struct Args {
     /// Paths to scan (default: current directory)
     #[arg(value_name = "PATH")]
@@ -54,7 +57,11 @@ fn main() -> Result<()> {
     for file in files {
         let bytes = fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
         if bytes.len() > 1_048_576 {
-            eprintln!("WARNING: Skipping large file ({} KB): {}", bytes.len() / 1024, file.display());
+            eprintln!(
+                "WARNING: Skipping large file ({} KB): {}",
+                bytes.len() / 1024,
+                file.display()
+            );
             continue;
         }
         if is_binary(&bytes) {
@@ -70,7 +77,10 @@ fn main() -> Result<()> {
             if args.verbose {
                 eprintln!("Findings in {}:", file.display());
                 for f in &findings {
-                    eprintln!("  {}:{}: {} - {}", f.file, f.line, f.pattern, f.match_preview);
+                    eprintln!(
+                        "  {}:{}: {} - {}",
+                        f.file, f.line, f.pattern, f.match_preview
+                    );
                 }
             }
             all_findings.extend(findings);
@@ -82,7 +92,11 @@ fn main() -> Result<()> {
     }
 
     if !all_findings.is_empty() {
-        eprintln!("CREDENTIAL SCAN FAILED: {} potential credential(s) detected in {} scanned file(s).", all_findings.len(), scanned);
+        eprintln!(
+            "CREDENTIAL SCAN FAILED: {} potential credential(s) detected in {} scanned file(s).",
+            all_findings.len(),
+            scanned
+        );
         for f in &all_findings {
             eprintln!("{}:{}: {} - {}", f.file, f.line, f.pattern, f.match_preview);
         }
@@ -92,7 +106,10 @@ fn main() -> Result<()> {
         eprintln!("  3. Add synthetic test values to whitelist if needed");
         std::process::exit(1);
     } else {
-        println!("Credential scan passed: {} file(s) scanned, no credentials detected.", scanned);
+        println!(
+            "Credential scan passed: {} file(s) scanned, no credentials detected.",
+            scanned
+        );
     }
     Ok(())
 }
@@ -106,7 +123,12 @@ fn is_binary(content: &[u8]) -> bool {
     (non_ascii as f64 / content.len() as f64) > 0.3
 }
 
-fn scan_content(content: &str, file: &Path, patterns: &[(String, Regex, String)], whitelist: &[String]) -> Vec<Finding> {
+fn scan_content(
+    content: &str,
+    file: &Path,
+    patterns: &[(String, Regex, String)],
+    whitelist: &[String],
+) -> Vec<Finding> {
     let mut findings: Vec<Finding> = Vec::new();
     let file_str = file.to_string_lossy().to_string();
 
@@ -147,7 +169,10 @@ fn collect_files(args: &Args) -> Result<Vec<PathBuf>> {
             .output()
             .context("running git diff --cached --name-only")?;
         if !output.status.success() {
-            anyhow::bail!("git diff failed: {}", String::from_utf8_lossy(&output.stderr));
+            anyhow::bail!(
+                "git diff failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
         for line in String::from_utf8_lossy(&output.stdout).lines() {
             let path = PathBuf::from(line.trim());
@@ -176,7 +201,10 @@ fn collect_files(args: &Args) -> Result<Vec<PathBuf>> {
     }
 
     // Filter out binary files by extension
-    let binary_exts = ["zip", "exe", "dll", "so", "bin", "pdf", "png", "jpg", "jpeg", "gif", "ico", "woff", "woff2", "ttf", "eot"];
+    let binary_exts = [
+        "zip", "exe", "dll", "so", "bin", "pdf", "png", "jpg", "jpeg", "gif", "ico", "woff",
+        "woff2", "ttf", "eot",
+    ];
     files.retain(|f| {
         f.extension()
             .and_then(|e| e.to_str())
@@ -277,7 +305,8 @@ mod tests {
     fn test_ssh_key_detection() {
         let patterns = build_patterns();
         let whitelist = build_whitelist();
-        let content = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ==";
+        let content =
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ==";
         let findings = scan_content(content, Path::new("test.txt"), &patterns, &whitelist);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].pattern, "SSH_PRIVATE_KEY");
