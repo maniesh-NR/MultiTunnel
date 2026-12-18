@@ -3368,6 +3368,8 @@ impl App {
         let base = iced::widget::container(iced::widget::column![
             titlebar,
             iced::widget::row![rail, content]
+                .width(iced::Length::Fill)
+                .height(iced::Length::Fill)
         ])
         .style(crate::theme::page(s))
         .width(iced::Length::Fill)

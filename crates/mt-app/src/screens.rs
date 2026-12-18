@@ -146,40 +146,40 @@ pub mod empty_states {
 
     /// No adapters configured (Status screen - compact version).
     pub fn no_adapters_status() -> EmptyStateConfig {
-        EmptyStateConfig::no_items("🔌", "No adapters configured")
+        EmptyStateConfig::no_items("○", "No adapters configured")
             .with_hint("Add an adapter in the Adapters screen to begin tunneling")
     }
 
     /// No adapters configured (Adapters screen - full version).
     pub fn no_adapters() -> EmptyStateConfig {
-        EmptyStateConfig::no_items("🔌", "No adapters configured")
+        EmptyStateConfig::no_items("○", "No adapters configured")
             .with_hint("Add an adapter to start routing traffic through tunnels")
             .with_action("Add adapter", Message::Screen(Screen::Adapters))
     }
 
     /// No servers configured (Servers screen).
     pub fn no_servers() -> EmptyStateConfig {
-        EmptyStateConfig::no_items("🌐", "No servers yet")
+        EmptyStateConfig::no_items("○", "No servers yet")
             .with_hint("Paste a share link or import a config to add a server")
             .with_action("Add server", Message::Screen(Screen::Servers))
     }
 
     /// No routing rules configured (Routing screen).
     pub fn no_rules() -> EmptyStateConfig {
-        EmptyStateConfig::no_items("📋", "No routing rules")
+        EmptyStateConfig::no_items("○", "No routing rules")
             .with_hint("All traffic falls through to the default action")
             .with_action("Add rule", Message::Screen(Screen::Routing))
     }
 
     /// No log events (Logs screen).
     pub fn no_logs() -> EmptyStateConfig {
-        EmptyStateConfig::no_items("📝", "Waiting for events")
+        EmptyStateConfig::no_items("○", "Waiting for events")
             .with_hint("Log entries will appear here as tunnels connect and traffic flows")
     }
 
     /// No log events matching filter (Logs screen).
     pub fn no_logs_filtered() -> EmptyStateConfig {
-        EmptyStateConfig::no_items("🔍", "No matching log lines")
+        EmptyStateConfig::no_items("○", "No matching log lines")
             .with_hint("Adjust the log level filter to see more entries")
     }
 }
@@ -207,7 +207,14 @@ pub fn titlebar(app: &App) -> Element<'_> {
         .color(s.on_surface_variant);
     // S17: the release version rides next to the name — the same number
     // the release zip carries (workspace-inherited CARGO_PKG_VERSION).
-    let version = metadata_text(app, format!("v{}", crate::app::app_version()));
+    let version = metadata_text(
+        app,
+        if compact(app) {
+            String::new()
+        } else {
+            format!("v{}", crate::app::app_version())
+        },
+    );
     let identity = row![logo, title]
         .spacing(10)
         .align_y(iced::Alignment::Center);
@@ -226,15 +233,43 @@ pub fn titlebar(app: &App) -> Element<'_> {
             .size(ts.label_m.size)
             .color(traffic(s).up),
     ]
-    .spacing(10)
+    .spacing(if compact(app) { 6.0 } else { 10.0 })
     .align_y(iced::Alignment::Center);
+    // E85: ONE row (identity · spacer · speeds · controls) inside the
+    // drag area. The previous two-row structure (a Fill-width drag area
+    // beside a fixed controls row) measured the Fill segment at full
+    // window width and pushed the controls — and, via the root column,
+    // every screen beneath — off the right edge. Buttons still capture
+    // their own presses first (child-before-parent, as the title menu
+    // overlay relies on), so control clicks never start a drag.
+    let ctl_pad = if compact(app) { 10.0 } else { 14.0 };
+    let make_ctl = |label: &str, msg: Message| {
+        button(text(label.to_string()).size(ts.headline_s.size))
+            .style(t3::text_button(s))
+            .padding(Padding::new(0.0).left(ctl_pad).right(ctl_pad))
+            .height(Length::Fill)
+            .on_press(msg)
+    };
+    let max_glyph = if app.window_maximized { "▣" } else { "□" };
+    let controls = row![
+        make_ctl("—", Message::TitleMinimize),
+        make_ctl(max_glyph, Message::TitleMaximize),
+        make_ctl("×", Message::TitleClose),
+    ]
+    .height(Length::Fill);
     // The whole strip (minus the buttons — inner widgets capture first)
     // drags the window; a fast second press maximizes; a RIGHT press
     // opens the window menu (S16). The speeds cluster is plain text —
     // it drags like the rest of the strip.
-    let strip = row![identity, horizontal_space().width(Length::Fill), speeds,]
-        .align_y(iced::Alignment::Center)
-        .width(Length::Fill);
+    let strip = row![
+        identity,
+        horizontal_space().width(Length::Fill),
+        speeds,
+        controls,
+    ]
+    .align_y(iced::Alignment::Center)
+    .width(Length::Fill)
+    .height(Length::Fill);
     let drag = mouse_area(
         container(strip)
             .width(Length::Fill)
@@ -247,21 +282,7 @@ pub fn titlebar(app: &App) -> Element<'_> {
     )
     .on_press(Message::TitleDrag)
     .on_right_press(Message::TitleContext);
-    let make_ctl = |label: &str, msg: Message| {
-        button(text(label.to_string()).size(ts.headline_s.size))
-            .style(t3::text_button(s))
-            .padding(Padding::new(0.0).left(14.0).right(14.0))
-            .height(Length::Fill)
-            .on_press(msg)
-    };
-    let max_glyph = if app.window_maximized { "▣" } else { "□" };
-    let controls = row![
-        make_ctl("—", Message::TitleMinimize),
-        make_ctl(max_glyph, Message::TitleMaximize),
-        make_ctl("×", Message::TitleClose),
-    ]
-    .height(Length::Fill);
-    container(row![drag, controls].height(Length::Fill))
+    container(drag)
         .height(Length::Fixed(40.0))
         .width(Length::Fill)
         .into()
@@ -410,7 +431,6 @@ fn scaffold_fixed<'a>(app: &'a App, title: &'a str, body: Element<'a>) -> Elemen
     container(content)
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_x(iced::Alignment::Center)
         .into()
 }
 
@@ -420,13 +440,9 @@ fn scaffold<'a>(app: &'a App, title: &'a str, body: Element<'a>) -> Element<'a> 
         .spacing(16)
         .width(Length::Fill);
     let content = container(inner).padding(gutter(app)).width(Length::Fill);
-    let viewport = scrollable(
-        container(content)
-            .width(Length::Fill)
-            .align_x(iced::Alignment::Center),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill);
+    let viewport = scrollable(container(content).width(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill);
     #[cfg(feature = "mock")]
     let viewport = if app.flags.mock_diagnostics && app.screen == Screen::Settings {
         viewport.on_scroll(|view| Message::MockSettingsScrolled(view.absolute_offset().y))
@@ -505,7 +521,7 @@ pub(crate) fn status_empty_state(
             status.state == ServiceState::Disconnected && status.links.is_empty()
         }))
     .then(|| {
-        EmptyStateConfig::no_items("⊘", "No network adapters available")
+        EmptyStateConfig::no_items("○", "No network adapters available")
             .with_hint("Connect a network adapter, then open Adapters to refresh the list.")
             .with_action("Open Adapters", Message::Screen(Screen::Adapters))
     })
@@ -738,6 +754,18 @@ pub fn status(app: &App) -> Element<'_> {
         Some(ServiceState::Connecting) => "cancel connection",
         _ => "connect",
     };
+    // E85 responsive frame: below 1100 logical px the graph stacks under
+    // the controls instead of squeezing beside them. Widths stay
+    // layout-driven (Fill) so this adapts to the real layout viewport at
+    // any DPI/scale factor; the parent chain (root row, scaffolds, head
+    // column) is all explicitly Fill-bounded.
+    let win_w = app.window_size.map_or(1080.0, |z| z.width);
+    let narrow_frame = win_w < 1100.0;
+    let left_w = if narrow_frame {
+        Length::Fill
+    } else {
+        Length::Fixed(STATUS_FRAME_LEFT_WIDTH)
+    };
     let mut left_col = column![
         metadata_text(app, "Tunnel state"),
         text(state).size(ts.headline_m.size).color(state_fg),
@@ -751,7 +779,7 @@ pub fn status(app: &App) -> Element<'_> {
             .style(t3::switch(s)),
     ]
     .spacing(6)
-    .width(Length::Fixed(STATUS_FRAME_LEFT_WIDTH));
+    .width(left_w);
     if !picker_label.is_empty() {
         left_col = left_col.push(secondary_text(app, picker_label.as_str()));
     }
@@ -1254,7 +1282,19 @@ pub fn status(app: &App) -> Element<'_> {
     let _ = RATE_HISTORY_LEN; // (documented window; the App enforces it)
 
     // --- the connection frame: left column + graph side by side -------
-    let frame = container(row![left_col, graph_panel].spacing(12))
+    // (stacked under the controls on narrow windows — see narrow_frame)
+    let frame_content: Element<'_> = if narrow_frame {
+        column![left_col, graph_panel]
+            .spacing(12)
+            .width(Length::Fill)
+            .into()
+    } else {
+        row![left_col, graph_panel]
+            .spacing(12)
+            .width(Length::Fill)
+            .into()
+    };
+    let frame = container(frame_content)
         .style(t3::card(s, state_bg))
         .padding(20)
         .width(Length::Fill);
@@ -1356,7 +1396,10 @@ pub fn status(app: &App) -> Element<'_> {
         .width(Length::Fill)
         .height(Length::Fill);
 
-    let head = column![frame, page_scroll].spacing(12).height(Length::Fill);
+    let head = column![frame, page_scroll]
+        .spacing(12)
+        .width(Length::Fill)
+        .height(Length::Fill);
     scaffold_fixed(app, "Status", head.into())
 }
 
