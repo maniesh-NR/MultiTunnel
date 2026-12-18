@@ -253,6 +253,7 @@ pub struct SmokeReport {
 /// Every mutation the GUI can perform.
 #[derive(Debug, Clone)]
 pub enum Message {
+    Activity(crate::explorer::Control),
     /// Periodic refresh tick (1 s subscription).
     Tick,
     /// Settings viewport movement observed by the mock capture rig.
@@ -796,6 +797,7 @@ async fn persist_replacement_port(
 
 /// The GUI view model.
 pub struct App {
+    pub(crate) explorer: crate::explorer::Explorer,
     /// The service backend (mock in standalone builds; real in wave 3).
     pub service: Arc<dyn MtService>,
     /// Broadcast receiver bridged into the events subscription (guarded so
@@ -1095,6 +1097,7 @@ impl App {
             tray_icon: crate::tray::TrayIcon::Mono,
             // S17
             logs_autoscroll: true,
+            explorer: Default::default(),
             // S18
             sys_dark,
             sys_poll: 0,
@@ -1488,7 +1491,11 @@ impl App {
     /// The MVU update function (wired into `iced::application`).
     pub fn update(&mut self, message: Message) -> iced::Task<Message> {
         match message {
+            Message::Activity(c) => return self.explorer.update(c, self.service.as_ref()),
             Message::Tick => {
+                if self.screen == Screen::Logs && self.explorer.visible {
+                    self.explorer.refresh(self.service.as_ref());
+                }
                 self.pump_events();
                 // S18: System mode follows the OS — re-check the preference
                 // every few ticks (cheap on Windows: one registry read; the
@@ -1577,6 +1584,9 @@ impl App {
                 }
             },
             Message::Screen(s) => {
+                if s != Screen::Logs {
+                    self.explorer.hide();
+                }
                 self.screen = s;
                 return match s {
                     Screen::Servers => self.load_profiles(),

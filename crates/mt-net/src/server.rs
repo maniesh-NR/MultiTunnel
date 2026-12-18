@@ -181,6 +181,7 @@ enum InboundKind {
 /// `health_snapshot()`, run with [`ProxyServer::run`] on the caller's
 /// runtime (this library never creates a runtime).
 pub struct ProxyServer {
+    activity: Option<crate::activity::Sink>,
     socks_addr: SocketAddr,
     http_addr: SocketAddr,
     aggregator: Arc<Aggregator>,
@@ -338,6 +339,7 @@ impl ProxyServer {
     ) -> Self {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         Self {
+            activity: None,
             socks_addr,
             http_addr,
             aggregator: Arc::new(Aggregator::new(links)),
@@ -351,6 +353,11 @@ impl ProxyServer {
             qos: None,
             max_conns: 0,
         }
+    }
+
+    pub fn with_activity(mut self, sink: crate::activity::Sink) -> Self {
+        self.activity = Some(sink);
+        self
     }
 
     /// S21 (feature o): attach the fair-share scheduler (per-target group
@@ -602,15 +609,14 @@ impl ProxyServer {
             Action::Direct => match self.direct.connect(target).await {
                 Ok(s) => Ok((s, self.direct.name().to_string(), None)),
                 Err(e) => {
-                    tracing::warn!(target = %target, "direct connect failed: {e:#}");
+                    tracing::warn!("direct connect failed");
                     Err(socks5::rep_for_error(&e))
                 }
             },
             Action::Proxy => {
                 let Some((idx, link)) = self.aggregator.pick_link(self.policy, None).await else {
                     tracing::warn!(
-                        target = %target,
-                        "no candidate link available — failing this connection (listeners keep serving)"
+                        "no candidate link available - failing this connection (listeners keep serving)"
                     );
                     return Err(rep::GENERAL_FAILURE);
                 };
@@ -620,35 +626,25 @@ impl ProxyServer {
                         self.aggregator.record_conn_open(idx).await;
                         Ok((s, link.name().to_string(), Some(idx)))
                     }
-                    Err(first) => {
+                    Err(_) => {
                         // ONE transparent retry on a DIFFERENT link (see
                         // module docs for the "before any byte flows"
                         // reasoning).
                         tracing::warn!(
-                            link = link.name(),
-                            target = %target,
-                            "connect failed ({first:#}) — one transparent retry on a different link"
+                            "connect failed - one transparent retry on a different link"
                         );
                         self.aggregator.record_result(idx, false, None).await;
                         match self.aggregator.pick_link(self.policy, Some(idx)).await {
                             Some((idx2, link2)) => match link2.connect(target).await {
                                 Ok(s) => {
-                                    tracing::info!(
-                                        link = link2.name(),
-                                        target = %target,
-                                        "retry after first-link failure succeeded"
-                                    );
+                                    tracing::info!("retry after first-link failure succeeded");
                                     self.aggregator.record_result(idx2, true, None).await;
                                     self.aggregator.record_conn_open(idx2).await;
                                     Ok((s, link2.name().to_string(), Some(idx2)))
                                 }
                                 Err(second) => {
                                     self.aggregator.record_result(idx2, false, None).await;
-                                    tracing::warn!(
-                                        link = link2.name(),
-                                        target = %target,
-                                        "retry also failed: {second:#}"
-                                    );
+                                    tracing::warn!("retry also failed");
                                     Err(socks5::rep_for_error(&second))
                                 }
                             },
@@ -673,8 +669,16 @@ impl ProxyServer {
                 }
             };
         let action = self.router.route(&target);
+        let attempt = crate::activity::Attempt::begin(
+            self.activity.as_ref(),
+            "SOCKS5",
+            &target,
+            action,
+            peer,
+            stream.local_addr().ok(),
+        );
         if action == Action::Reject {
-            tracing::debug!(%peer, target = %target, "reject rule hit (socks5)");
+            tracing::debug!("reject rule hit (socks5)");
             let _ = socks5::send_error_reply(&mut stream, rep::NOT_ALLOWED).await;
             graceful_close(&mut stream).await;
             return;
@@ -691,8 +695,16 @@ impl ProxyServer {
                     target: target.to_string(),
                     link: link.clone(),
                 });
-                self.tunnel(stream, upstream, &target, &link, link_idx, Vec::new())
-                    .await;
+                self.tunnel(
+                    stream,
+                    upstream,
+                    &target,
+                    &link,
+                    link_idx,
+                    Vec::new(),
+                    attempt,
+                )
+                .await;
             }
             Err(rep_code) => {
                 let _ = socks5::send_error_reply(&mut stream, rep_code).await;
@@ -713,8 +725,16 @@ impl ProxyServer {
             }
         };
         let action = self.router.route(&parsed.target);
+        let attempt = crate::activity::Attempt::begin(
+            self.activity.as_ref(),
+            if parsed.is_connect { "CONNECT" } else { "HTTP" },
+            &parsed.target,
+            action,
+            peer,
+            stream.local_addr().ok(),
+        );
         if action == Action::Reject {
-            tracing::debug!(%peer, target = %parsed.target, "reject rule hit (http)");
+            tracing::debug!("reject rule hit (http)");
             let _ = http::write_simple(&mut stream, http::RESP_403).await;
             graceful_close(&mut stream).await;
             return;
@@ -757,6 +777,7 @@ impl ProxyServer {
                     &link,
                     link_idx,
                     parsed.tunnel_prefix,
+                    attempt,
                 )
                 .await;
             }
@@ -771,6 +792,7 @@ impl ProxyServer {
     /// module docs for the pump semantics). `link_idx` (Proxy path only)
     /// routes every pumped byte into that link's aggregator counter and
     /// closes the link's connection slot when the tunnel ends (S11).
+    #[allow(clippy::too_many_arguments)]
     async fn tunnel(
         &self,
         client: TcpStream,
@@ -779,10 +801,12 @@ impl ProxyServer {
         link: &str,
         link_idx: Option<usize>,
         prefix_up: Vec<u8>,
+        mut attempt: crate::activity::Attempt<'_>,
     ) {
         let started = Instant::now();
         let up_count = Arc::new(AtomicU64::new(0));
         let down_count = Arc::new(AtomicU64::new(0));
+        attempt.opened(up_count.clone(), down_count.clone());
         // S11: the per-link counter (up+down combined) the pumps bump.
         let link_counter = link_idx.and_then(|i| self.aggregator.link_bytes(i));
         // S21 (feature o): flows group by TARGET for fair sharing — one
@@ -816,16 +840,18 @@ impl ProxyServer {
         );
         // The connection task directly owns both halves. Joining that
         // task on shutdown also guarantees the sockets have been dropped.
-        if let Err(e) = join_pumps(pump_up, pump_down).await {
-            tracing::trace!(target = %target, link, "tunnel half ended: {e}");
+        let outcome = join_pumps(pump_up, pump_down).await;
+        if outcome.is_err() {
+            tracing::trace!("tunnel half ended with an error");
         }
         let up = up_count.load(Ordering::Relaxed);
         let down = down_count.load(Ordering::Relaxed);
+        attempt.end(up, down, outcome.is_ok());
         if let Some(q) = &self.qos {
             q.unregister(&group);
         }
         let dur_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        tracing::debug!(target = %target, link, up, down, dur_ms, "connection closed");
+        tracing::debug!(up, down, dur_ms, "connection closed");
         if let Some(idx) = link_idx {
             self.aggregator.record_conn_close(idx).await;
         }

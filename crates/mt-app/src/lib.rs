@@ -53,6 +53,7 @@
 //!   will call [`run_app`] with its own `Arc<dyn MtService>`.
 
 pub mod app;
+pub mod explorer;
 pub mod graph;
 pub mod logs_io;
 pub mod screens;

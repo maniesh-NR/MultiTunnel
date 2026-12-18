@@ -12,6 +12,7 @@
 //! engine's problem (off); this crate spreads individual TCP connections
 //! across links, so it must never assume a single shared upstream stream.
 
+pub mod activity;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 

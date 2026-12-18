@@ -77,6 +77,7 @@ struct Inner {
 /// The mock backend. Cheap to clone; holds the broadcast hub.
 #[derive(Clone)]
 pub struct MockService {
+    activity_cleared: std::sync::Arc<std::sync::atomic::AtomicBool>,
     inner: Arc<Mutex<Inner>>,
     tx: broadcast::Sender<ServiceEvent>,
 }
@@ -145,6 +146,7 @@ impl MockService {
             settings_save_failures: 0,
         };
         let svc = Self {
+            activity_cleared: Default::default(),
             inner: Arc::new(Mutex::new(inner)),
             tx,
         };
@@ -467,6 +469,47 @@ fn valid_rule(r: &RuleView) -> Result<(), String> {
 
 #[async_trait]
 impl MtService for MockService {
+    fn clear_activity(&self) {
+        self.activity_cleared
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn activity(&self, version: u64) -> Option<mt_service::activity::Snapshot> {
+        use mt_service::activity::{Record, Snapshot, Status};
+        if version != 0
+            || self
+                .activity_cleared
+                .load(std::sync::atomic::Ordering::Relaxed)
+            || std::env::var_os("MT_MOCK_ACTIVITY").is_none()
+        {
+            return None;
+        }
+        let rows = (1..=100)
+            .rev()
+            .map(|id| {
+                std::sync::Arc::new(Record {
+                    id,
+                    session: 1,
+                    sequence: id,
+                    started: 1_800_000_000 + id,
+                    elapsed_ms: 100 + id,
+                    app: Some((format!("Demo {}.exe", id % 3), 100, 1)),
+                    host: format!("node{}.example.invalid", id % 8),
+                    port: 443,
+                    protocol: "CONNECT",
+                    route: "Tunnel",
+                    status: Status::Closed,
+                    up: id * 800,
+                    down: id * 3000,
+                })
+            })
+            .collect();
+        Some(Snapshot {
+            current: Some(1),
+            version: 1,
+            rows,
+            dropped: 0,
+        })
+    }
     async fn status(&self) -> StatusSnapshot {
         let g = self.inner.lock().await;
         StatusSnapshot {

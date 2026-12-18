@@ -3834,6 +3834,10 @@ pub fn logs_scroll_id() -> scrollable::Id {
 }
 
 pub fn logs(app: &App) -> Element<'_> {
+    use crate::explorer::Control;
+    if app.explorer.visible {
+        return activity_view(app);
+    }
     let s = app.theme.scheme;
     let ts = app.theme.ts;
 
@@ -3982,7 +3986,138 @@ pub fn logs(app: &App) -> Element<'_> {
     .width(Length::Fill)
     .height(Length::Fill);
 
-    scaffold_fixed(app, "Logs", card.into())
+    scaffold_fixed(
+        app,
+        "Logs",
+        column![
+            m3_button(
+                "View activity",
+                true,
+                ButtonKind::Tonal,
+                Message::Activity(Control::Show(true)),
+                app
+            ),
+            card
+        ]
+        .spacing(6)
+        .into(),
+    )
+}
+
+fn activity_view(app: &App) -> Element<'_> {
+    use crate::explorer::{self, Control::*, GROUPS, SORTS, TIMES};
+    let e = &app.explorer;
+    let colors = app.theme.scheme;
+    let btn = |label: &str, c| m3_button(label, true, ButtonKind::Tonal, Message::Activity(c), app);
+    let mut body=column![
+        row![btn("Diagnostics",Show(false)),btn(if e.paused{"Resume"}else{"Pause"},Pause),btn("Clear activity",Clear),btn("Copy filtered",Export)].spacing(6),
+        secondary_text(app,format!("{} retained · {} dropped · Memory only. Clear removes retained activity. Counts are relay payload at close.",e.snapshot.rows.len(),e.snapshot.dropped)),
+        row![text_input("App, host, route, status or port:443",&e.query).on_input(|s|Message::Activity(Search(s))).padding(7).width(Length::Fill),pick_list(TIMES,Some(TIMES[e.time]),|v|Message::Activity(Time(v))),btn("Reset",Reset)].spacing(6),
+        row![text("Group"),pick_list(GROUPS,Some(GROUPS[e.group]),|v|Message::Activity(Group(v))),text("then"),pick_list(GROUPS,Some(GROUPS[e.then]),|v|Message::Activity(Then(v))),btn(if e.all{"Collapse all"}else{"Expand all"},All(!e.all))].spacing(6),
+        row![text("Sort"),pick_list(SORTS,Some(SORTS[e.sort]),|v|Message::Activity(Sort(v))),btn(if e.ascending{"Ascending"}else{"Descending"},Reverse)].spacing(6)
+    ].spacing(8);
+    let groups = e.groups();
+    let mut lines = Vec::new();
+    for g in &groups {
+        lines.push((g, None));
+        if e.all ^ e.expanded.contains(&g.name) {
+            for r in &g.rows {
+                lines.push((g, Some(r)));
+            }
+        }
+    }
+    if lines.is_empty() {
+        body = body.push(text("No matching connections."))
+    }
+    let page = e.page.min(lines.len().saturating_sub(1) / 32);
+    let pages = lines.len().div_ceil(32).max(1);
+    body = body.push(
+        row![
+            btn("Previous", Page(page.saturating_sub(1))),
+            text(format!("{} / {}", page + 1, pages)),
+            btn("Next", Page((page + 1).min(pages - 1)))
+        ]
+        .spacing(8),
+    );
+    for (g, detail) in lines.into_iter().skip(page * 32).take(32) {
+        if let Some(r) = detail {
+            body = body.push(
+                column![
+                    primary_text(
+                        app,
+                        format!(
+                            "{} · {} · port {} · {}",
+                            explorer::app(r),
+                            r.host,
+                            r.port,
+                            r.protocol
+                        )
+                    ),
+                    secondary_text(
+                        app,
+                        format!(
+                            "{} · {} · {} ms · {} · session {} / #{} · ↓ {} B ↑ {} B",
+                            r.route,
+                            r.status.label(),
+                            r.elapsed_ms,
+                            crate::settings_io::format_timestamp_ms(r.started.saturating_mul(1000)),
+                            r.session,
+                            r.id,
+                            r.down,
+                            r.up
+                        )
+                    ),
+                    btn("Copy safe summary", Copy(r.id))
+                ]
+                .spacing(5),
+            );
+        } else {
+            let r = &g.rows[0];
+            let name = if e.group == 0 {
+                format!(
+                    "{} · {} · {} · {}",
+                    explorer::app(r),
+                    r.host,
+                    r.port,
+                    r.status.label()
+                )
+            } else {
+                g.name.clone()
+            };
+            body = body.push(
+                container(
+                    column![
+                        button(text(name))
+                            .on_press(Message::Activity(Expand(g.name.clone())))
+                            .style(t3::tonal_button(app.theme.scheme)),
+                        secondary_text(
+                            app,
+                            format!(
+                                "{} connections · {} active · {} completed · {} failed",
+                                g.rows.len(),
+                                g.active,
+                                g.rows.len() - g.active - g.failed,
+                                g.failed
+                            )
+                        ),
+                        row![
+                            text(format!("↓ {} B", g.down)).color(colors.primary),
+                            text(format!("↑ {} B", g.up)).color(colors.tertiary)
+                        ]
+                        .spacing(14)
+                    ]
+                    .spacing(4),
+                )
+                .padding(10)
+                .width(Length::Fill)
+                .style(t3::card(
+                    app.theme.scheme,
+                    app.theme.scheme.surface_container_low,
+                )),
+            );
+        }
+    }
+    scaffold(app, "Network activity", body.into())
 }
 
 #[cfg(all(test, feature = "mock"))]
