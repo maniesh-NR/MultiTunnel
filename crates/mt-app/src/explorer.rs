@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-pub const GROUPS: [&str; 10] = [
+pub const GROUPS: [&str; 12] = [
     "None",
     "Application",
     "Destination",
@@ -19,6 +19,8 @@ pub const GROUPS: [&str; 10] = [
     "Status",
     "Error",
     "UTC hour",
+    "Adapter",
+    "Profile",
 ];
 pub const SORTS: [&str; 10] = [
     "Last", "First", "Name", "Traffic", "Download", "Upload", "Count", "Active", "Failures",
@@ -87,11 +89,9 @@ fn key(r: &Record, by: usize) -> String {
             "No error"
         }
         .into(),
-        9 => format!(
-            "{}:00 UTC · day {}",
-            r.started / 3600 % 24,
-            r.started / 86400
-        ),
+        9 => crate::settings_io::format_timestamp_ms(r.started / 3600 * 3600000),
+        10 => r.adapter.as_deref().unwrap_or("Adapter unavailable").into(),
+        11 => r.profile.as_deref().unwrap_or("No profile").into(),
         _ => format!("#{}", r.id),
     }
 }
@@ -232,13 +232,15 @@ impl Explorer {
             }
             if !q.is_empty() {
                 let hay = format!(
-                    "{} {} {} {} {} {}",
+                    "{} {} {} {} {} {} {} {}",
                     app(r),
                     r.host,
                     r.port,
                     r.protocol,
                     r.route,
-                    r.status.label()
+                    r.status.label(),
+                    key(r, 10),
+                    key(r, 11)
                 )
                 .to_lowercase();
                 if !q.split_whitespace().all(|t| {
@@ -305,6 +307,8 @@ mod tests {
         };
         for id in 1..=3 {
             e.snapshot.rows.push(Arc::new(Record {
+                adapter: None,
+                profile: None,
                 session: 1,
                 id,
                 sequence: id,

@@ -487,6 +487,8 @@ impl MtService for MockService {
             .rev()
             .map(|id| {
                 std::sync::Arc::new(Record {
+                    adapter: Some(format!("Adapter {}", id % 2).into()),
+                    profile: Some("Demo profile".into()),
                     id,
                     session: 1,
                     sequence: id,

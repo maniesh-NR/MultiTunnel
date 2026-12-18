@@ -806,7 +806,7 @@ impl ProxyServer {
         let started = Instant::now();
         let up_count = Arc::new(AtomicU64::new(0));
         let down_count = Arc::new(AtomicU64::new(0));
-        attempt.opened(up_count.clone(), down_count.clone());
+        attempt.opened(up_count.clone(), down_count.clone(), link_idx);
         // S11: the per-link counter (up+down combined) the pumps bump.
         let link_counter = link_idx.and_then(|i| self.aggregator.link_bytes(i));
         // S21 (feature o): flows group by TARGET for fair sharing — one

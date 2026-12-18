@@ -1671,6 +1671,26 @@ impl RealService {
                 .with_activity(crate::activity::sink(
                     self.core.activity.clone(),
                     generation.wrapping_add(1),
+                    crate::activity::label("Profile", &profile.id),
+                    links
+                        .iter()
+                        .map(|link| {
+                            if bond.is_some() {
+                                return Some(Arc::<str>::from("Bonded set"));
+                            }
+                            let tag = link
+                                .name()
+                                .strip_prefix(&profile.tag)?
+                                .strip_prefix(" [")?
+                                .strip_suffix(']')?;
+                            let mut matches = bonded.iter().filter(|a| a.name == tag);
+                            let first = matches.next()?;
+                            matches
+                                .next()
+                                .is_none()
+                                .then(|| crate::activity::label("Adapter", &first.id))
+                        })
+                        .collect(),
                 ))
                 .with_probe_target(probe_target.clone())
                 // E69: per-listener connection cap from settings

@@ -33,6 +33,8 @@ impl Status {
 }
 #[derive(Clone)]
 pub struct Record {
+    pub adapter: Option<Arc<str>>,
+    pub profile: Option<Arc<str>>,
     pub session: u64,
     pub id: u64,
     pub sequence: u64,
@@ -132,6 +134,8 @@ mod tests {
     use super::*;
     fn record(id: u64, status: Status) -> Record {
         Record {
+            adapter: None,
+            profile: None,
             id,
             session: 1,
             sequence: 0,

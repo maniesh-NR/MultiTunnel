@@ -5,7 +5,25 @@ use mt_net::{
 use mt_service::activity::{History, Record, Status};
 use std::sync::{Arc, Mutex};
 
-pub fn sink(history: Arc<Mutex<History>>, session: u64) -> Sink {
+// Process-local pseudonyms avoid retaining user-defined profile labels or IDs.
+pub fn label(kind: &str, id: &str) -> Arc<str> {
+    use std::{
+        hash::{BuildHasher, RandomState},
+        sync::OnceLock,
+    };
+    static HASH: OnceLock<RandomState> = OnceLock::new();
+    format!(
+        "{kind} {:08x}",
+        HASH.get_or_init(RandomState::new).hash_one(id) as u32
+    )
+    .into()
+}
+pub fn sink(
+    history: Arc<Mutex<History>>,
+    session: u64,
+    profile: Arc<str>,
+    adapters: Vec<Option<Arc<str>>>,
+) -> Sink {
     #[cfg(windows)]
     let requests = windows::worker(history.clone());
     Arc::new(move |e| {
@@ -23,6 +41,8 @@ pub fn sink(history: Arc<Mutex<History>>, session: u64) -> Sink {
             Action::Reject => "Blocked",
         };
         let row = Record {
+            profile: (e.route == Action::Proxy).then(|| profile.clone()),
+            adapter: e.link.and_then(|i| adapters.get(i).cloned().flatten()),
             session,
             id: e.id,
             started: e

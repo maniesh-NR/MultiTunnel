@@ -12,6 +12,7 @@ use std::{
 pub type Sink = Arc<dyn Fn(Update) + Send + Sync>;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 pub struct Update {
+    pub link: Option<usize>,
     pub id: u64,
     pub protocol: &'static str,
     pub host: String,
@@ -63,6 +64,7 @@ impl<'a> Attempt<'a> {
             _ => "Unavailable".into(),
         };
         let data = Update {
+            link: None,
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             protocol,
             host,
@@ -94,6 +96,7 @@ impl<'a> Attempt<'a> {
         if let Some(send) = self.sink {
             let d = &mut self.data;
             send(Update {
+                link: d.link,
                 id: d.id,
                 protocol: d.protocol,
                 host: d.host.clone(),
@@ -108,7 +111,8 @@ impl<'a> Attempt<'a> {
             });
         }
     }
-    pub fn opened(&mut self, up: Arc<AtomicU64>, down: Arc<AtomicU64>) {
+    pub fn opened(&mut self, up: Arc<AtomicU64>, down: Arc<AtomicU64>, link: Option<usize>) {
+        self.data.link = link;
         self.counters = Some((up, down));
         self.data.phase = Phase::Open;
         self.emit();

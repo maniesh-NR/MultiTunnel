@@ -3544,7 +3544,7 @@ pub fn settings(app: &App) -> Element<'_> {
             text_input("host:port", &app.settings.probe_target)
                 .on_input(Message::ProbeTargetChanged)
                 .padding(6)
-                .width(Length::Fixed(240.0))
+                .width(Length::Fill)
                 .style(t3::text_field(s)),
         ]
         .spacing(10)
@@ -4163,6 +4163,19 @@ fn activity_view(app: &App) -> Element<'_> {
                             r.up
                         )
                     ),
+                    secondary_text(
+                        app,
+                        format!(
+                            "{} · {} · {}",
+                            r.adapter.as_deref().unwrap_or("Adapter unavailable"),
+                            r.profile.as_deref().unwrap_or("No profile"),
+                            if r.host.parse::<std::net::IpAddr>().is_ok() {
+                                "IP target"
+                            } else {
+                                "Destination IP unavailable"
+                            }
+                        )
+                    ),
                     btn("Copy safe summary", Copy(r.id))
                 ]
                 .spacing(5),
@@ -4189,11 +4202,13 @@ fn activity_view(app: &App) -> Element<'_> {
                         secondary_text(
                             app,
                             format!(
-                                "{} connections · {} active · {} completed · {} failed",
+                                "{} connections · {} active · {} completed · {} failed · {} to {}",
                                 g.rows.len(),
                                 g.active,
                                 g.rows.len() - g.active - g.failed,
-                                g.failed
+                                g.failed,
+                                crate::settings_io::format_timestamp_ms(g.first * 1000),
+                                crate::settings_io::format_timestamp_ms(g.last * 1000)
                             )
                         ),
                         row![

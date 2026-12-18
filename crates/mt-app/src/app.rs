@@ -4469,6 +4469,54 @@ mod tests {
         assert!(app.status.is_some());
     }
 
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn refresh_keeps_draft_identity_and_priority() {
+        let mut app =
+            App::init_async(Arc::new(crate::mock::MockService::new()), Flags::default()).await;
+        let saved = app.settings.bonded_adapters.clone();
+        drop(app.update(Message::AdapterMoved("mock-wifi".into(), 1)));
+        drop(app.update(Message::AdapterExpanded("mock-ethernet".into())));
+        let mut rows = app.service.adapters().await;
+        rows.reverse();
+        for v in &mut rows {
+            v.name = "Duplicate".into();
+            if v.id == "mock-ethernet" {
+                v.up = false;
+                v.ipv4.clear();
+            }
+        }
+        drop(app.update(Message::AdaptersRefreshed(rows)));
+        let grouped = app.adapter_groups();
+        assert_eq!(grouped[0].1[0].view.id, "mock-ethernet");
+        assert!(grouped[0].1[0].expanded);
+        assert_eq!(app.settings.bonded_adapters, saved);
+        assert_eq!(grouped.iter().map(|g| g.1.len()).sum::<usize>(), 8);
+    }
+
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn strip_and_graph_share_samples_and_reset() {
+        let mut app =
+            App::init_async(Arc::new(crate::mock::MockService::new()), Flags::default()).await;
+        for (up_bps, down_bps) in [(0, 0), (0, 100), (100, 0), (123456789, 987654321)] {
+            drop(app.update(Message::Event(ServiceEvent::Throughput {
+                up_bps,
+                down_bps,
+            })));
+            assert_eq!(app.throughput, Some((up_bps, down_bps)));
+            assert_eq!(app.rate_history.back().copied(), app.throughput);
+        }
+        for state in [
+            ServiceState::Disconnected,
+            ServiceState::Connecting,
+            ServiceState::Failed,
+        ] {
+            drop(app.update(Message::Event(ServiceEvent::StateChanged(state))));
+            assert!(app.throughput.is_none() && app.rate_history.is_empty());
+        }
+    }
+
     /// Adapters screen flow (S7 + S11): toggle → priority REORDER → apply
     /// → rows re-sync to the persisted selection AND order; revert drops a
     /// dirty draft (selection and order).
