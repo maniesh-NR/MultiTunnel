@@ -27,6 +27,39 @@ use crate::theme::{
 use crate::util;
 use crate::Element;
 
+#[test]
+fn traffic_roles_follow_the_seed() {
+    for seed in [0xff227766, 0xff881133] {
+        for dark in [true, false] {
+            let scheme = mt_m3::M3Palette::from_seed(seed).scheme(dark);
+            assert_eq!(traffic(scheme).down, scheme.primary);
+            assert_eq!(traffic(scheme).up, scheme.tertiary);
+        }
+    }
+}
+struct TrafficColors {
+    down: mt_m3::M3Color,
+    up: mt_m3::M3Color,
+}
+fn traffic(s: mt_m3::M3Scheme) -> TrafficColors {
+    TrafficColors {
+        down: s.primary,
+        up: s.tertiary,
+    }
+}
+fn compact(app: &App) -> bool {
+    app.window_size
+        .is_some_and(|z| z.width < 1000.0 || z.height < 680.0)
+}
+fn gutter(app: &App) -> u16 {
+    match app.window_size.map_or(1080, |z| z.width as u32) {
+        0..=999 => 12,
+        1000..=1499 => 24,
+        1500..=1999 => 36,
+        _ => 48,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // UI-07: Empty states
 // ---------------------------------------------------------------------------
@@ -183,15 +216,15 @@ pub fn titlebar(app: &App) -> Element<'_> {
         .align_y(iced::Alignment::Center);
     // S17: live global rates on the strip's right, just before the window
     // controls — the same 1 s throughput sample the tray tooltip reports
-    // (down in tertiary, up in primary; zeros before the first sample).
+    // (down in primary, up in tertiary; zeros before the first sample).
     let (up_bps, down_bps) = app.throughput.unwrap_or((0, 0));
     let speeds = row![
         text(format!("↓ {}", util::fmt_bps(down_bps)))
             .size(ts.label_m.size)
-            .color(s.tertiary),
+            .color(traffic(s).down),
         text(format!("↑ {}", util::fmt_bps(up_bps)))
             .size(ts.label_m.size)
-            .color(s.primary),
+            .color(traffic(s).up),
     ]
     .spacing(10)
     .align_y(iced::Alignment::Center);
@@ -349,14 +382,14 @@ pub fn nav_rail(app: &App) -> Element<'_> {
         let active = app.screen == scr;
         let btn = button(text(scr.label()).size(ts.label_m.size))
             .style(t3::rail_button(active, s))
-            .padding(Padding::new(10.0).left(18.0).right(18.0))
-            .width(Length::Fixed(96.0))
+            .padding(Padding::new(10.0).left(8.0).right(8.0))
+            .width(Length::Fixed(if compact(app) { 82.0 } else { 96.0 }))
             .on_press(Message::Screen(scr));
         rail = rail.push(btn);
     }
     container(rail)
         .style(t3::card(s, s.surface_container_low))
-        .width(Length::Fixed(120.0))
+        .width(Length::Fixed(if compact(app) { 104.0 } else { 120.0 }))
         .height(Length::Fill)
         .into()
 }
@@ -371,10 +404,9 @@ fn scaffold_fixed<'a>(app: &'a App, title: &'a str, body: Element<'a>) -> Elemen
         .width(Length::Fill)
         .height(Length::Fill);
     let content = container(inner)
-        .padding(24)
+        .padding(gutter(app))
         .width(Length::Fill)
-        .height(Length::Fill)
-        .max_width(980);
+        .height(Length::Fill);
     container(content)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -387,10 +419,7 @@ fn scaffold<'a>(app: &'a App, title: &'a str, body: Element<'a>) -> Element<'a> 
     let inner = column![screen_title(app, title), body,]
         .spacing(16)
         .width(Length::Fill);
-    let content = container(inner)
-        .padding(24)
-        .width(Length::Fill)
-        .max_width(980);
+    let content = container(inner).padding(gutter(app)).width(Length::Fill);
     let viewport = scrollable(
         container(content)
             .width(Length::Fill)
@@ -728,10 +757,10 @@ pub fn status(app: &App) -> Element<'_> {
     let graph = RateGraph {
         samples: app.rate_history.iter().copied().collect(),
         style: RateGraphStyle {
-            down_stroke: t3::col(s.primary),
-            down_fill: translucent(t3::col(s.primary), 0.30),
-            up_stroke: t3::col(s.tertiary),
-            up_fill: translucent(t3::col(s.tertiary), 0.30),
+            down_stroke: t3::col(traffic(s).down),
+            down_fill: translucent(t3::col(traffic(s).down), 0.30),
+            up_stroke: t3::col(traffic(s).up),
+            up_fill: translucent(t3::col(traffic(s).up), 0.30),
             grid: translucent(t3::col(s.on_surface_variant), 0.35),
             label: t3::col(s.on_surface_variant),
         },
@@ -762,7 +791,11 @@ pub fn status(app: &App) -> Element<'_> {
         .padding(8)
         .style(t3::card(s, s.surface_container_lowest))
         .width(Length::Fill)
-        .height(Length::Fixed(STATUS_GRAPH_HEIGHT));
+        .height(Length::Fixed(
+            app.window_size.map_or(STATUS_GRAPH_HEIGHT, |z| {
+                (z.height / 3.0).clamp(170.0, 420.0)
+            }),
+        ));
     let _ = util::fmt_bps; // rate labels live in graph.rs; kept for chips/tests
 
     // --- merged exit & speed panel (S21 ask p; S22 two-column split) ---------
@@ -931,9 +964,9 @@ pub fn status(app: &App) -> Element<'_> {
                 speed_out = speed_out
                     .push(
                         row![
-                            text(format!("{:.1} Mbps", info.mbps))
+                            text(format!("↓ {:.1} Mbps", info.mbps))
                                 .size(ts.headline_s.size)
-                                .color(s.on_surface),
+                                .color(traffic(s).down),
                             horizontal_space().width(Length::Fill),
                             route,
                         ]
@@ -1007,7 +1040,7 @@ pub fn status(app: &App) -> Element<'_> {
                             row![
                                 text(format!("↑ {:.1} Mbps", info.mbps))
                                     .size(ts.headline_s.size)
-                                    .color(s.on_surface),
+                                    .color(traffic(s).up),
                                 horizontal_space().width(Length::Fill),
                                 route,
                             ]
@@ -1385,13 +1418,13 @@ fn status_adapter_row<'a>(app: &'a App, r: &'a crate::app::AdapterRow) -> Elemen
                     format!("↑ {}", crate::graph::format_rate(u as f64)),
                     app,
                     s.surface_container_high,
-                    s.on_surface_variant,
+                    traffic(s).up,
                 ),
                 chip(
                     format!("↓ {}", crate::graph::format_rate(d as f64)),
                     app,
                     s.surface_container_high,
-                    s.on_surface_variant,
+                    traffic(s).down,
                 ),
             ]
             .spacing(8)
@@ -1409,10 +1442,10 @@ fn status_adapter_row<'a>(app: &'a App, r: &'a crate::app::AdapterRow) -> Elemen
         let mini = RateGraph {
             samples,
             style: RateGraphStyle {
-                down_stroke: t3::col(s.primary),
-                down_fill: translucent(t3::col(s.primary), 0.25),
-                up_stroke: t3::col(s.tertiary),
-                up_fill: translucent(t3::col(s.tertiary), 0.25),
+                down_stroke: t3::col(traffic(s).down),
+                down_fill: translucent(t3::col(traffic(s).down), 0.25),
+                up_stroke: t3::col(traffic(s).up),
+                up_fill: translucent(t3::col(traffic(s).up), 0.25),
                 grid: translucent(t3::col(s.on_surface_variant), 0.30),
                 label: t3::col(s.on_surface_variant),
             },
@@ -1552,9 +1585,14 @@ pub fn servers(app: &App) -> Element<'_> {
     // --- export stub (Service trait gap, wave 3) --------------------------
     col = col.push(
         row![
-            m3_button("Export link", false, ButtonKind::Outlined, Message::PasteClear, app),
-            metadata_text(app, "disabled: MtService has no export_link (ProfileView carries no link material) — wave 3")
-                .width(Length::Fill),
+            m3_button(
+                "Export link",
+                false,
+                ButtonKind::Outlined,
+                Message::PasteClear,
+                app
+            ),
+            metadata_text(app, "Sharing server credentials is unavailable.").width(Length::Fill),
         ]
         .spacing(10)
         .align_y(iced::Alignment::Center),
@@ -1960,7 +1998,13 @@ pub fn routing(app: &App) -> Element<'_> {
 
 fn rule_row<'a>(app: &'a App, i: usize, r: &'a RuleRow) -> Element<'a> {
     let s = app.theme.scheme;
-    let kind = pick_list(RULE_KINDS, Some(r.kind.as_str()), move |k| {
+    let labels = ["Domain suffix", "Domain keyword", "IP range (CIDR)", "Any"];
+    let current = RULE_KINDS
+        .iter()
+        .position(|k| *k == r.kind)
+        .map(|i| labels[i]);
+    let kind = pick_list(labels, current, move |label| {
+        let k = RULE_KINDS[labels.iter().position(|l| *l == label).expect("known rule")];
         Message::RuleKind(i, k.to_string())
     })
     .width(Length::Fixed(170.0))
@@ -1983,23 +2027,27 @@ fn rule_row<'a>(app: &'a App, i: usize, r: &'a RuleRow) -> Element<'a> {
     .menu_style(t3::menu_style(s));
 
     container(
-        row![
-            text(format!("{}. ", i + 1))
-                .size(app.theme.ts.label_l.size)
-                .color(s.on_surface_variant),
-            kind,
-            value,
-            action,
-            m3_button(
-                "Remove",
-                true,
-                ButtonKind::ErrorText,
-                Message::RuleRemoved(i),
-                app
-            ),
+        column![
+            row![
+                text(format!("{}. ", i + 1))
+                    .size(app.theme.ts.label_l.size)
+                    .color(s.on_surface_variant),
+                kind,
+                horizontal_space(),
+                action,
+                m3_button(
+                    "Remove",
+                    true,
+                    ButtonKind::ErrorText,
+                    Message::RuleRemoved(i),
+                    app
+                ),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+            value
         ]
-        .spacing(8)
-        .align_y(iced::Alignment::Center),
+        .spacing(6),
     )
     .into()
 }
@@ -2141,7 +2189,14 @@ pub fn adapters(app: &App) -> Element<'_> {
     ]
     .spacing(8)
     .align_y(iced::Alignment::Center);
-    let controls = column![search_sort, group_actions].spacing(8);
+    let controls = column![
+        search_sort,
+        group_actions,
+        checkbox("Selected first", app.settings.selected_first)
+            .on_toggle(Message::SelectedFirst)
+            .style(t3::checkbox(s))
+    ]
+    .spacing(8);
 
     let adapter_status = app.adapters_status.clone().unwrap_or_else(|| {
         format!(
@@ -2265,7 +2320,7 @@ pub fn adapters(app: &App) -> Element<'_> {
                 let can_down = pos.is_some_and(|p| p < selected_total);
                 let move_id = v.id.clone();
                 line = line.push(
-                    button(text("↑").size(ts.body_m.size))
+                    button(text("Up").size(ts.body_m.size))
                         .padding(Padding::new(2.0).left(6.0).right(6.0))
                         .style(t3::text_button(s))
                         .on_press_maybe(
@@ -2273,7 +2328,7 @@ pub fn adapters(app: &App) -> Element<'_> {
                         ),
                 );
                 line = line.push(
-                    button(text("↓").size(ts.body_m.size))
+                    button(text("Down").size(ts.body_m.size))
                         .padding(Padding::new(2.0).left(6.0).right(6.0))
                         .style(t3::text_button(s))
                         .on_press_maybe(can_down.then_some(Message::AdapterMoved(move_id, 1))),
@@ -2317,10 +2372,10 @@ pub fn adapters(app: &App) -> Element<'_> {
                     let mini = RateGraph {
                         samples,
                         style: RateGraphStyle {
-                            down_stroke: t3::col(s.primary),
-                            down_fill: translucent(t3::col(s.primary), 0.25),
-                            up_stroke: t3::col(s.tertiary),
-                            up_fill: translucent(t3::col(s.tertiary), 0.25),
+                            down_stroke: t3::col(traffic(s).down),
+                            down_fill: translucent(t3::col(traffic(s).down), 0.25),
+                            up_stroke: t3::col(traffic(s).up),
+                            up_fill: translucent(t3::col(traffic(s).up), 0.25),
                             grid: translucent(t3::col(s.on_surface_variant), 0.30),
                             label: t3::col(s.on_surface_variant),
                         },
@@ -3466,7 +3521,7 @@ pub fn settings(app: &App) -> Element<'_> {
             text_input("http://host/path", &app.settings.exit_probe_url)
                 .on_input(Message::ExitUrlChanged)
                 .padding(6)
-                .width(Length::Fixed(240.0))
+                .width(Length::Fill)
                 .style(t3::text_field(s)),
         ]
         .spacing(10)
@@ -3484,7 +3539,7 @@ pub fn settings(app: &App) -> Element<'_> {
             text_input("http://host/path", &app.settings.speed_test_url)
                 .on_input(Message::SpeedUrlChanged)
                 .padding(6)
-                .width(Length::Fixed(240.0))
+                .width(Length::Fill)
                 .style(t3::text_field(s)),
         ]
         .spacing(10)
@@ -3502,7 +3557,7 @@ pub fn settings(app: &App) -> Element<'_> {
             text_input("http://host/path", &app.settings.speed_test_upload_url)
                 .on_input(Message::SpeedUploadUrlChanged)
                 .padding(6)
-                .width(Length::Fixed(240.0))
+                .width(Length::Fill)
                 .style(t3::text_field(s)),
         ]
         .spacing(10)

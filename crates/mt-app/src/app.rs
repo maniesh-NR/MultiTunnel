@@ -529,6 +529,7 @@ pub enum Message {
     /// The adapter search text changed.
     AdapterSearchChanged(String),
     /// The adapter sort axis changed.
+    SelectedFirst(bool),
     AdapterSortChanged(mt_service::AdapterSortCriteria),
     /// The adapter sort direction changed.
     AdapterSortDirectionChanged(mt_service::SortDirection),
@@ -1268,13 +1269,17 @@ impl App {
     /// canonical order with empty groups omitted, and switching the group
     /// mode never touches the search/sort fields.
     pub fn adapter_groups(&self) -> Vec<(String, Vec<AdapterRow>)> {
-        let mut filtered: Vec<AdapterRow> = self
+        let filtered: Vec<AdapterRow> = self
             .adapters
             .iter()
             .filter(|r| mt_service::adapter_matches_search(&r.view, &self.adapter_search))
             .cloned()
             .collect();
 
+        // Extract before sorting: draft order is the user's bonding priority.
+        let (selected, mut filtered): (Vec<_>, Vec<_>) = filtered
+            .into_iter()
+            .partition(|row| self.settings.selected_first && row.selected);
         filtered.sort_by(|a, b| {
             mt_service::compare_adapters(
                 &a.view,
@@ -1290,12 +1295,19 @@ impl App {
             .iter()
             .map(|label| ((*label).to_string(), Vec::new()))
             .collect();
+        let mut offline = Vec::new();
         for row in filtered {
+            if self.settings.selected_first && !row.view.up {
+                offline.push(row);
+                continue;
+            }
             let label = mt_service::adapter_group_label(&row.view, self.adapter_group_mode);
             if let Some((_, rows)) = groups.iter_mut().find(|(l, _)| l == label) {
                 rows.push(row);
             }
         }
+        groups.insert(0, ("Selected · bonding priority".into(), selected));
+        groups.push(("Disconnected".into(), offline));
         groups.retain(|(_, rows)| !rows.is_empty());
         groups
     }
@@ -2717,6 +2729,10 @@ impl App {
                 self.adapter_search = text;
             }
             // --- UI-B: adapter sort axis ---
+            Message::SelectedFirst(value) => {
+                self.settings.selected_first = value;
+                return self.save_settings(self.settings.clone());
+            }
             Message::AdapterSortChanged(criteria) => {
                 self.adapter_sort_criteria = criteria;
             }
@@ -5319,7 +5335,19 @@ mod tests {
             },
         ];
 
-        // No search: all adapters, all in one group.
+        let groups = app.adapter_groups();
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].1[0].view.id, "eth0");
+        assert_eq!(groups[2].1[0].view.id, "bt0");
+        drop(app.update(Message::AdapterToggled("bt0".into())));
+        app.adapter_sort_direction = mt_service::SortDirection::Descending;
+        assert_eq!(app.adapter_groups()[0].1[1].view.id, "bt0");
+        app.adapter_search = "bluetooth".into();
+        assert_eq!(app.adapter_groups()[0].1.len(), 1);
+        app.adapter_search.clear();
+        drop(app.update(Message::AdapterToggled("bt0".into())));
+        app.settings.selected_first = false;
+        // Legacy display mode.
         let groups = app.adapter_groups();
         let total: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
         assert_eq!(total, 3);
@@ -5421,6 +5449,7 @@ mod tests {
         // Global order: Wi-Fi(0), Ethernet(1). Name-sorted type groups show
         // Ethernet first, so the visible row index is NOT the global index.
         app.adapters = vec![row("wifi", "Wi-Fi", true), row("eth", "Ethernet", false)];
+        app.settings.selected_first = false;
         app.adapter_group_mode = mt_service::AdapterGroupMode::AdapterType;
         app.adapter_sort_criteria = mt_service::AdapterSortCriteria::Name;
         let groups = app.adapter_groups();
@@ -5617,6 +5646,7 @@ mod tests {
             },
         ];
 
+        app.settings.selected_first = false;
         // Sort by name ascending.
         app.adapter_sort_criteria = mt_service::AdapterSortCriteria::Name;
         app.adapter_sort_direction = mt_service::SortDirection::Ascending;
@@ -5694,6 +5724,7 @@ mod tests {
         ];
 
         // Group by adapter type.
+        app.settings.selected_first = false;
         app.adapter_group_mode = mt_service::AdapterGroupMode::AdapterType;
         let groups = app.adapter_groups();
         let labels: Vec<&str> = groups.iter().map(|(l, _)| l.as_str()).collect();

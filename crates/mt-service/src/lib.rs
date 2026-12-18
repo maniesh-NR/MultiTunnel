@@ -1095,6 +1095,9 @@ pub struct SettingsView {
     /// older files → false (D8 version-free migration by serde default).
     #[serde(default)]
     pub qos_fair: bool,
+    /// Presentation only. Bonding order lives in bonded_adapters.
+    #[serde(default = "selected_first_default")]
+    pub selected_first: bool,
     /// S23: the remembered main-window WIDTH (restored at startup; saved
     /// debounced after a resize — see the app's Resized handler). Absent
     /// in older files → the stock 1080 (D8 version-free migration by
@@ -1346,6 +1349,10 @@ fn default_speed_test_url() -> String {
 fn default_speed_test_upload_url() -> String {
     "http://speed.cloudflare.com/__up".to_string()
 }
+fn selected_first_default() -> bool {
+    true
+}
+
 fn default_window_w() -> u32 {
     1080
 }
@@ -1404,6 +1411,7 @@ impl Default for SettingsView {
             speed_test_url: default_speed_test_url(),
             speed_test_upload_url: default_speed_test_upload_url(),
             qos_fair: false,
+            selected_first: true,
             window_w: default_window_w(),
             window_h: default_window_h(),
             engine_log_max_bytes: default_engine_log_max_bytes(),
@@ -2262,13 +2270,16 @@ mod s19_migration_tests {
             "log_level": "info"
         }"#;
         let v: SettingsView = serde_json::from_str(json).expect("old settings load");
+        assert!(v.selected_first);
         assert!(!v.qos_fair, "absent key → scheduler off");
         let mut v = SettingsView::default_settings_for_tests();
         v.qos_fair = true;
+        v.selected_first = false;
         let json = serde_json::to_string(&v).expect("serialize");
         assert!(json.contains("\"qos_fair\":true"));
         let back: SettingsView = serde_json::from_str(&json).expect("reload");
         assert!(back.qos_fair);
+        assert!(!back.selected_first);
     }
 
     /// E69: settings.json written before E69 (no rotation/cap keys)
