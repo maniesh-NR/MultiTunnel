@@ -485,7 +485,11 @@ impl LinkFactory for EngineLinkFactory {
                         port,
                         "engine started (listener ready, child verified)"
                     ),
-                    StartFailed { tag, attempt, reason } => tracing::warn!(
+                    StartFailed {
+                        tag,
+                        attempt,
+                        reason,
+                    } => tracing::warn!(
                         target: "mt_engine::lifecycle",
                         tag,
                         attempt,

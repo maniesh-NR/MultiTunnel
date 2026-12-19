@@ -387,13 +387,21 @@ pub enum EngineError {
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
     /// `ensure_alive` began a spawn/respawn attempt.
-    StartRequested { tag: String, attempt: u32, cold: bool },
+    StartRequested {
+        tag: String,
+        attempt: u32,
+        cold: bool,
+    },
     /// E90: OS process creation succeeded (`Command::spawn` returned).
     ProcessCreated { tag: String, pid: u32 },
     /// E90 (Windows): child assigned to the kill-on-close job object.
     JobAssigned { tag: String },
     /// A spawn attempt finished without a live child.
-    StartFailed { tag: String, attempt: u32, reason: StartFailReason },
+    StartFailed {
+        tag: String,
+        attempt: u32,
+        reason: StartFailReason,
+    },
     /// Child spawned, port came up, child verified alive.
     Started { tag: String, port: u16 },
     /// The child process exited.
@@ -580,10 +588,7 @@ impl ManagedEngine {
     /// Execution 89 Phase C: attach a lifecycle event sink. Must be called
     /// before the first connect (same `Arc::get_mut` discipline as the
     /// other builders).
-    pub fn with_event_handler(
-        mut self,
-        handler: Arc<dyn Fn(EngineEvent) + Send + Sync>,
-    ) -> Self {
+    pub fn with_event_handler(mut self, handler: Arc<dyn Fn(EngineEvent) + Send + Sync>) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.on_event = Some(handler);
         }
@@ -617,7 +622,8 @@ impl ManagedEngine {
         let bind_broken_now = lock(&self.inner.state).bind_broken;
         if bind_broken_now {
             let tag = self.inner.tag().to_owned();
-            self.inner.emit(EngineEvent::BindBroken { tag: tag.clone() });
+            self.inner
+                .emit(EngineEvent::BindBroken { tag: tag.clone() });
             tracing::warn!(
                 tag = self.inner.tag(),
                 "stale bind detected (bind failures in engine output); forcing respawn to re-resolve the pinned address"
@@ -1286,7 +1292,8 @@ fn note_child_line_at(state: &Arc<Mutex<LiveState>>, line: &str, now: Instant) {
             return;
         }
     }
-    st.bind_failures.push_back((now, conn_id.unwrap_or_default()));
+    st.bind_failures
+        .push_back((now, conn_id.unwrap_or_default()));
     while st.bind_failures.len() > BIND_FAIL_MAX_RETAINED {
         let _ = st.bind_failures.pop_front();
     }
@@ -1752,7 +1759,8 @@ mod tests {
         format!("2026/12/19 18:13:25.692982 [Info] [{id}] app/proxyman/outbound: failed to process outbound traffic > proxy/vless/outbound: failed to find an available destination > common/retry: [transport/internet/tcp: failed to dial to dest > dial tcp 192.168.0.2:0->203.0.113.1:443: bind: The requested address is not valid in its context.] > common/retry: all retry attempts failed")
     }
 
-    const ACCEPTED: &str = "2026/12/19 18:13:26.000000 [Info] [999] proxy/socks: connection accepted from 127.0.0.1";
+    const ACCEPTED: &str =
+        "2026/12/19 18:13:26.000000 [Info] [999] proxy/socks: connection accepted from 127.0.0.1";
     const INFO_CHATTER: &str = "2026/12/19 18:13:26.100000 [Info] [998] proxy/socks: disconnect";
 
     /// One complete child line per call (the pump splits on newline).
@@ -1785,7 +1793,10 @@ mod tests {
         note_child_line(&state, INFO_CHATTER);
         note_sig(&state, 1);
         let st = lock(&state);
-        assert!(st.bind_broken, "interleaved chatter must not reset the accumulator");
+        assert!(
+            st.bind_broken,
+            "interleaved chatter must not reset the accumulator"
+        );
         assert_eq!(st.bind_failures.len() as u32, BIND_FAIL_THRESHOLD);
     }
 
@@ -1802,9 +1813,15 @@ mod tests {
         for _ in 0..13 {
             note_child_line_at(&state, ACCEPTED, t0 + Duration::from_secs(2));
         }
-        assert!(!lock(&state).bind_broken, "two distinct failures: below threshold");
+        assert!(
+            !lock(&state).bind_broken,
+            "two distinct failures: below threshold"
+        );
         note_child_line_at(&state, &sig_with_id(333), t0 + Duration::from_secs(10));
-        assert!(lock(&state).bind_broken, "third distinct failure in window trips");
+        assert!(
+            lock(&state).bind_broken,
+            "third distinct failure in window trips"
+        );
     }
 
     /// D07: repeated fragments of ONE logical connection count once.
@@ -1816,7 +1833,10 @@ mod tests {
             note_child_line_at(&state, &sig_with_id(424242), t0);
         }
         let st = lock(&state);
-        assert!(!st.bind_broken, "one connection must not trip recovery alone");
+        assert!(
+            !st.bind_broken,
+            "one connection must not trip recovery alone"
+        );
         assert_eq!(st.bind_failures.len(), 1);
     }
 
@@ -1831,9 +1851,15 @@ mod tests {
         let later = t0 + Duration::from_secs(BIND_FAIL_WINDOW_SECS + 10);
         note_child_line_at(&state, &sig_with_id(2), later);
         note_child_line_at(&state, &sig_with_id(3), later + Duration::from_secs(1));
-        assert!(!lock(&state).bind_broken, "expired failure must not count toward a later pair");
+        assert!(
+            !lock(&state).bind_broken,
+            "expired failure must not count toward a later pair"
+        );
         note_child_line_at(&state, &sig_with_id(4), later + Duration::from_secs(2));
-        assert!(lock(&state).bind_broken, "three fresh distinct failures trip");
+        assert!(
+            lock(&state).bind_broken,
+            "three fresh distinct failures trip"
+        );
     }
 
     #[test]
@@ -2157,7 +2183,10 @@ mod tests {
     }
 
     /// Sink that records every lifecycle event into a shared vec.
-    fn capture() -> (Arc<dyn Fn(EngineEvent) + Send + Sync>, Arc<Mutex<Vec<EngineEvent>>>) {
+    fn capture() -> (
+        Arc<dyn Fn(EngineEvent) + Send + Sync>,
+        Arc<Mutex<Vec<EngineEvent>>>,
+    ) {
         let events: Arc<Mutex<Vec<EngineEvent>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = events.clone();
         let handler: Arc<dyn Fn(EngineEvent) + Send + Sync> =
@@ -2211,7 +2240,11 @@ mod tests {
             .iter()
             .filter(|e| matches!(e, EngineEvent::Degraded { attempts: 1, .. }))
             .collect();
-        assert_eq!(degraded.len(), 1, "exactly one Degraded event with 1 attempt");
+        assert_eq!(
+            degraded.len(),
+            1,
+            "exactly one Degraded event with 1 attempt"
+        );
         // A second call must hit the early degraded return and emit nothing new.
         let before = events.lock().unwrap().len();
         let res2 = engine.ensure_alive().await;
@@ -2224,7 +2257,10 @@ mod tests {
             .iter()
             .filter(|e| matches!(e, EngineEvent::StartRequested { .. }))
             .count();
-        assert_eq!(requested_total, 1, "only one StartRequested across both calls");
+        assert_eq!(
+            requested_total, 1,
+            "only one StartRequested across both calls"
+        );
     }
 
     /// H1 (E90): immediate-exit child fixture — the test binary itself as
@@ -2271,7 +2307,10 @@ mod tests {
                 )
             })
             .count();
-        assert!(created >= 1, "process creation must be observed, got {created}");
+        assert!(
+            created >= 1,
+            "process creation must be observed, got {created}"
+        );
         assert!(
             died_before >= 1,
             "immediate exit must classify ChildDiedBeforePort, events: {ev:?}"
@@ -2304,7 +2343,10 @@ mod tests {
             note_child_line_at(&state, &sig_with_id(base + 3), t0 + Duration::from_secs(9));
             {
                 let st = lock(&state);
-                assert!(st.bind_broken, "cycle {cycle}: third distinct failure trips");
+                assert!(
+                    st.bind_broken,
+                    "cycle {cycle}: third distinct failure trips"
+                );
                 assert!(st.bind_failures.len() <= BIND_FAIL_MAX_RETAINED);
             }
             // Generation replacement (spawn_once reset) clears evidence.
@@ -2313,7 +2355,10 @@ mod tests {
                 st.bind_failures.clear();
                 st.bind_broken = false;
             }
-            assert!(!lock(&state).bind_broken, "cycle {cycle}: reset between cycles");
+            assert!(
+                !lock(&state).bind_broken,
+                "cycle {cycle}: reset between cycles"
+            );
         }
     }
 }

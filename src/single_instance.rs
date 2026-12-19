@@ -331,7 +331,8 @@ mod tests {
                                 rd.filter_map(|e| e.ok())
                                     .filter(|e| {
                                         e.file_name().to_string_lossy().starts_with("lost-")
-                                            && e.file_name().to_string_lossy() != format!("lost-{pid}")
+                                            && e.file_name().to_string_lossy()
+                                                != format!("lost-{pid}")
                                     })
                                     .count()
                             })
