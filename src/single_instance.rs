@@ -288,16 +288,65 @@ mod tests {
 
     /// E77 Workstream B: N REAL concurrent processes race for the lock;
     /// exactly one wins. (Same-process sequential tests are insufficient.)
+    ///
+    /// E90 synchronization fix: the pre-fix version had the winner hold
+    /// for a fixed 400 ms then exit 0. Under load, a loser process could
+    /// be spawned/started AFTER that hold elapsed and legitimately
+    /// acquire the (now free) lock — a child-readiness race in the TEST,
+    /// not a mutex defect (observed flake: "got 2"). Deterministic
+    /// barrier instead of sleep tuning:
+    ///   1. children wait for a `go` marker file, then race `acquire`
+    ///      simultaneously;
+    ///   2. losers write `lost-<pid>` markers before exiting 1;
+    ///   3. the winner waits until ALL losers have recorded their
+    ///      attempt (bounded) before exiting 0 — so it can never
+    ///      release the lock before every contender has tried.
     #[test]
     fn concurrent_process_single_owner() {
-        // Child mode (env-gated): acquire, hold ~400ms, exit 0 (won) / 1.
+        // Child mode (env-gated): barrier-wait, acquire, record outcome.
         if let Ok(p) = std::env::var("MT_SI_CHILD_RACE") {
-            match acquire(Path::new(&p)) {
+            let dir = Path::new(&p);
+            let pid = std::process::id();
+            // 1. Barrier: wait for the parent's go signal (bounded).
+            let go = dir.join("si-go");
+            let mut released = false;
+            for _ in 0..2000 {
+                if go.exists() {
+                    released = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if !released {
+                std::process::exit(2);
+            }
+            match acquire(dir) {
                 Ok(_g) => {
-                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    let _ = std::fs::write(dir.join(format!("won-{pid}")), "");
+                    // 3. Hold until every loser has attempted (bounded):
+                    //    never release before all contenders tried.
+                    for _ in 0..2000 {
+                        let lost = std::fs::read_dir(dir)
+                            .map(|rd| {
+                                rd.filter_map(|e| e.ok())
+                                    .filter(|e| {
+                                        e.file_name().to_string_lossy().starts_with("lost-")
+                                            && e.file_name().to_string_lossy() != format!("lost-{pid}")
+                                    })
+                                    .count()
+                            })
+                            .unwrap_or(0);
+                        if lost >= 7 {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
                     std::process::exit(0);
                 }
-                Err(_) => std::process::exit(1),
+                Err(_) => {
+                    let _ = std::fs::write(dir.join(format!("lost-{pid}")), "");
+                    std::process::exit(1);
+                }
             }
         }
         let dir = scratch();
@@ -316,6 +365,8 @@ mod tests {
                 .expect("spawn child");
             children.push(child);
         }
+        // Release all contenders simultaneously (barrier).
+        std::fs::write(dir.join("si-go"), "").expect("write go barrier");
         let mut winners = 0usize;
         for mut c in children {
             let code = c.wait().expect("wait child").code().unwrap_or(-1);
