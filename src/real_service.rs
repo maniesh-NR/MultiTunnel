@@ -450,6 +450,67 @@ impl LinkFactory for EngineLinkFactory {
             if let Some(source) = source {
                 engine = engine.with_bind_source(Arc::new(source));
             }
+            // E90 (Phase G): production lifecycle-event consumer. The E89
+            // sink existed but no production code registered one, so engine
+            // lifecycle was unobservable outside the engine log file. This
+            // handler forwards REDACTED lifecycle transitions (tag, port,
+            // pid, attempt, typed reason — never destinations or credential
+            // material) to tracing. It captures nothing mutable and takes
+            // no locks, so it cannot block or deadlock engine management
+            // (emits also never run under the engine state lock).
+            engine = engine.with_event_handler(Arc::new(|ev| {
+                use mt_engine::EngineEvent::*;
+                match ev {
+                    StartRequested { tag, attempt, cold } => tracing::info!(
+                        target: "mt_engine::lifecycle",
+                        tag,
+                        attempt,
+                        cold,
+                        "engine start requested"
+                    ),
+                    ProcessCreated { tag, pid } => tracing::info!(
+                        target: "mt_engine::lifecycle",
+                        tag,
+                        pid,
+                        "engine process created"
+                    ),
+                    JobAssigned { tag } => tracing::debug!(
+                        target: "mt_engine::lifecycle",
+                        tag,
+                        "engine assigned to kill-on-close job"
+                    ),
+                    Started { tag, port } => tracing::info!(
+                        target: "mt_engine::lifecycle",
+                        tag,
+                        port,
+                        "engine started (listener ready, child verified)"
+                    ),
+                    StartFailed { tag, attempt, reason } => tracing::warn!(
+                        target: "mt_engine::lifecycle",
+                        tag,
+                        attempt,
+                        reason = ?reason,
+                        "engine start failed"
+                    ),
+                    Stopped { tag, manual } => tracing::info!(
+                        target: "mt_engine::lifecycle",
+                        tag,
+                        manual,
+                        "engine stopped"
+                    ),
+                    Degraded { tag, attempts } => tracing::warn!(
+                        target: "mt_engine::lifecycle",
+                        tag,
+                        attempts,
+                        "engine degraded (respawn budget exhausted)"
+                    ),
+                    BindBroken { tag } => tracing::warn!(
+                        target: "mt_engine::lifecycle",
+                        tag,
+                        "engine bind broken; forcing respawn with re-resolved address"
+                    ),
+                }
+            }));
             // E69: engine-log rotation caps from settings (refreshed
             // into the shared cell at every connect).
             let (log_max_bytes, log_retained) = *wlock(&self.log_rotation);
