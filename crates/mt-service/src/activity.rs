@@ -31,6 +31,25 @@ impl Status {
         }
     }
 }
+/// How the application name (when present) was obtained. `Observed` means
+/// the Windows owner-PID table matched the complete client->listener
+/// tuple for this exact connection. `Unknown` means no attribution could
+/// be established. The model never infers an application from a domain,
+/// so there is deliberately no inferred variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Attribution {
+    Observed,
+    #[default]
+    Unknown,
+}
+impl Attribution {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Observed => "observed",
+            Self::Unknown => "unknown application",
+        }
+    }
+}
 #[derive(Clone)]
 pub struct Record {
     pub adapter: Option<Arc<str>>,
@@ -41,6 +60,7 @@ pub struct Record {
     pub started: u64,
     pub elapsed_ms: u64,
     pub app: Option<(String, u32, u64)>,
+    pub attribution: Attribution,
     pub host: String,
     pub port: u16,
     pub protocol: &'static str,
@@ -82,6 +102,7 @@ impl History {
                 return;
             }
             row.app.clone_from(&old.app);
+            row.attribution = old.attribution;
         } else {
             if row.status != Status::Connecting {
                 return;
@@ -109,6 +130,7 @@ impl History {
             self.version += 1;
             let row = Arc::make_mut(row);
             row.app = Some(app);
+            row.attribution = Attribution::Observed;
             row.sequence = self.version;
         }
     }
@@ -142,6 +164,7 @@ mod tests {
             started: 0,
             elapsed_ms: 0,
             app: None,
+            attribution: Attribution::Unknown,
             host: "test.invalid".into(),
             port: 443,
             protocol: "CONNECT",
@@ -168,6 +191,22 @@ mod tests {
         h.update(record(1, Status::Connecting));
         assert!(h.rows.is_empty());
     }
+    #[test]
+    fn attribution_is_observed_only_after_owner_match() {
+        let mut h = History::default();
+        h.update(record(1, Status::Connecting));
+        assert_eq!(h.rows[&1].attribution, Attribution::Unknown);
+        h.attribute(1, ("example.exe".into(), 4242, 7));
+        h.update(record(1, Status::Open));
+        let row = &h.rows[&1];
+        assert_eq!(row.attribution, Attribution::Observed);
+        assert_eq!(row.app.as_ref().map(|a| a.0.as_str()), Some("example.exe"));
+        // Unknown rows never gain a guessed application.
+        h.update(record(2, Status::Connecting));
+        assert!(h.rows[&2].app.is_none());
+        assert_eq!(h.rows[&2].attribution.label(), "unknown application");
+    }
+
     #[test]
     fn churn_preserves_active() {
         let mut h = History::default();

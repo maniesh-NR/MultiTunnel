@@ -4186,7 +4186,11 @@ fn activity_view(app: &App) -> Element<'_> {
                         app,
                         format!(
                             "{} · {} · port {} · {}",
-                            explorer::app(r),
+                            if r.attribution == mt_service::activity::Attribution::Observed {
+                                format!("{} (observed)", explorer::app(r))
+                            } else {
+                                explorer::app(r).to_string()
+                            },
                             r.host,
                             r.port,
                             r.protocol

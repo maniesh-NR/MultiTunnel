@@ -67,9 +67,14 @@ pub struct Explorer {
     pub all: bool,
 }
 pub fn app(r: &Record) -> &str {
-    r.app
-        .as_ref()
-        .map_or("Unknown application", |a| a.0.as_str())
+    // Only an observed owner-PID match may name an application; anything
+    // else stays honestly unknown (never inferred from the destination).
+    if r.attribution == mt_service::activity::Attribution::Observed {
+        if let Some(a) = r.app.as_ref() {
+            return a.0.as_str();
+        }
+    }
+    "Unknown application"
 }
 fn key(r: &Record, by: usize) -> String {
     match by {
@@ -315,6 +320,7 @@ mod tests {
                 started: 1,
                 elapsed_ms: 5,
                 app: Some(("Sensitive.exe".into(), 100, 1)),
+                attribution: mt_service::activity::Attribution::Observed,
                 host: "example.invalid".into(),
                 port: if id == 3 { 80 } else { 443 },
                 protocol: "CONNECT",

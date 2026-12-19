@@ -495,6 +495,7 @@ impl MtService for MockService {
                     started: 1_800_000_000 + id,
                     elapsed_ms: 100 + id,
                     app: Some((format!("Demo {}.exe", id % 3), 100, 1)),
+                    attribution: mt_service::activity::Attribution::Observed,
                     host: format!("node{}.example.invalid", id % 8),
                     port: 443,
                     protocol: "CONNECT",
