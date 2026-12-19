@@ -4144,7 +4144,7 @@ pub fn logs(app: &App) -> Element<'_> {
 }
 
 fn activity_view(app: &App) -> Element<'_> {
-    use crate::explorer::{self, Control::*, GROUPS, SORTS, TIMES};
+    use crate::explorer::{self, Control::*, FILTERS, GROUPS, SORTS, TIMES};
     let e = &app.explorer;
     let colors = traffic(app.theme.scheme);
     let btn = |label: &str, c| m3_button(label, true, ButtonKind::Tonal, Message::Activity(c), app);
@@ -4153,7 +4153,7 @@ fn activity_view(app: &App) -> Element<'_> {
         secondary_text(app,format!("{} retained · {} dropped · Memory only. Clear removes retained activity. Counts are relay payload at close.",e.snapshot.rows.len(),e.snapshot.dropped)),
         row![text_input("App, host, route, status or port:443",&e.query).on_input(|s|Message::Activity(Search(s))).padding(7).width(Length::Fill),pick_list(TIMES,Some(TIMES[e.time]),|v|Message::Activity(Time(v))),btn("Reset",Reset)].spacing(6),
         row![text("Group"),pick_list(GROUPS,Some(GROUPS[e.group]),|v|Message::Activity(Group(v))),text("then"),pick_list(GROUPS,Some(GROUPS[e.then]),|v|Message::Activity(Then(v))),btn(if e.all{"Collapse all"}else{"Expand all"},All(!e.all))].spacing(6),
-        row![text("Sort"),pick_list(SORTS,Some(SORTS[e.sort]),|v|Message::Activity(Sort(v))),btn(if e.ascending{"Ascending"}else{"Descending"},Reverse)].spacing(6)
+        row![text("Sort"),pick_list(SORTS,Some(SORTS[e.sort]),|v|Message::Activity(Sort(v))),text("Status"),pick_list(FILTERS,Some(FILTERS[e.filter]),|v|Message::Activity(Filter(v))),btn(if e.ascending{"Ascending"}else{"Descending"},Reverse)].spacing(6)
     ].spacing(8);
     let groups = e.groups();
     let mut lines = Vec::new();

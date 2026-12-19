@@ -189,6 +189,10 @@ pub struct Flags {
     pub smoke: bool,
     /// `--fixture`: select a mock fixture for deterministic testing.
     pub fixture: Fixture,
+    /// `--screen <name>`: open the GUI on a specific screen for capture rigs.
+    pub initial_screen: Option<Screen>,
+    /// `--activity-open`: open Logs with the Activity explorer visible.
+    pub activity_open: bool,
     /// Emit capture diagnostics; enabled only by the stand-alone mock binary.
     #[cfg(feature = "mock")]
     pub mock_diagnostics: bool,
@@ -233,6 +237,28 @@ impl Flags {
                         Fixture::Default
                     }
                 };
+            } else if s == "--screen" {
+                flags.initial_screen = match args_iter.next_if(|arg| !arg.as_ref().starts_with('-'))
+                {
+                    Some(val) => match val.as_ref().to_ascii_lowercase().as_str() {
+                        "status" => Some(Screen::Status),
+                        "servers" => Some(Screen::Servers),
+                        "adapters" => Some(Screen::Adapters),
+                        "routing" => Some(Screen::Routing),
+                        "settings" => Some(Screen::Settings),
+                        "logs" => Some(Screen::Logs),
+                        other => {
+                            eprintln!("Unknown screen '{}', using status", other);
+                            None
+                        }
+                    },
+                    None => {
+                        eprintln!("Missing screen value, using status");
+                        None
+                    }
+                };
+            } else if s == "--activity-open" {
+                flags.activity_open = true;
             }
         }
         flags
@@ -1046,7 +1072,7 @@ impl App {
             service,
             events_rx,
             flags,
-            screen: Screen::Status,
+            screen: flags.initial_screen.unwrap_or(Screen::Status),
             status: None,
             recovery_attempts_draft: None,
             recovery_interval_draft: None,
@@ -1143,6 +1169,11 @@ impl App {
     /// notification icons).
     pub fn init(service: Arc<dyn MtService>, flags: Flags) -> (Self, iced::Task<Message>) {
         let mut app = Self::new(service, flags);
+        if app.flags.activity_open {
+            app.screen = Screen::Logs;
+            app.explorer.visible = true;
+            app.explorer.refresh(app.service.as_ref());
+        }
         // S16: the app boots not-connected → the monochrome tray icon.
         let initial_icon = crate::tray::TrayIcon::Mono;
         if let Some((handle, rx)) = crate::tray::spawn(
@@ -1208,6 +1239,11 @@ impl App {
             })
             .collect();
         app.seed_initial_logs();
+        if app.flags.activity_open {
+            app.screen = Screen::Logs;
+            app.explorer.visible = true;
+            app.explorer.refresh(app.service.as_ref());
+        }
         app
     }
 
