@@ -227,4 +227,36 @@ mod tests {
         assert_eq!(h.rows.len(), LIMIT);
         assert!(h.rows.contains_key(&1));
     }
+
+    #[test]
+    fn rollover_evicts_oldest_finished_then_counts_drops_when_all_active() {
+        let mut h = History::default();
+        h.update(record(1, Status::Connecting));
+        h.update(record(2, Status::Connecting));
+        h.update(record(2, Status::Closed));
+        for i in 3..=(LIMIT as u64) {
+            h.update(record(i, Status::Connecting));
+        }
+        assert_eq!(h.rows.len(), LIMIT);
+        // Full map: the oldest finished row is evicted to admit the new one.
+        h.update(record(LIMIT as u64 + 1, Status::Connecting));
+        assert_eq!(h.rows.len(), LIMIT);
+        assert_eq!(h.dropped, 0);
+        assert!(!h.rows.contains_key(&2));
+        assert!(h.rows.contains_key(&1));
+        assert!(h.rows.contains_key(&(LIMIT as u64 + 1)));
+        // A full map of active rows cannot evict anything and must count the
+        // drop rather than corrupt or silently overwrite an active row.
+        h.clear();
+        for i in 1..=(LIMIT as u64) {
+            h.update(record(200_000 + i, Status::Connecting));
+        }
+        assert_eq!(h.rows.len(), LIMIT);
+        let before = h.version;
+        h.update(record(300_000, Status::Connecting));
+        assert_eq!(h.rows.len(), LIMIT);
+        assert_eq!(h.dropped, 1);
+        assert!(!h.rows.contains_key(&300_000));
+        assert_eq!(h.version, before + 1);
+    }
 }

@@ -264,4 +264,60 @@ mod windows {
         v[13] = 11;
         assert_eq!(owner(&v, v6, dst), None);
     }
+
+    /// E86 live ground truth: a separate process connects to a loopback
+    /// listener; the production owner() matcher must return that child's
+    /// PID for the exact client->listener tuple and image() must resolve its
+    /// executable. Non-loopback tuples must never match.
+    #[test]
+    fn live_child_owner_is_observed_for_loopback_tuple() {
+        use std::net::TcpListener;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener_addr = listener.local_addr().unwrap();
+        let script = format!(
+            "$c=New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', {}); Start-Sleep -Seconds 15; $c.Close()",
+            listener_addr.port()
+        );
+        let mut child = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn powershell child");
+        let start = SystemTime::now();
+        let (_stream, client_addr) = listener.accept().expect("accept child connection");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut found = None;
+        while Instant::now() < deadline {
+            if let Some(t) = table(false) {
+                if let Some(pid) = owner(&t, client_addr, listener_addr) {
+                    if pid == child.id() {
+                        found = Some((pid, t));
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let result = found.map(|(pid, t)| {
+            let app = image(pid, start);
+            let non_loop = "192.0.2.1:4567".parse::<SocketAddr>().unwrap();
+            let wrong = owner(&t, non_loop, listener_addr);
+            (app, wrong)
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        let (app, wrong) = result.expect("child PID never appeared in owner table");
+        let (name, pid, ticks) = app.expect("child image resolution failed");
+        assert_eq!(pid, child.id());
+        assert!(ticks > 0);
+        assert!(
+            name.eq_ignore_ascii_case("powershell.exe") || name.eq_ignore_ascii_case("pwsh.exe"),
+            "unexpected child image: {name}"
+        );
+        assert_eq!(wrong, None);
+    }
 }
