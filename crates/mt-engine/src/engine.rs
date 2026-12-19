@@ -114,10 +114,20 @@ const PORT_STEP_MS: u64 = 100;
 /// WSAEADDRNOTAVAIL). A stale `sendThrough` pin produces a stream of
 /// exactly this signature while the engine child stays alive.
 const BIND_FAIL_SIGNATURE: &str = "bind: The requested address is not valid";
-/// S24: consecutive signature lines in the child's output that trip the
-/// bind-broken flag (Xray retries emit several per failed connection, so
-/// one dead probe connection is usually enough; 3 keeps the margin).
+/// S24/E90: distinct signature failures within [`BIND_FAIL_WINDOW`] that
+/// trip the bind-broken flag. E90 replaced the pre-fix consecutive-line
+/// heuristic (reset by ANY nonmatching line) with this time-windowed
+/// accumulation: in the Dec 19 2026 Ethernet-4 incident, 307 bind errors
+/// arrived with a median of 13 ordinary Xray lines interleaved between
+/// them, so the longest consecutive streak was 2 and the old detector
+/// never tripped. Ordinary output (incl. local SOCKS `accepted` lines,
+/// which prove nothing about outbound health) must not erase evidence;
+/// failures instead expire out of the window.
 const BIND_FAIL_THRESHOLD: u32 = 3;
+/// S24/E90: sliding window for bind-failure accumulation (seconds).
+const BIND_FAIL_WINDOW_SECS: u64 = 30;
+/// S24/E90: hard cap on retained failure records (bounded memory).
+const BIND_FAIL_MAX_RETAINED: usize = 64;
 /// S24 (issue #5): budget for the probe's payload roundtrip (the request
 /// write + first response byte). The merge-layer probe budget (5 s) and
 /// the connect-flow budgets wrap this whole probe.
@@ -378,6 +388,10 @@ pub enum EngineError {
 pub enum EngineEvent {
     /// `ensure_alive` began a spawn/respawn attempt.
     StartRequested { tag: String, attempt: u32, cold: bool },
+    /// E90: OS process creation succeeded (`Command::spawn` returned).
+    ProcessCreated { tag: String, pid: u32 },
+    /// E90 (Windows): child assigned to the kill-on-close job object.
+    JobAssigned { tag: String },
     /// A spawn attempt finished without a live child.
     StartFailed { tag: String, attempt: u32, reason: StartFailReason },
     /// Child spawned, port came up, child verified alive.
@@ -451,11 +465,14 @@ struct LiveState {
     degraded: bool,
     /// True once any spawn attempt has been made (cold-start detection).
     spawned_once: bool,
-    /// S24 (issue #4): consecutive outbound bind-failure signature lines
-    /// seen in the child's output (WSAEADDRNOTAVAIL class). Reset at every
-    /// spawn; trips `bind_broken` at [`BIND_FAIL_THRESHOLD`].
-    bind_fail_streak: u32,
-    /// S24: set when `bind_fail_streak` tripped — the pinned source
+    /// S24/E90 (issue #4): recent outbound bind-failure observations
+    /// (WSAEADDRNOTAVAIL class) as `(instant, connection id)` pairs.
+    /// Distinct connection ids within [`BIND_FAIL_WINDOW_SECS`] feed the
+    /// detector; the same logical connection repeating the signature
+    /// counts once. Cleared at every spawn; entries expire by time, NOT
+    /// by interleaved ordinary output.
+    bind_failures: std::collections::VecDeque<(Instant, String)>,
+    /// S24/E90: set when the windowed detector tripped — the pinned source
     /// address is stale (or the local routing is broken); the next
     /// `ensure_alive` forces a respawn so the bind source re-resolves.
     /// Cleared at every spawn.
@@ -594,7 +611,11 @@ impl ManagedEngine {
         // the child's output), so the config must be regenerated from the
         // re-resolved bind. kill_and_clear reaps synchronously, so the
         // episode below cannot hand back the stale slot.
-        if lock(&self.inner.state).bind_broken {
+        // E90: read the flag, DROP the guard, then emit — event callbacks
+        // must never run while the state lock is held (reentrancy/deadlock
+        // hazard; the sink is arbitrary production/test code).
+        let bind_broken_now = lock(&self.inner.state).bind_broken;
+        if bind_broken_now {
             let tag = self.inner.tag().to_owned();
             self.inner.emit(EngineEvent::BindBroken { tag: tag.clone() });
             tracing::warn!(
@@ -864,7 +885,7 @@ impl EngineInner {
         {
             let mut st = lock(&self.state);
             st.manual_stop = false;
-            st.bind_fail_streak = 0;
+            st.bind_failures.clear();
             st.bind_broken = false;
         }
 
@@ -909,6 +930,12 @@ impl EngineInner {
         let mut child = cmd
             .spawn()
             .map_err(|e| anyhow::anyhow!("engine `{tag}`: spawn failed: {e}"))?;
+        // E90: process creation succeeded — record pid before any later
+        // failure point (job assignment, port wait) can abandon the spawn.
+        self.emit(EngineEvent::ProcessCreated {
+            tag: tag.to_owned(),
+            pid: child.id(),
+        });
 
         // 3b. Windows: put the child in a kill-on-close job object
         //     (S6-REV-C P1-2). Assignment failures are fatal for this
@@ -922,6 +949,10 @@ impl EngineInner {
                 let _ = child.wait();
                 anyhow::anyhow!("engine `{tag}`: job object setup failed: {e}")
             })?;
+            // E90: kill-on-close containment established.
+            self.emit(EngineEvent::JobAssigned {
+                tag: tag.to_owned(),
+            });
             Some(j)
         };
 
@@ -1165,8 +1196,12 @@ fn waiter_loop(
         std::thread::sleep(Duration::from_millis(WAITER_POLL_MS));
     }
     if died {
-        let st = lock(&state);
-        let manual = st.manual_stop;
+        // E90: copy the flag and DROP the guard before emitting — sinks
+        // must never run under the state lock.
+        let manual = {
+            let st = lock(&state);
+            st.manual_stop
+        };
         if manual {
             tracing::debug!(tag, "engine child stopped manually");
         } else {
@@ -1197,27 +1232,92 @@ fn spawn_waiter(
     }
 }
 
-/// S24 (issue #4): inspect one complete child output line for the stale-
-/// bind error signature (Windows WSAEADDRNOTAVAIL class). Consecutive
-/// signature lines feed `bind_fail_streak`; a non-signature line resets it
-/// (Xray retries emit several per failed connection, so one dead probe
-/// connection trips the flag at [`BIND_FAIL_THRESHOLD`] while ordinary
-/// log chatter cannot). At the threshold, `bind_broken` is set — the next
-/// `ensure_alive` forces a respawn that re-resolves the pinned address.
+/// S24/E90 (issue #4): inspect one complete child output line for the stale-
+/// bind error signature (Windows WSAEADDRNOTAVAIL class).
+///
+/// E90 CORRECTION of the pre-fix heuristic: the original detector counted
+/// CONSECUTIVE signature lines and reset the counter on ANY nonmatching
+/// line. Historical replay of the Dec 19 2026 extended Ethernet-4 log
+/// (307 bind errors, median 13 ordinary lines interleaved between them,
+/// longest consecutive matching run = 2) proved the old detector could
+/// never trip during a prolonged genuine bind failure — ordinary Xray
+/// output, including local SOCKS `accepted` lines (which say nothing
+/// about outbound health), erased the evidence.
+///
+/// Corrected policy: record each DISTINCT connection's signature failure
+/// with its observation instant; trip `bind_broken` at
+/// [`BIND_FAIL_THRESHOLD`] distinct connections within the sliding
+/// [`BIND_FAIL_WINDOW_SECS`] window. Nonmatching lines never reset the
+/// accumulator — failures expire by time alone. Repeated fragments from
+/// the same logical connection (same bracketed numeric id in the Xray
+/// line) count once. All of this is per-engine state, so one adapter's
+/// failures cannot affect another engine's recovery.
 fn note_child_line(state: &Arc<Mutex<LiveState>>, line: &str) {
-    let mut st = lock(state);
-    if line.contains(BIND_FAIL_SIGNATURE) {
-        st.bind_fail_streak += 1;
-        if st.bind_fail_streak >= BIND_FAIL_THRESHOLD && !st.bind_broken {
-            st.bind_broken = true;
-            tracing::warn!(
-                "engine output shows repeated stale-bind failures ({}x); bind-broken flag set",
-                st.bind_fail_streak
-            );
-        }
-    } else {
-        st.bind_fail_streak = 0;
+    note_child_line_at(state, line, Instant::now());
+}
+
+/// [`note_child_line`] with an injected clock (deterministic replay tests).
+fn note_child_line_at(state: &Arc<Mutex<LiveState>>, line: &str, now: Instant) {
+    if !line.contains(BIND_FAIL_SIGNATURE) {
+        // E90: ordinary output must NOT erase outbound failure evidence.
+        // (Local `accepted` lines in particular prove only that the
+        // loopback listener took the connection, not that any outbound
+        // dial succeeded.)
+        return;
     }
+    let conn_id = parse_conn_id(line);
+    let mut st = lock(state);
+    // Expire failures outside the sliding window (time-based decay is
+    // the ONLY reset besides spawn/generation replacement).
+    let cutoff = now.checked_sub(Duration::from_secs(BIND_FAIL_WINDOW_SECS));
+    if let Some(cutoff) = cutoff {
+        while let Some((t, _)) = st.bind_failures.front() {
+            if *t < cutoff {
+                st.bind_failures.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+    // Dedupe: multiple retry fragments of ONE logical outbound
+    // connection count once toward recovery (bounded recovery).
+    if let Some(id) = &conn_id {
+        if st.bind_failures.iter().any(|(_, c)| c == id) {
+            return;
+        }
+    }
+    st.bind_failures.push_back((now, conn_id.unwrap_or_default()));
+    while st.bind_failures.len() > BIND_FAIL_MAX_RETAINED {
+        let _ = st.bind_failures.pop_front();
+    }
+    let distinct = st.bind_failures.len() as u32;
+    if distinct >= BIND_FAIL_THRESHOLD && !st.bind_broken {
+        st.bind_broken = true;
+        tracing::warn!(
+            "engine output shows repeated stale-bind failures ({distinct}x within {BIND_FAIL_WINDOW_SECS}s); bind-broken flag set"
+        );
+    }
+}
+
+/// Extract Xray's bracketed numeric connection id (`[Info] [123456789] …`)
+/// if present. Returns `None` for lines without one (counted singly).
+fn parse_conn_id(line: &str) -> Option<String> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            let start = i + 1;
+            let mut j = start;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > start && j < bytes.len() && bytes[j] == b']' {
+                return Some(line[start..j].to_string());
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Pump body (synchronous, `core_proc` discipline): append every chunk to
@@ -1638,10 +1738,22 @@ mod tests {
         assert!(stem.starts_with("engine-eu-west-1-"));
     }
 
-    // --- S24 (issue #4): note_child_line trips bind_broken on the
-    // stale-bind signature and resets on ordinary chatter ---
+    // --- S24/E90 (issue #4): time-windowed bind-failure detector ---
+    // E90 historical replay (Dec 19 2026 extended Ethernet-4 log): 307
+    // bind errors, longest consecutive run = 2, median 13 interleaved
+    // ordinary lines. The pre-fix consecutive-reset detector NEVER trips
+    // on that ordering; the windowed detector trips at the 3rd distinct
+    // connection inside 30 s. Tests D01–D08 below pin both behaviors.
 
     const SIG: &str = "failed to dial: bind: The requested address is not valid in its context.";
+
+    /// Signature line carrying Xray's bracketed connection id.
+    fn sig_with_id(id: u64) -> String {
+        format!("2026/12/19 18:13:25.692982 [Info] [{id}] app/proxyman/outbound: failed to process outbound traffic > proxy/vless/outbound: failed to find an available destination > common/retry: [transport/internet/tcp: failed to dial to dest > dial tcp 192.168.0.2:0->203.0.113.1:443: bind: The requested address is not valid in its context.] > common/retry: all retry attempts failed")
+    }
+
+    const ACCEPTED: &str = "2026/12/19 18:13:26.000000 [Info] [999] proxy/socks: connection accepted from 127.0.0.1";
+    const INFO_CHATTER: &str = "2026/12/19 18:13:26.100000 [Info] [998] proxy/socks: disconnect";
 
     /// One complete child line per call (the pump splits on newline).
     fn note_sig(state: &Arc<Mutex<LiveState>>, times: usize) {
@@ -1657,19 +1769,71 @@ mod tests {
         assert!(!lock(&state).bind_broken, "below threshold");
         note_sig(&state, 1);
         let st = lock(&state);
-        assert!(st.bind_broken, "third consecutive signature trips");
-        assert_eq!(st.bind_fail_streak, BIND_FAIL_THRESHOLD);
+        assert!(st.bind_broken, "third distinct signature trips");
+        assert_eq!(st.bind_failures.len() as u32, BIND_FAIL_THRESHOLD);
     }
 
+    /// D02/D03 (E90 corrected semantics): ordinary output — including
+    /// local SOCKS `accepted` lines, which prove nothing about outbound
+    /// health — must NOT erase bind-failure evidence. (Pre-fix behavior
+    /// reset the streak here; that is the defect under repair.)
     #[test]
-    fn s24_ordinary_chatter_resets_the_streak() {
+    fn s24_ordinary_chatter_does_not_reset_evidence() {
         let state = Arc::new(Mutex::new(LiveState::default()));
         note_sig(&state, 2);
         note_child_line(&state, "connection accepted from 127.0.0.1");
+        note_child_line(&state, INFO_CHATTER);
         note_sig(&state, 1);
         let st = lock(&state);
-        assert!(!st.bind_broken, "interleaved chatter must reset the streak");
-        assert_eq!(st.bind_fail_streak, 1);
+        assert!(st.bind_broken, "interleaved chatter must not reset the accumulator");
+        assert_eq!(st.bind_failures.len() as u32, BIND_FAIL_THRESHOLD);
+    }
+
+    /// D05: historical ordering miniature — bind,bind,13x ordinary,
+    /// bind (longest consecutive run = 2, as in the real 307-error log).
+    /// Pre-fix detector: never trips. Corrected: trips on the 3rd
+    /// distinct connection within the window.
+    #[test]
+    fn e90_d05_historical_ordering_trips_windowed_detector() {
+        let state = Arc::new(Mutex::new(LiveState::default()));
+        let t0 = Instant::now();
+        note_child_line_at(&state, &sig_with_id(111), t0);
+        note_child_line_at(&state, &sig_with_id(222), t0 + Duration::from_secs(1));
+        for _ in 0..13 {
+            note_child_line_at(&state, ACCEPTED, t0 + Duration::from_secs(2));
+        }
+        assert!(!lock(&state).bind_broken, "two distinct failures: below threshold");
+        note_child_line_at(&state, &sig_with_id(333), t0 + Duration::from_secs(10));
+        assert!(lock(&state).bind_broken, "third distinct failure in window trips");
+    }
+
+    /// D07: repeated fragments of ONE logical connection count once.
+    #[test]
+    fn e90_d07_same_connection_counts_once() {
+        let state = Arc::new(Mutex::new(LiveState::default()));
+        let t0 = Instant::now();
+        for _ in 0..5 {
+            note_child_line_at(&state, &sig_with_id(424242), t0);
+        }
+        let st = lock(&state);
+        assert!(!st.bind_broken, "one connection must not trip recovery alone");
+        assert_eq!(st.bind_failures.len(), 1);
+    }
+
+    /// D08/window expiry: a lone historic failure followed by a long
+    /// healthy period decays away; it cannot combine with much later
+    /// failures to trip the detector.
+    #[test]
+    fn e90_d08_failures_expire_outside_window() {
+        let state = Arc::new(Mutex::new(LiveState::default()));
+        let t0 = Instant::now();
+        note_child_line_at(&state, &sig_with_id(1), t0);
+        let later = t0 + Duration::from_secs(BIND_FAIL_WINDOW_SECS + 10);
+        note_child_line_at(&state, &sig_with_id(2), later);
+        note_child_line_at(&state, &sig_with_id(3), later + Duration::from_secs(1));
+        assert!(!lock(&state).bind_broken, "expired failure must not count toward a later pair");
+        note_child_line_at(&state, &sig_with_id(4), later + Duration::from_secs(2));
+        assert!(lock(&state).bind_broken, "three fresh distinct failures trip");
     }
 
     #[test]
@@ -1677,10 +1841,14 @@ mod tests {
         let state = Arc::new(Mutex::new(LiveState::default()));
         note_sig(&state, BIND_FAIL_THRESHOLD as usize);
         assert!(lock(&state).bind_broken);
-        // spawn_once resets both fields for the fresh cycle.
-        lock(&state).bind_fail_streak = 0;
-        lock(&state).bind_broken = false;
+        // spawn_once clears the accumulator + flag for the fresh cycle.
+        {
+            let mut st = lock(&state);
+            st.bind_failures.clear();
+            st.bind_broken = false;
+        }
         assert!(!lock(&state).bind_broken);
+        assert!(lock(&state).bind_failures.is_empty());
     }
 
     // --- E69 log rotation ---
