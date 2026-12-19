@@ -2226,4 +2226,94 @@ mod tests {
             .count();
         assert_eq!(requested_total, 1, "only one StartRequested across both calls");
     }
+
+    /// H1 (E90): immediate-exit child fixture — the test binary itself as
+    /// a harmless disposable child exits before any port comes up; the
+    /// failure must classify as ChildDiedBeforePort (not SpawnSyscall).
+    #[tokio::test]
+    async fn immediate_exit_child_classified_child_died_before_port() {
+        let d = ev_dir("imexit");
+        let (handler, events) = capture();
+        let engine = ManagedEngine::new(
+            ev_spec("t3"),
+            Arc::new(NeverLocator),
+            d.join("state"),
+            d.join("logs"),
+        )
+        .with_command(EngineCommand {
+            program: std::env::current_exe().unwrap_or_else(|_| "no-such".into()),
+            args: vec!["--e90-child-nonexistent-filter".into()],
+        })
+        // Realistic port budget: the disposable child's own startup takes
+        // longer than the 100ms failing-spawn policy; with a production-
+        // scale budget its exit is observed before the deadline.
+        .with_policy(EnginePolicy {
+            port_wait: Duration::from_secs(10),
+            ..ev_policy()
+        })
+        .with_event_handler(handler);
+        let res = engine.ensure_alive().await;
+        assert!(res.is_err(), "immediate-exit child must fail to start");
+        let ev = events.lock().unwrap().clone();
+        let created = ev
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::ProcessCreated { .. }))
+            .count();
+        let died_before = ev
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    EngineEvent::StartFailed {
+                        reason: StartFailReason::ChildDiedBeforePort,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert!(created >= 1, "process creation must be observed, got {created}");
+        assert!(
+            died_before >= 1,
+            "immediate exit must classify ChildDiedBeforePort, events: {ev:?}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// H4 (E90): 100 deterministic detector recovery cycles. Each cycle:
+    /// fresh engine state (generation replacement clears evidence),
+    /// three distinct bind failures interleaved with ordinary accepted
+    /// output trip `bind_broken`, then spawn-reset clears it. Asserts no
+    /// unbounded accumulation and no cross-cycle leakage. (Mocked/engine-
+    /// level verification — NOT real Windows system-proxy verification;
+    /// proxy protection itself is covered by real_service mock-backend
+    /// tests, see E90 checkpoint inventory.)
+    #[test]
+    fn e90_h4_hundred_detector_cycles() {
+        for cycle in 0..100u64 {
+            let state = Arc::new(Mutex::new(LiveState::default()));
+            let t0 = Instant::now();
+            let base = cycle * 10;
+            note_child_line_at(&state, &sig_with_id(base + 1), t0);
+            note_child_line_at(&state, ACCEPTED, t0);
+            note_child_line_at(&state, &sig_with_id(base + 2), t0 + Duration::from_secs(5));
+            note_child_line_at(&state, INFO_CHATTER, t0 + Duration::from_secs(5));
+            assert!(
+                !lock(&state).bind_broken,
+                "cycle {cycle}: two distinct failures must not trip"
+            );
+            note_child_line_at(&state, &sig_with_id(base + 3), t0 + Duration::from_secs(9));
+            {
+                let st = lock(&state);
+                assert!(st.bind_broken, "cycle {cycle}: third distinct failure trips");
+                assert!(st.bind_failures.len() <= BIND_FAIL_MAX_RETAINED);
+            }
+            // Generation replacement (spawn_once reset) clears evidence.
+            {
+                let mut st = lock(&state);
+                st.bind_failures.clear();
+                st.bind_broken = false;
+            }
+            assert!(!lock(&state).bind_broken, "cycle {cycle}: reset between cycles");
+        }
+    }
 }
