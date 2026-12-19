@@ -366,6 +366,67 @@ pub enum EngineError {
     NoBinary { tag: String },
 }
 
+/// ------------------------------------------------------------------------
+/// Engine lifecycle events (Execution 89 Phase C instrumentation).
+///
+/// Emitted through [`EngineInner::emit`] → the optional `on_event` hook,
+/// so production can route them to tracing/logs and tests can capture them
+/// deterministically for failure classification.
+/// ------------------------------------------------------------------------
+/// One observed lifecycle transition of a managed engine.
+#[derive(Debug, Clone)]
+pub enum EngineEvent {
+    /// `ensure_alive` began a spawn/respawn attempt.
+    StartRequested { tag: String, attempt: u32, cold: bool },
+    /// A spawn attempt finished without a live child.
+    StartFailed { tag: String, attempt: u32, reason: StartFailReason },
+    /// Child spawned, port came up, child verified alive.
+    Started { tag: String, port: u16 },
+    /// The child process exited.
+    Stopped { tag: String, manual: bool },
+    /// Respawn budget exhausted; the engine is DEGRADED.
+    Degraded { tag: String, attempts: u32 },
+    /// S24 stale-bind flag tripped; a forced respawn will re-resolve.
+    BindBroken { tag: String },
+}
+
+/// Why a spawn attempt failed to produce a live engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartFailReason {
+    /// `Command::spawn` could not start the binary.
+    SpawnSyscall,
+    /// The SOCKS port never came up within the budget.
+    PortNotUp,
+    /// The child exited before the port came up.
+    ChildDiedBeforePort,
+    /// The child exited right after the port came up.
+    ChildDiedAfterPort,
+    /// No engine binary resolvable and no command override.
+    NoBinary,
+}
+
+/// Classify a spawn-cycle error into a failure reason for deterministic
+/// event emission. Falls back to `SpawnSyscall` for unknown messages.
+fn classify_start_error(e: &anyhow::Error) -> StartFailReason {
+    let m = e.to_string();
+    if m.contains("no engine binary resolved and no command override set") {
+        return StartFailReason::NoBinary;
+    }
+    if m.contains("spawn failed") {
+        return StartFailReason::SpawnSyscall;
+    }
+    if m.contains("did not come up within") {
+        return StartFailReason::PortNotUp;
+    }
+    if m.contains("child exited before socks port") {
+        return StartFailReason::ChildDiedBeforePort;
+    }
+    if m.contains("child died right after the port came up") {
+        return StartFailReason::ChildDiedAfterPort;
+    }
+    StartFailReason::SpawnSyscall
+}
+
 /// Live child state. Guarded by one poison-tolerant `std::sync::Mutex`
 /// behind an `Arc` (waiter/pumps never keep the engine itself alive).
 #[derive(Default)]
@@ -420,6 +481,9 @@ struct EngineInner {
     /// Serializes respawn episodes (tokio Mutex: sleeps happen inside).
     spawn_lock: tokio::sync::Mutex<()>,
     state: Arc<Mutex<LiveState>>,
+    /// Optional lifecycle event sink (Execution 89 Phase C). Production
+    /// wires this to tracing/logs; tests capture it deterministically.
+    on_event: Option<Arc<dyn Fn(EngineEvent) + Send + Sync>>,
 }
 
 /// A supervised Xray child bound to one link. Kill-on-drop; self-heals
@@ -448,6 +512,7 @@ impl ManagedEngine {
                 bind_source: None,
                 spawn_lock: tokio::sync::Mutex::new(()),
                 state: Arc::new(Mutex::new(LiveState::default())),
+                on_event: None,
             }),
         }
     }
@@ -495,6 +560,19 @@ impl ManagedEngine {
         self
     }
 
+    /// Execution 89 Phase C: attach a lifecycle event sink. Must be called
+    /// before the first connect (same `Arc::get_mut` discipline as the
+    /// other builders).
+    pub fn with_event_handler(
+        mut self,
+        handler: Arc<dyn Fn(EngineEvent) + Send + Sync>,
+    ) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.on_event = Some(handler);
+        }
+        self
+    }
+
     /// The link tag (stable `Outbound` name).
     pub fn tag(&self) -> &str {
         &self.inner.spec.tag
@@ -517,6 +595,8 @@ impl ManagedEngine {
         // re-resolved bind. kill_and_clear reaps synchronously, so the
         // episode below cannot hand back the stale slot.
         if lock(&self.inner.state).bind_broken {
+            let tag = self.inner.tag().to_owned();
+            self.inner.emit(EngineEvent::BindBroken { tag: tag.clone() });
             tracing::warn!(
                 tag = self.inner.tag(),
                 "stale bind detected (bind failures in engine output); forcing respawn to re-resolve the pinned address"
@@ -544,6 +624,10 @@ impl ManagedEngine {
         loop {
             if attempt >= policy.max_respawns {
                 lock(&self.inner.state).degraded = true;
+                self.inner.emit(EngineEvent::Degraded {
+                    tag: tag.clone(),
+                    attempts: attempt,
+                });
                 tracing::warn!(tag, "respawn budget exhausted; engine degraded");
                 return Err(EngineError::Degraded {
                     tag,
@@ -553,6 +637,15 @@ impl ManagedEngine {
             }
             attempt += 1;
             // Cold start: attempt 1 is immediate. Respawns: 1s→2s→4s→…→cap.
+            // `cold` is true only for the very first spawn ever; once
+            // `spawned_once` is set, later attempts in this same episode
+            // are not cold (attempt 2+ of a failing cold start included).
+            let is_cold = cold && attempt == 1;
+            self.inner.emit(EngineEvent::StartRequested {
+                tag: tag.clone(),
+                attempt,
+                cold: is_cold,
+            });
             if !cold || attempt > 1 {
                 let delay = policy.delay_before_attempt(attempt);
                 tracing::debug!(tag, "respawn attempt {attempt} after {delay:?}");
@@ -562,8 +655,20 @@ impl ManagedEngine {
             // exhaust the sticky respawn budget while DHCP is unavailable.
             self.inner.refresh_bind()?;
             match self.inner.spawn_cycle().await {
-                Ok(addr) => return Ok(addr),
+                Ok(addr) => {
+                    self.inner.emit(EngineEvent::Started {
+                        tag: tag.clone(),
+                        port: addr.port(),
+                    });
+                    return Ok(addr);
+                }
                 Err(e) => {
+                    let reason = classify_start_error(&e);
+                    self.inner.emit(EngineEvent::StartFailed {
+                        tag: tag.clone(),
+                        attempt,
+                        reason,
+                    });
                     tracing::warn!(
                         tag,
                         "respawn attempt {attempt}/{} failed: {e}",
@@ -578,6 +683,13 @@ impl ManagedEngine {
 impl EngineInner {
     fn tag(&self) -> &str {
         &self.spec.tag
+    }
+
+    /// Emit a lifecycle event to the optional sink (no-op if none set).
+    fn emit(&self, event: EngineEvent) {
+        if let Some(h) = &self.on_event {
+            h(event);
+        }
     }
 
     /// S24 (issue #4): re-resolve the pinned bind address from the live
@@ -683,6 +795,9 @@ impl EngineInner {
         {
             st.job = None;
         }
+        let tag = self.tag().to_owned();
+        drop(st);
+        self.emit(EngineEvent::Stopped { tag, manual: true });
     }
 
     /// One respawn attempt: resolve the command, then try the full spawn
@@ -846,7 +961,12 @@ impl EngineInner {
             st.child = Some(child);
             st.generation
         };
-        spawn_waiter(Arc::clone(&self.state), generation, tag.to_owned());
+        spawn_waiter(
+            Arc::clone(&self.state),
+            generation,
+            tag.to_owned(),
+            self.on_event.clone(),
+        );
 
         // 6. Wait for the port; bail early if the child dies first.
         if let Err(e) = wait_port_up(addr, self.policy.port_wait, &self.state).await {
@@ -1010,7 +1130,12 @@ async fn wait_port_up(
 /// Waiter thread body (`core_proc` discipline + generation token): reap
 /// the child when it dies, clear the slot, log unexpected exits. Exits
 /// when the slot is empty, the child died, or a newer cycle owns it.
-fn waiter_loop(state: Arc<Mutex<LiveState>>, generation: u64, tag: String) {
+fn waiter_loop(
+    state: Arc<Mutex<LiveState>>,
+    generation: u64,
+    tag: String,
+    on_event: Option<Arc<dyn Fn(EngineEvent) + Send + Sync>>,
+) {
     let mut died = false;
     loop {
         let mut done = false;
@@ -1041,7 +1166,8 @@ fn waiter_loop(state: Arc<Mutex<LiveState>>, generation: u64, tag: String) {
     }
     if died {
         let st = lock(&state);
-        if st.manual_stop {
+        let manual = st.manual_stop;
+        if manual {
             tracing::debug!(tag, "engine child stopped manually");
         } else {
             tracing::warn!(
@@ -1049,15 +1175,23 @@ fn waiter_loop(state: Arc<Mutex<LiveState>>, generation: u64, tag: String) {
                 "engine child exited unexpectedly; next connect respawns"
             );
         }
+        if let Some(h) = &on_event {
+            h(EngineEvent::Stopped { tag, manual });
+        }
     }
 }
 
 /// Detached waiter thread; failure to spawn one is degraded, not fatal
 /// (liveness checks still work; only backstop reaping is lost).
-fn spawn_waiter(state: Arc<Mutex<LiveState>>, generation: u64, tag: String) {
+fn spawn_waiter(
+    state: Arc<Mutex<LiveState>>,
+    generation: u64,
+    tag: String,
+    on_event: Option<Arc<dyn Fn(EngineEvent) + Send + Sync>>,
+) {
     let spawned = std::thread::Builder::new()
         .name(format!("mt-engine-waiter-{tag}"))
-        .spawn(move || waiter_loop(state, generation, tag));
+        .spawn(move || waiter_loop(state, generation, tag, on_event));
     if let Err(e) = spawned {
         tracing::warn!("mt-engine: waiter thread spawn failed: {e}");
     }
@@ -1775,5 +1909,153 @@ mod tests {
         // The listener was dropped; the port must be bindable again.
         let s = std::net::TcpListener::bind(addr).unwrap();
         drop(s);
+    }
+
+    // --- Execution 89 Phase C: lifecycle event emission / failure
+    // classification (deterministic; no real xray, no interpreter needed) ---
+
+    use std::sync::Mutex;
+
+    use crate::EngineLocator;
+
+    const EV_UUID: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const EV_PBK: &str = "0123456789_-ABCDEFGHIJKLMNOPQRSTUVWXYZabcde";
+
+    fn ev_spec(tag: &str) -> EngineSpec {
+        EngineSpec {
+            tag: tag.into(),
+            endpoint: VlessRealityEndpoint {
+                address: "203.0.113.10".into(),
+                port: 443,
+                uuid: EV_UUID.into(),
+                sni: "tunnel.example.org".into(),
+                public_key: EV_PBK.into(),
+                short_id: "0123abcd".into(),
+                fingerprint: "chrome".into(),
+                spider_x: None,
+            },
+            send_through: None,
+            log_level: None,
+        }
+    }
+
+    /// Locator that resolves nothing; `with_command` overrides it.
+    struct NeverLocator;
+
+    #[async_trait::async_trait]
+    impl EngineLocator for NeverLocator {
+        fn locate(&self) -> Option<PathBuf> {
+            None
+        }
+        async fn ensure(&self) -> anyhow::Result<PathBuf> {
+            Err(anyhow::anyhow!("no engine available (test locator)"))
+        }
+    }
+
+    /// Tiny policy so the failing-spawn path reaches degradation fast.
+    fn ev_policy() -> EnginePolicy {
+        EnginePolicy {
+            max_respawns: 1,
+            backoff_base: Duration::from_millis(10),
+            backoff_cap: Duration::from_millis(50),
+            port_wait: Duration::from_millis(100),
+            log_max_bytes: 0,
+            log_retained: 1,
+        }
+    }
+
+    fn ev_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "mt-engine-ev-{}-{}-{nanos}",
+            name,
+            std::process::id()
+        ));
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        dir
+    }
+
+    fn ev_engine(tag: &str, state: PathBuf, logs: PathBuf) -> ManagedEngine {
+        ManagedEngine::new(ev_spec(tag), Arc::new(NeverLocator), state, logs)
+            .with_command(EngineCommand {
+                program: "no-such-mt-engine-binary".into(),
+                args: vec![],
+            })
+            .with_policy(ev_policy())
+    }
+
+    /// Sink that records every lifecycle event into a shared vec.
+    fn capture() -> (Arc<dyn Fn(EngineEvent) + Send + Sync>, Arc<Mutex<Vec<EngineEvent>>>) {
+        let events: Arc<Mutex<Vec<EngineEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let handler: Arc<dyn Fn(EngineEvent) + Send + Sync> =
+            Arc::new(move |e| sink.lock().unwrap().push(e));
+        (handler, events)
+    }
+
+    #[tokio::test]
+    async fn start_failed_is_classified_as_spawn_syscall() {
+        let d = ev_dir("syscall");
+        let (handler, events) = capture();
+        let engine = ev_engine("t1", d.join("state"), d.join("logs")).with_event_handler(handler);
+        let res = engine.ensure_alive().await;
+        assert!(res.is_err(), "spawn of missing binary must fail");
+        let ev = events.lock().unwrap().clone();
+        let requested: Vec<_> = ev
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::StartRequested { .. }))
+            .collect();
+        let failed: Vec<_> = ev
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    EngineEvent::StartFailed {
+                        reason: StartFailReason::SpawnSyscall,
+                        ..
+                    }
+                )
+            })
+            .collect();
+        let started: Vec<_> = ev
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::Started { .. }))
+            .collect();
+        assert_eq!(requested.len(), 1, "exactly one start request");
+        assert_eq!(failed.len(), 1, "exactly one spawn-syscall failure");
+        assert_eq!(started.len(), 0, "no started event for a failed spawn");
+    }
+
+    #[tokio::test]
+    async fn budget_exhaustion_emits_degraded_then_stops_requesting() {
+        let d = ev_dir("degraded");
+        let (handler, events) = capture();
+        let engine = ev_engine("t2", d.join("state"), d.join("logs")).with_event_handler(handler);
+        // max_respawns = 1: one failing attempt, then Degraded.
+        let res = engine.ensure_alive().await;
+        assert!(res.is_err());
+        let ev = events.lock().unwrap().clone();
+        let degraded: Vec<_> = ev
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::Degraded { attempts: 1, .. }))
+            .collect();
+        assert_eq!(degraded.len(), 1, "exactly one Degraded event with 1 attempt");
+        // A second call must hit the early degraded return and emit nothing new.
+        let before = events.lock().unwrap().len();
+        let res2 = engine.ensure_alive().await;
+        assert!(res2.is_err());
+        let after = events.lock().unwrap().len();
+        assert_eq!(before, after, "degraded engine must not request new starts");
+        let requested_total: usize = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::StartRequested { .. }))
+            .count();
+        assert_eq!(requested_total, 1, "only one StartRequested across both calls");
     }
 }
