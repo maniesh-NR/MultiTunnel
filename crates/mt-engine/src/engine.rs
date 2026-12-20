@@ -2182,16 +2182,85 @@ mod tests {
             .with_policy(ev_policy())
     }
 
+    type EventSink = Arc<dyn Fn(EngineEvent) + Send + Sync>;
+    type EventLog = Arc<Mutex<Vec<EngineEvent>>>;
+
     /// Sink that records every lifecycle event into a shared vec.
-    fn capture() -> (
-        Arc<dyn Fn(EngineEvent) + Send + Sync>,
-        Arc<Mutex<Vec<EngineEvent>>>,
-    ) {
-        let events: Arc<Mutex<Vec<EngineEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    fn capture() -> (EventSink, EventLog) {
+        let events: EventLog = Arc::new(Mutex::new(Vec::new()));
         let sink = events.clone();
-        let handler: Arc<dyn Fn(EngineEvent) + Send + Sync> =
-            Arc::new(move |e| sink.lock().unwrap().push(e));
+        let handler: EventSink = Arc::new(move |e| sink.lock().unwrap().push(e));
         (handler, events)
+    }
+
+    /// E90/Phase F: mock adapter-bind provider (simulated re-address).
+    struct MockBind(Arc<Mutex<Option<String>>>);
+
+    impl SendThroughSource for MockBind {
+        fn current_bind(&self) -> Option<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    /// E90/Phase F+H2: the adapter bind is re-resolved at EVERY spawn
+    /// cycle, so a tether/hotspot re-address heals at the next respawn
+    /// instead of blackholing a stale pin. An adapter that is gone or has
+    /// no IPv4 must DEFER the spawn (error) rather than dial unpinned.
+    #[tokio::test]
+    async fn e90_f2_bind_source_re_resolves_per_spawn_and_defers_when_absent() {
+        let d = ev_dir("bindrefresh");
+        let cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let (handler, events) = capture();
+        let engine = ManagedEngine::new(
+            ev_spec("t4"),
+            Arc::new(NeverLocator),
+            d.join("state"),
+            d.join("logs"),
+        )
+        .with_command(EngineCommand {
+            program: "no-such-mt-engine-binary".into(),
+            args: vec![],
+        })
+        .with_policy(ev_policy())
+        .with_bind_source(Arc::new(MockBind(cell.clone())))
+        .with_event_handler(handler);
+
+        // Adapter present with IPv4: refresh pins it.
+        *cell.lock().unwrap() = Some("192.168.0.2".into());
+        engine.inner.refresh_bind().expect("refresh with address");
+        assert_eq!(
+            engine.inner.effective_spec().send_through.as_deref(),
+            Some("192.168.0.2")
+        );
+
+        // Re-address (hotspot switch): the next spawn cycle re-resolves.
+        *cell.lock().unwrap() = Some("192.168.0.9".into());
+        engine
+            .inner
+            .refresh_bind()
+            .expect("refresh after re-address");
+        assert_eq!(
+            engine.inner.effective_spec().send_through.as_deref(),
+            Some("192.168.0.9"),
+            "stale pin must not survive a re-address"
+        );
+
+        // Adapter vanished / IPv4-less: spawn is DEFERRED, never unpinned.
+        *cell.lock().unwrap() = None;
+        let res = engine.ensure_alive().await;
+        assert!(res.is_err(), "missing adapter must defer the spawn");
+        let ev = events.lock().unwrap().clone();
+        assert!(
+            !ev.iter()
+                .any(|e| matches!(e, EngineEvent::ProcessCreated { .. })),
+            "no child may be spawned while the adapter is unusable: {ev:?}"
+        );
+        assert_eq!(
+            engine.inner.effective_spec().send_through.as_deref(),
+            Some("192.168.0.9"),
+            "deferred spawn keeps the last known bind (no unpinned dial)"
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[tokio::test]
