@@ -128,9 +128,9 @@ def main():
         # S24 issue #4 regression mode: pretend the pinned sendThrough is
         # stale (Xray's exact WSAEADDRNOTAVAIL wording) — 5 consecutive
         # lines, well past the engine's trip threshold.
-        for _ in range(5):
+        for ident in range(5):
             sys.stderr.write(
-                "2026/11/29 00:00:00 [Warning] failed to dial outbound: "
+                f"2026/11/29 00:00:00 [Warning] [{ident}] failed to dial outbound: "
                 "socks > tcp/xray: bind: The requested address is not valid "
                 "in its context.\n"
             )

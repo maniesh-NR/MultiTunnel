@@ -52,6 +52,64 @@ pub trait Outbound: Send + Sync {
 
     /// Measure a full round trip through this link to `target`.
     async fn probe(&self, target: &TargetAddr) -> anyhow::Result<Duration>;
+
+    /// Hard admission gate in addition to the picker's statistical health.
+    /// A supervised engine with a stale pin must never be a last resort.
+    fn ready_for_traffic(&self) -> bool {
+        self.traffic_generation().is_some()
+    }
+
+    /// A carrier can outlive its engine. A changing token invalidates it,
+    /// even if the replacement has already proved itself by the next sweep.
+    fn traffic_generation(&self) -> Option<u64> {
+        Some(0)
+    }
+
+    /// A local fault may wake this link's periodic prober early.
+    async fn wait_for_reprobe(&self) {
+        std::future::pending::<()>().await
+    }
+
+    /// Fixed, non-sensitive text for the desktop status surface.
+    fn recovery_hint(&self) -> Option<&'static str> {
+        None
+    }
+}
+
+/// Require application bytes on the actual stream. An early SOCKS reply
+/// or a daemon's control PONG cannot establish that the target is reachable.
+pub async fn verify_payload(
+    mut stream: impl AsyncStream,
+    target: &TargetAddr,
+) -> anyhow::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let host = match &target.host {
+        Host::Domain(d) => d.clone(),
+        Host::Ip(IpAddr::V6(ip)) => format!("[{ip}]"),
+        Host::Ip(ip) => ip.to_string(),
+    };
+    anyhow::ensure!(!host.contains(['\r', '\n']), "invalid probe host");
+    let host = if target.port == 80 {
+        host
+    } else {
+        format!("{host}:{}", target.port)
+    };
+    let request = format!("HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    tokio::time::timeout(Duration::from_secs(4), async {
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|e| anyhow::anyhow!("payload probe write failed: {e}"))?;
+        let mut first = [0u8; 1];
+        let n = stream
+            .read(&mut first)
+            .await
+            .map_err(|e| anyhow::anyhow!("payload probe read failed: {e}"))?;
+        anyhow::ensure!(n > 0, "payload probe: closed without response bytes");
+        Ok(())
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("payload probe budget expired"))?
 }
 
 /// Aggregation policy for spreading new connections across links.
