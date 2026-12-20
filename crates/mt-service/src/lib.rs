@@ -299,6 +299,11 @@ pub struct LinkStatus {
     pub quarantined: bool,
     pub bytes_up: u64,
     pub bytes_down: u64,
+    /// E91 Phase H: concise recovery explanation for a down link
+    /// (adapter unavailable / address changed / engine failed …),
+    /// from the engine's typed hint. `None` when healthy or unknown.
+    #[serde(default)]
+    pub hint: Option<String>,
 }
 
 /// S22: the adapter a link rides, from the `"<tag> [<adapter>]"` link

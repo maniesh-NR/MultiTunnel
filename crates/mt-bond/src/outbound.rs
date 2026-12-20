@@ -46,7 +46,7 @@ pub struct BondOutbound {
     /// Serializes (re)establishment; see [`Self::ensure_carriers`].
     establish_lock: AsyncMutex<()>,
     established: AtomicBool,
-    sweeper_spawned: AtomicBool,
+    probing_links: AtomicBool,
 }
 
 impl BondOutbound {
@@ -112,7 +112,7 @@ impl BondOutbound {
             merge_target,
             establish_lock: AsyncMutex::new(()),
             established: AtomicBool::new(false),
-            sweeper_spawned: AtomicBool::new(false),
+            probing_links: AtomicBool::new(false),
         })
     }
 
@@ -128,20 +128,13 @@ impl BondOutbound {
     /// respawn path maps a dead slot back to its own link.
     pub async fn ensure_carriers(&self, budget: Duration) -> anyhow::Result<CarrierReport> {
         anyhow::ensure!(!self.endpoint.is_shutting_down(), "bond is shutting down");
-        if self.established.load(Ordering::Relaxed) && self.endpoint.live_carriers() > 0 {
-            return Ok(CarrierReport {
-                live: self.endpoint.live_carriers(),
-                lines: self.link_names_live_lines(),
-            });
+        if self.established.load(Ordering::Acquire) {
+            return self.existing_carriers();
         }
         let _guard = self.establish_lock.lock().await;
         // Re-check after acquiring (another caller may have established).
-        if self.endpoint.live_carriers() > 0 {
-            self.established.store(true, Ordering::Relaxed);
-            return Ok(CarrierReport {
-                live: self.endpoint.live_carriers(),
-                lines: self.link_names_live_lines(),
-            });
+        if self.established.load(Ordering::Acquire) {
+            return self.existing_carriers();
         }
         if self.links.is_empty() {
             anyhow::bail!("bond has no links to build carriers from");
@@ -154,7 +147,21 @@ impl BondOutbound {
             let link = Arc::clone(link);
             let name = link.name().to_string();
             let target = self.merge_target.clone();
-            dialer.spawn(async move { (idx, name, link.connect(&target).await) });
+            dialer.spawn(async move {
+                let result = async {
+                    let token = link
+                        .traffic_generation()
+                        .ok_or_else(|| anyhow::anyhow!("link pending verification"))?;
+                    let stream = link.connect(&target).await?;
+                    anyhow::ensure!(
+                        link.traffic_generation() == Some(token),
+                        "link replaced during dial"
+                    );
+                    Ok(stream)
+                }
+                .await;
+                (idx, name, result)
+            });
         }
         let mut results: Vec<Option<(String, anyhow::Result<ProxyStream>)>> =
             (0..self.links.len()).map(|_| None).collect();
@@ -236,12 +243,51 @@ impl BondOutbound {
                 self.links.len()
             );
         }
-        self.established.store(true, Ordering::Relaxed);
-        if !self.sweeper_spawned.swap(true, Ordering::Relaxed) {
-            self.endpoint
-                .spawn_task(Arc::clone(&self.endpoint).sweeper_task());
-        }
+        self.endpoint
+            .spawn_task(Arc::clone(&self.endpoint).sweeper_task());
+        self.endpoint.start_repairs();
+        self.established.store(true, Ordering::Release);
         Ok(CarrierReport { live, lines })
+    }
+
+    fn existing_carriers(&self) -> anyhow::Result<CarrierReport> {
+        let live = self.endpoint.live_carriers();
+        anyhow::ensure!(live > 0, "all bond carriers are awaiting repair");
+        Ok(CarrierReport {
+            live,
+            lines: self.link_names_live_lines(),
+        })
+    }
+
+    /// The proxy has one virtual outbound in stream mode, so its own
+    /// periodic probe cannot supervise the individual engines behind it.
+    pub fn supervise_links(&self, target: TargetAddr, interval: Duration) {
+        if self.probing_links.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        for (idx, link) in self.links.iter().cloned().enumerate() {
+            let target = target.clone();
+            let ep = self.endpoint.clone();
+            let mut shutdown = ep.shutdown_handle().subscribe();
+            self.endpoint.spawn_task(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = shutdown.wait_for(|done| *done) => break,
+                        _ = link.wait_for_reprobe() => {}
+                        _ = tokio::time::sleep(interval) => {}
+                    }
+                    let before = link.traffic_generation();
+                    if before.is_none() {
+                        ep.link_changed(idx);
+                    }
+                    let _ = tokio::time::timeout(Duration::from_secs(5), link.probe(&target)).await;
+                    if before != link.traffic_generation() {
+                        ep.link_changed(idx);
+                    }
+                }
+            });
+        }
     }
 
     /// Per-link live/down lines from the CURRENT carrier table (used when
@@ -261,7 +307,18 @@ impl BondOutbound {
 
     /// Per-carrier status rows (Status screen).
     pub fn carrier_snapshot(&self) -> Vec<crate::endpoint::CarrierSnapshot> {
-        self.endpoint.carrier_snapshot()
+        let mut rows = self.endpoint.carrier_snapshot();
+        for (idx, link) in self.links.iter().enumerate().skip(rows.len()) {
+            rows.push(crate::endpoint::CarrierSnapshot {
+                idx,
+                name: link.name().to_string(),
+                alive: false,
+                rtt_ms: None,
+                bytes_up: 0,
+                bytes_down: 0,
+            });
+        }
+        rows
     }
 
     /// Open sessions right now.
@@ -305,6 +362,17 @@ impl Outbound for BondOutbound {
         "stream-bond"
     }
 
+    fn traffic_generation(&self) -> Option<u64> {
+        (!self.endpoint.is_shutting_down()
+            && self.endpoint.payload_ok.load(Ordering::Acquire)
+            && self.endpoint.live_carriers() > 0)
+            .then_some(0)
+    }
+
+    async fn wait_for_reprobe(&self) {
+        self.endpoint.reprobe.notified().await;
+    }
+
     async fn connect(&self, target: &TargetAddr) -> anyhow::Result<ProxyStream> {
         let stream = self
             .connect_stream(target, CARRIER_ESTABLISH_BUDGET)
@@ -312,15 +380,20 @@ impl Outbound for BondOutbound {
         Ok(Box::new(stream))
     }
 
-    /// A full bond round trip: carrier establishment (if needed) + OPEN +
-    /// daemon dial, then an immediate clean close.
+    /// Verify the data path past the merge daemon. OPEN alone is optimistic.
     async fn probe(&self, target: &TargetAddr) -> anyhow::Result<Duration> {
         let started = std::time::Instant::now();
-        let mut stream = self
-            .connect_stream(target, CARRIER_ESTABLISH_BUDGET)
-            .await?;
-        use tokio::io::AsyncWriteExt as _;
-        let _ = stream.shutdown().await;
+        let result = async {
+            let stream = self
+                .connect_stream(target, CARRIER_ESTABLISH_BUDGET)
+                .await?;
+            mt_net::verify_payload(stream, target).await
+        }
+        .await;
+        self.endpoint
+            .payload_ok
+            .store(result.is_ok(), Ordering::Release);
+        result?;
         Ok(started.elapsed())
     }
 }

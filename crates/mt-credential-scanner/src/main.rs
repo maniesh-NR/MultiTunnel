@@ -19,9 +19,20 @@ struct Args {
     #[arg(value_name = "PATH")]
     paths: Vec<PathBuf>,
 
-    /// Only scan staged git files
+    /// Only scan staged git blobs (index content, never working-tree files)
     #[arg(long)]
     staged: bool,
+
+    /// Scan the exact outgoing object set of a rev-list range (e.g.
+    /// `origin/main..HEAD`): every blob reachable from the range is read
+    /// from the object store, so committed-but-unstaged material is covered
+    /// (E91 I03).
+    #[arg(long, value_name = "RANGE")]
+    git_range: Option<String>,
+
+    /// Scan every blob reachable from REV (`git rev-list --objects REV`).
+    #[arg(long, value_name = "REV")]
+    git_objects: Option<String>,
 
     /// Verbose output
     #[arg(short, long)]
@@ -50,32 +61,32 @@ fn main() -> Result<()> {
     let patterns = build_patterns();
     let whitelist = build_whitelist();
 
-    let files = collect_files(&args)?;
+    let sources = collect_sources(&args)?;
     let mut all_findings = Vec::new();
     let mut scanned = 0;
 
-    for file in files {
-        let bytes = fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+    for source in sources {
+        let bytes = &source.bytes;
         if bytes.len() > 1_048_576 {
             eprintln!(
                 "WARNING: Skipping large file ({} KB): {}",
                 bytes.len() / 1024,
-                file.display()
+                source.label
             );
             continue;
         }
-        if is_binary(&bytes) {
+        if is_binary(bytes) {
             if args.verbose {
-                eprintln!("Skipping binary file: {}", file.display());
+                eprintln!("Skipping binary file: {}", source.label);
             }
             continue;
         }
-        let content = String::from_utf8_lossy(&bytes);
+        let content = String::from_utf8_lossy(bytes);
 
-        let findings = scan_content(&content, &file, &patterns, &whitelist);
+        let findings = scan_content(&content, Path::new(&source.label), &patterns, &whitelist);
         if !findings.is_empty() {
             if args.verbose {
-                eprintln!("Findings in {}:", file.display());
+                eprintln!("Findings in {}:", source.label);
                 for f in &findings {
                     eprintln!(
                         "  {}:{}: {} - {}",
@@ -160,27 +171,122 @@ fn scan_content(
     findings
 }
 
-fn collect_files(args: &Args) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
+/// One scannable unit: a display label (path) plus the exact bytes to
+/// scan. Git modes fill `bytes` from the object store / index — never from
+/// the working tree (E91 I03: a clean working file must not hide a staged
+/// or committed credential).
+struct Source {
+    label: String,
+    bytes: Vec<u8>,
+}
 
+fn is_binary_label(label: &str) -> bool {
+    let binary_exts = [
+        "zip", "exe", "dll", "so", "bin", "pdf", "png", "jpg", "jpeg", "gif", "ico", "woff",
+        "woff2", "ttf", "eot",
+    ];
+    Path::new(label)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| binary_exts.contains(&e.to_lowercase().as_str()))
+}
+
+fn git_output(args: &[&str]) -> Result<Vec<u8>> {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .output()
+        .with_context(|| format!("running git {}", args.join(" ")))?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(output.stdout)
+}
+
+/// Parse `git rev-list --objects -z` output into `(sha, path)` pairs,
+/// de-duplicated by sha (first path wins — identical blobs scan once).
+fn parse_object_entries(raw: &[u8]) -> Vec<(String, String)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for entry in raw.split(|b| *b == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(entry);
+        let (sha, path) = match text.split_once(' ') {
+            Some((sha, path)) => (sha.to_string(), path.to_string()),
+            None => (text.trim().to_string(), String::new()),
+        };
+        if seen.insert(sha.clone()) {
+            out.push((sha, path));
+        }
+    }
+    out
+}
+
+/// Every blob in a rev-list object specification, read back from the
+/// object store. Covers the exact publication object set regardless of
+/// index/working-tree state.
+fn git_blob_sources(spec: &str) -> Result<Vec<Source>> {
+    let raw = git_output(&[
+        "-c",
+        "core.quotePath=false",
+        "rev-list",
+        "--objects",
+        "-z",
+        spec,
+    ])?;
+    let mut sources = Vec::new();
+    for (sha, path) in parse_object_entries(&raw) {
+        let kind = git_output(&["cat-file", "-t", &sha])?;
+        if String::from_utf8_lossy(&kind).trim() != "blob" {
+            continue;
+        }
+        let label = if path.is_empty() { sha.clone() } else { path };
+        if is_binary_label(&label) {
+            continue;
+        }
+        let bytes = git_output(&["cat-file", "blob", &sha])?;
+        sources.push(Source { label, bytes });
+    }
+    Ok(sources)
+}
+
+/// Staged blobs exactly as indexed (`git show :path`), never the working
+/// tree files that may have been edited after staging.
+fn staged_sources() -> Result<Vec<Source>> {
+    let raw = git_output(&["diff", "--cached", "--name-only", "-z", "--diff-filter=ACM"])?;
+    let mut sources = Vec::new();
+    for entry in raw.split(|b| *b == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let path = String::from_utf8_lossy(entry).to_string();
+        if is_binary_label(&path) {
+            continue;
+        }
+        let bytes = git_output(&["show", &format!(":{path}")])?;
+        sources.push(Source { label: path, bytes });
+    }
+    Ok(sources)
+}
+
+fn collect_sources(args: &Args) -> Result<Vec<Source>> {
+    if let Some(range) = &args.git_range {
+        return git_blob_sources(range);
+    }
+    if let Some(rev) = &args.git_objects {
+        return git_blob_sources(rev);
+    }
     if args.staged {
-        let output = std::process::Command::new("git")
-            .args(["diff", "--cached", "--name-only"])
-            .output()
-            .context("running git diff --cached --name-only")?;
-        if !output.status.success() {
-            anyhow::bail!(
-                "git diff failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let path = PathBuf::from(line.trim());
-            if path.exists() {
-                files.push(path);
-            }
-        }
-    } else if !args.paths.is_empty() {
+        return staged_sources();
+    }
+
+    let mut files = Vec::new();
+    if !args.paths.is_empty() {
         for p in &args.paths {
             if p.is_dir() {
                 for entry in WalkDir::new(p).into_iter().filter_map(|e| e.ok()) {
@@ -200,19 +306,16 @@ fn collect_files(args: &Args) -> Result<Vec<PathBuf>> {
         }
     }
 
-    // Filter out binary files by extension
-    let binary_exts = [
-        "zip", "exe", "dll", "so", "bin", "pdf", "png", "jpg", "jpeg", "gif", "ico", "woff",
-        "woff2", "ttf", "eot",
-    ];
-    files.retain(|f| {
-        f.extension()
-            .and_then(|e| e.to_str())
-            .map(|e| !binary_exts.contains(&e.to_lowercase().as_str()))
-            .unwrap_or(true)
-    });
-
-    Ok(files)
+    let mut sources = Vec::new();
+    for file in files {
+        let label = file.to_string_lossy().to_string();
+        if is_binary_label(&label) {
+            continue;
+        }
+        let bytes = fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+        sources.push(Source { label, bytes });
+    }
+    Ok(sources)
 }
 
 fn build_patterns() -> Vec<(String, Regex, String)> {
@@ -299,6 +402,23 @@ mod tests {
         let findings = scan_content(content, Path::new("test.txt"), &patterns, &whitelist);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].pattern, "GITHUB_TOKEN");
+    }
+
+    #[test]
+    fn parse_object_entries_dedupes_and_keeps_first_path() {
+        let raw = b"aaa111commit\x00bbb222blob src/main.rs\x00bbb222blob other/path.rs\x00ccc333tree dir with spaces/file.txt\x00";
+        let entries = parse_object_entries(raw);
+        assert_eq!(
+            entries,
+            vec![
+                ("aaa111commit".to_string(), String::new()),
+                ("bbb222blob".to_string(), "src/main.rs".to_string()),
+                (
+                    "ccc333tree".to_string(),
+                    "dir with spaces/file.txt".to_string()
+                ),
+            ]
+        );
     }
 
     #[test]

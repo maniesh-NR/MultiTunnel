@@ -1,140 +1,83 @@
 #!/usr/bin/env bash
-# MultiTunnel pre-push credential scan — fail-closed scanner for project-specific credential formats.
-# Bash version for Linux/CI environments.
+# MultiTunnel pre-push credential scan — thin wrapper around the Rust
+# scanner (`mt-credential-scanner`), the SINGLE scanning implementation.
+# All patterns, whitelists and redaction live there; this script only
+# selects the scan mode and propagates the exit code. Matched credential
+# material is never printed by either layer (E91 I04/I05).
+#
+# Modes:
+#   pre-push hook (ref lines on stdin): scan each outgoing range
+#     `<remote>..<local>` (new refs: every object reachable from local).
+#   --range A..B      scan the exact outgoing object set of a rev-list range
+#   --objects REV     scan every blob reachable from REV
+#   --staged          scan staged blobs from the index (default)
+#   <paths...>        scan working-tree paths
+#   --verbose         verbose findings (still redacted)
+#
+# The scanner binary is resolved as: $MT_CREDENTIAL_SCANNER, then
+# target/release, then target/debug, then `cargo run` from the repo root.
+set -uo pipefail
 
-set -euo pipefail
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+BIN=""
+if [[ -n "${MT_CREDENTIAL_SCANNER:-}" ]]; then
+    BIN="$MT_CREDENTIAL_SCANNER"
+elif [[ -x "$ROOT/target/release/mt-credential-scanner" ]]; then
+    BIN="$ROOT/target/release/mt-credential-scanner"
+elif [[ -x "$ROOT/target/debug/mt-credential-scanner" ]]; then
+    BIN="$ROOT/target/debug/mt-credential-scanner"
+fi
 
-STAGED_ONLY=true
-VERBOSE=false
-FILES=()
+scan() {
+    if [[ -n "$BIN" ]]; then
+        "$BIN" "$@"
+    else
+        cargo run --quiet --locked --manifest-path "$ROOT/Cargo.toml" \
+            -p mt-credential-scanner -- "$@"
+    fi
+}
 
+VERBOSE=()
+RANGE=""
+OBJECTS=""
+PATHS=()
 while [[ $# -gt 0 ]]; do
-    case $1 in
-        --staged-only) STAGED_ONLY=true; shift ;;
-        --no-staged) STAGED_ONLY=false; shift ;;
-        --verbose) VERBOSE=true; shift ;;
-        *) FILES+=("$1"); shift ;;
+    case "$1" in
+        --verbose) VERBOSE=(--verbose); shift ;;
+        --staged|--staged-only) shift ;;
+        --range) RANGE="${2:?--range needs a value}"; shift 2 ;;
+        --objects) OBJECTS="${2:?--objects needs a value}"; shift 2 ;;
+        *) PATHS+=("$1"); shift ;;
     esac
 done
 
-# Project-specific credential patterns (regex + description)
-# Format: "PATTERN_NAME|REGEX|DESCRIPTION"
-PATTERNS=(
-    "VLESS_URI|vless://[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}@|VLESS URI containing authentication UUID"
-    "REALITY_PRIVATE_KEY|(?i)(?:private\s*key|privkey|privatekey)[\"\s:=]+[A-Za-z0-9_-]{43,44}|REALITY private key (base64url)"
-    "REALITY_PUBLIC_KEY|(?i)(?:public\s*key|pubkey|publickey|pbk)[\"\s:=]+[A-Za-z0-9_-]{43,44}|REALITY public key (base64url)"
-    "SHORT_ID|(?i)(?:short[_-]?id|sid)[\"\s:=]+[0-9a-fA-F]{8,16}|REALITY short ID"
-    "SNI|(?i)(?:sni|server[_-]?name)[\"\s:=]+[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|SNI/domain for REALITY"
-    "VLESS_PROFILE_JSON|(?i)\"(?:uuid|id|identity)\"\s*:\s*\"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\"|VLESS profile with UUID in JSON"
-    "SSH_PRIVATE_KEY|-----BEGIN (?:OPENSSH|RSA|EC|DSA) PRIVATE KEY-----|SSH private key (PEM/OpenSSH format)"
-    "GCP_SERVICE_ACCOUNT|\"type\"\s*:\s*\"service_account\"|GCP service account key JSON"
-    "GITHUB_TOKEN|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}|GitHub personal access token"
-    "MCP_BEARER_TOKEN|(?i)(?:mcp|model[_-]?context[_-]?protocol)[\"\s:=]+(?:bearer\s+)?[A-Za-z0-9_-]{32,}|MCP bearer token"
-    "BROWSER_COOKIE|(?i)(?:cookie|sessionid|session_id)[\"\s:=]+[A-Za-z0-9_%+-]{20,}|Browser cookie/session ID"
-    "HIGH_ENTROPY_SECRET|(?i)(?:secret|token|key|password|passwd|auth)[\"\s:=]+[A-Za-z0-9_\-+/=]{32,}|High-entropy string near secret keyword"
-)
-
-# Whitelist patterns for known test fixtures and synthetic values
-WHITELIST=(
-    "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
-    "00000000-0000-0000-0000-000000000000"
-    "11111111-1111-1111-1111-111111111111"
-    "ffffffff-ffff-ffff-ffff-ffffffffffff"
-    "example.com"
-    "example.org"
-    "test.example"
-    "localhost"
-    "127.0.0.1"
-    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-    "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
-    "0123456789abcdef0123456789abcdef"
-)
-
-is_whitelisted() {
-    local match="$1"
-    for wp in "${WHITELIST[@]}"; do
-        if [[ "$match" == *"$wp"* ]]; then
-            return 0
+# Pre-push stdin: "<local ref> <local sha> <remote ref> <remote sha>" lines.
+# Only consulted when nothing else was selected and stdin is not a TTY.
+if [[ -z "$RANGE" && -z "$OBJECTS" && ${#PATHS[@]} -eq 0 && ! -t 0 ]]; then
+    STATUS=0
+    SAW_RANGE=0
+    ZERO="0000000000000000000000000000000000000000"
+    while read -r _local_ref local_sha _remote_ref remote_sha _rest || [[ -n "${_local_ref:-}" ]]; do
+        [[ -z "${local_sha:-}" ]] && continue
+        SAW_RANGE=1
+        if [[ "$remote_sha" == "$ZERO" ]]; then
+            scan --git-objects "$local_sha" "${VERBOSE[@]}" || STATUS=1
+        else
+            scan --git-range "${remote_sha}..${local_sha}" "${VERBOSE[@]}" || STATUS=1
         fi
     done
-    return 1
-}
-
-scan_content() {
-    local content="$1"
-    local filepath="$2"
-    local findings=()
-
-    for pattern_def in "${PATTERNS[@]}"; do
-        IFS='|' read -r pname regex desc <<< "$pattern_def"
-        # Use grep with Perl-compatible regex for multiline support
-        while IFS= read -r line; do
-            if [[ -n "$line" ]]; then
-                if ! is_whitelisted "$line"; then
-                    findings+=("$filepath|$pname|$desc|$line")
-                fi
-            fi
-        done < <(echo "$content" | grep -oP "$regex" || true)
-    done
-
-    printf '%s\n' "${findings[@]}"
-}
-
-# Determine files to scan
-FILES_TO_SCAN=()
-if [[ "$STAGED_ONLY" == true ]]; then
-    mapfile -t FILES_TO_SCAN < <(git diff --cached --name-only)
-elif [[ ${#FILES[@]} -gt 0 ]]; then
-    FILES_TO_SCAN=("${FILES[@]}")
-else
-    echo "No files specified for scan. Use --staged-only or provide file paths." >&2
-    exit 0
+    if [[ "$SAW_RANGE" -eq 1 ]]; then
+        exit "$STATUS"
+    fi
 fi
 
-ALL_FINDINGS=()
-SCANNED_COUNT=0
-
-for file in "${FILES_TO_SCAN[@]}"; do
-    [[ -f "$file" ]] || continue
-    ext="${file##*.}"
-    ext="${ext,,}"
-    # Skip binary files
-    case "$ext" in
-        png|jpg|jpeg|gif|ico|zip|exe|dll|so|bin|pdf) continue ;;
-    esac
-    size=$(stat -c%s "$file" 2>/dev/null || stat -f%z "$file" 2>/dev/null || echo 0)
-    if [[ $size -gt 1048576 ]]; then
-        echo "WARNING: Skipping large file ($((size/1024)) KB): $file" >&2
-        continue
-    fi
-
-    content=$(cat "$file" 2>/dev/null) || { echo "WARNING: Failed to read $file" >&2; continue; }
-    findings=()
-    while IFS= read -r finding; do
-        [[ -n "$finding" ]] && findings+=("$finding")
-    done < <(scan_content "$content" "$file")
-
-    if [[ ${#findings[@]} -gt 0 ]]; then
-        ALL_FINDINGS+=("${findings[@]}")
-        if [[ "$VERBOSE" == true ]]; then
-            echo "Findings in $file:" >&2
-            printf '%s\n' "${findings[@]}" >&2
-        fi
-    fi
-    ((SCANNED_COUNT++))
-done
-
-if [[ ${#ALL_FINDINGS[@]} -gt 0 ]]; then
-    echo "CREDENTIAL SCAN FAILED: ${#ALL_FINDINGS[@]} potential credential(s) detected in $SCANNED_COUNT scanned file(s)." >&2
-    printf 'FILE|PATTERN|DESCRIPTION|MATCH\n'
-    printf '%s\n' "${ALL_FINDINGS[@]}"
-    echo "" >&2
-    echo "To resolve:" >&2
-    echo "  1. Remove credential material from staged files" >&2
-    echo "  2. Use environment variables or secure config for secrets" >&2
-    echo "  3. Add synthetic test values to whitelist in this script if needed" >&2
-    exit 1
+if [[ -n "$RANGE" ]]; then
+    scan --git-range "$RANGE" "${VERBOSE[@]}"
+elif [[ -n "$OBJECTS" ]]; then
+    scan --git-objects "$OBJECTS" "${VERBOSE[@]}"
+elif [[ ${#PATHS[@]} -gt 0 ]]; then
+    scan "${VERBOSE[@]}" "${PATHS[@]}"
 else
-    echo "Credential scan passed: $SCANNED_COUNT file(s) scanned, no credentials detected." >&2
-    exit 0
+    scan --staged "${VERBOSE[@]}"
 fi
+exit $?

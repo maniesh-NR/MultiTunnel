@@ -2291,6 +2291,7 @@ fn link_status_of(core: &Core, link: &str, health: Option<&mt_net::LinkHealth>) 
         quarantined,
         bytes_up: up,
         bytes_down: down,
+        hint: None,
     }
 }
 
@@ -2551,6 +2552,7 @@ impl MtService for RealService {
                     quarantined: !c.alive,
                     bytes_up: c.bytes_up,
                     bytes_down: c.bytes_down,
+                    hint: None,
                 })
                 .collect()
         } else {

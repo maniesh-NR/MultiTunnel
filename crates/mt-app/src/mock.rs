@@ -303,6 +303,7 @@ fn seed_links(rng0: u64) -> Vec<LinkStatus> {
             quarantined: false,
             bytes_up: 0,
             bytes_down: 0,
+            hint: None,
         },
         LinkStatus {
             adapter_name: adapter_of_link_name("synthetic-reality [Ethernet]"),
@@ -313,6 +314,7 @@ fn seed_links(rng0: u64) -> Vec<LinkStatus> {
             quarantined: false,
             bytes_up: 0,
             bytes_down: 0,
+            hint: None,
         },
         LinkStatus {
             adapter_name: adapter_of_link_name("synthetic-reality [Cellular]"),
@@ -323,6 +325,7 @@ fn seed_links(rng0: u64) -> Vec<LinkStatus> {
             quarantined: false,
             bytes_up: 0,
             bytes_down: 0,
+            hint: None,
         },
     ]
 }

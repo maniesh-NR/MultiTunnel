@@ -4339,6 +4339,7 @@ mod tests {
                 quarantined: false,
                 bytes_up: bytes.0,
                 bytes_down: bytes.1,
+                hint: None,
             }
         }
 
@@ -4959,6 +4960,7 @@ mod tests {
                 quarantined: false,
                 bytes_up: eth.0,
                 bytes_down: eth.1,
+                hint: None,
             }],
             compression: Default::default(),
             sequence: 0,

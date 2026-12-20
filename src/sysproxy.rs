@@ -436,6 +436,21 @@ fn refresh_internet_settings() -> crate::error::Result<()> {
     Ok(())
 }
 
+/// Finish a snapshot restore: the snapshot file is removed ONLY after the
+/// registry writes AND the WinINET notification succeed (in that order,
+/// inside `write_and_refresh`). If notification fails the snapshot stays on
+/// disk, so a retry re-applies the saved values instead of falling into the
+/// no-snapshot "disable" branch and silently turning off a proxy the user
+/// had enabled before MultiTunnel touched it (E91 I02).
+#[cfg(any(windows, test))]
+fn finish_restore(
+    write_and_refresh: impl FnOnce() -> crate::error::Result<()>,
+    remove_snapshot: impl FnOnce() -> crate::error::Result<()>,
+) -> crate::error::Result<()> {
+    write_and_refresh()?;
+    remove_snapshot()
+}
+
 #[cfg(any(windows, test))]
 fn apply_with_rollback(
     apply: impl FnOnce() -> crate::error::Result<()>,
@@ -538,10 +553,16 @@ pub fn restore(state_dir: &Path) -> crate::error::Result<()> {
                 // (S5-REV-C P1a): the pre-S5 fail-safe "disabled" unless a
                 // real value was captured.
                 let EnableAction::Write(enable) = enable_action(&saved.proxy_enable);
-                reg_set_dword(&key, "ProxyEnable", enable)?;
-                apply_strings(&key, &saved)?;
-                remove_snapshot(state_dir)?;
-                refresh_internet_settings()?;
+                // Snapshot removal is LAST (E91 I02): a failed notification
+                // leaves the snapshot in place for a faithful retry.
+                finish_restore(
+                    || {
+                        reg_set_dword(&key, "ProxyEnable", enable)?;
+                        apply_strings(&key, &saved)?;
+                        refresh_internet_settings()
+                    },
+                    || remove_snapshot(state_dir),
+                )?;
             }
             RestorePlan::Disable => {
                 let key = open_inet_settings(KEY_SET_VALUE)?;
@@ -578,13 +599,55 @@ pub fn restore(state_dir: &Path) -> crate::error::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        enable_action, load_snapshot, opaque_overwritten_string_names, remove_snapshot,
-        restore_plan, save_snapshot, set_string_plan, snapshot_from, snapshot_path, str_action,
-        string_write_plan, EnableAction, RestorePlan, SnapValue, Snapshot, StrAction,
+        enable_action, finish_restore, load_snapshot, opaque_overwritten_string_names,
+        remove_snapshot, restore_plan, save_snapshot, set_string_plan, snapshot_from,
+        snapshot_path, str_action, string_write_plan, EnableAction, RestorePlan, SnapValue,
+        Snapshot, StrAction,
     };
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// E91 I02: when the WinINET notification fails after the registry
+    /// writes, the snapshot must survive so the retry restores the saved
+    /// values instead of disabling a previously-enabled proxy.
+    #[test]
+    fn failed_restore_notification_keeps_the_snapshot_for_retry() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let order = Rc::new(std::cell::RefCell::new(Vec::<&str>::new()));
+        let removed = Rc::new(Cell::new(false));
+        let result = finish_restore(
+            || {
+                order.borrow_mut().push("write+refresh");
+                Err(crate::err!("injected notification failure"))
+            },
+            || {
+                removed.set(true);
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert!(!removed.get(), "snapshot must not be removed on failure");
+        let result = finish_restore(
+            || {
+                order.borrow_mut().push("write+refresh");
+                Ok(())
+            },
+            || {
+                order.borrow_mut().push("remove");
+                removed.set(true);
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert!(removed.get());
+        assert_eq!(
+            order.borrow().as_slice(),
+            ["write+refresh", "write+refresh", "remove"],
+            "removal runs strictly after a successful write+refresh"
+        );
+    }
 
     #[test]
     fn failed_notification_rolls_back_the_immediate_endpoint() {

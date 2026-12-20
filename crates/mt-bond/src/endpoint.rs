@@ -237,6 +237,10 @@ struct Carrier {
     generation: u64,
     name: String,
     tx: mpsc::Sender<Vec<u8>>,
+    /// The engine through which this stream was opened, if supervised.
+    origin: Option<(Arc<dyn Outbound>, u64)>,
+    /// Cancel both halves, including a stalled HELLO or write.
+    retired: watch::Sender<bool>,
     alive: AtomicBool,
     /// S11: true once this carrier PROVED itself with a PING/PONG round
     /// trip (client side). The server marks carriers verified at attach
@@ -273,6 +277,8 @@ impl Carrier {
             generation,
             name,
             tx,
+            origin: None,
+            retired: watch::channel(false).0,
             alive: AtomicBool::new(true),
             verified: AtomicBool::new(false),
             rtt_ms: AtomicU32::new(0),
@@ -293,7 +299,19 @@ impl Carrier {
     /// (client verify-pong). Frames are never queued into a carrier that
     /// has not proven the merge daemon actually receives them.
     fn usable(&self) -> bool {
-        self.alive() && self.verified.load(Ordering::Relaxed)
+        self.alive() && self.verified.load(Ordering::Relaxed) && self.current()
+    }
+
+    fn current(&self) -> bool {
+        self.origin
+            .as_ref()
+            .is_none_or(|(link, generation)| link.traffic_generation() == Some(*generation))
+    }
+
+    fn retire(&self) -> bool {
+        let was_alive = self.alive.swap(false, Ordering::Relaxed);
+        self.retired.send_replace(true);
+        was_alive
     }
 }
 
@@ -839,9 +857,11 @@ pub(crate) struct Endpoint {
     /// every death report / unacked-frame tag) carries the generation of
     /// the carrier object it refers to (see [`Carrier::generation`]).
     next_generation: AtomicU64,
-    /// Verify pings in flight: ping seq → carrier idx (S11). A pong
-    /// carrying that seq proves THAT carrier's tunnel is bidirectional.
-    pending_verify: Mutex<HashMap<u64, usize>>,
+    /// A delayed PONG must never verify the replacement in the same slot.
+    pending_verify: Mutex<HashMap<u64, (usize, u64)>>,
+    repair: Vec<Notify>,
+    pub(crate) payload_ok: AtomicBool,
+    pub(crate) reprobe: Notify,
     /// E72: client compression request (OFF unless constructed with one).
     comp_request: CompressionRequest,
     /// E72: server operator permission (daemon `--compression`).
@@ -910,6 +930,9 @@ impl Endpoint {
             tasks: Mutex::new(Vec::new()),
             death_tx,
             death_rx: Mutex::new(Some(death_rx)),
+            repair: links.iter().map(|_| Notify::new()).collect(),
+            payload_ok: AtomicBool::new(false),
+            reprobe: Notify::new(),
             links,
             merge_target: Some(merge_target),
             next_ping_seq: AtomicU64::new(0),
@@ -970,6 +993,9 @@ impl Endpoint {
             next_generation: AtomicU64::new(1),
             pending_verify: Mutex::new(HashMap::new()),
             bond_comp: Mutex::new(BondCompression::NotOffered),
+            repair: Vec::new(),
+            payload_ok: AtomicBool::new(false),
+            reprobe: Notify::new(),
             last_offer: Mutex::new(None),
             comp_last_rate: AtomicU64::new(0),
             comp_request: CompressionRequest::OFF,
@@ -1178,7 +1204,17 @@ impl Endpoint {
                         anyhow::bail!("carrier replace index {i} out of range (len {})", cs.len());
                     }
                     idx = i;
-                    carrier = Carrier::new(generation, i, name, tx);
+                    let mut fresh = Carrier::new(generation, i, name, tx);
+                    if let Some(link) = self.links.get(i) {
+                        let token = link
+                            .traffic_generation()
+                            .ok_or_else(|| anyhow::anyhow!("link retired during carrier dial"))?;
+                        Arc::get_mut(&mut fresh)
+                            .expect("unpublished carrier")
+                            .origin = Some((link.clone(), token));
+                    }
+                    carrier = fresh;
+                    cs[i].retire();
                     cs[i] = carrier.clone();
                 }
                 None => {
@@ -1199,19 +1235,32 @@ impl Endpoint {
         let (rh, wh) = tokio::io::split(stream);
         let this = Arc::clone(self);
         let writer_carrier = Arc::clone(&carrier);
+        let mut retired = carrier.retired.subscribe();
         self.spawn_task(async move {
-            // HELLO must precede everything else on this carrier.
-            let mut wh = wh;
-            if let Err(e) = wh.write_all(&hello).await {
-                tracing::debug!(carrier = idx, error = %e, "bond carrier hello failed");
-                let _ = this.death_tx.send((idx, generation, "hello write failed"));
-                return;
+            tokio::select! {
+                biased;
+                _ = retired.wait_for(|done| *done) => {}
+                _ = async move {
+                    // HELLO must precede everything else on this carrier.
+                    let mut wh = wh;
+                    if let Err(e) = wh.write_all(&hello).await {
+                        tracing::debug!(carrier = idx, error = %e, "bond carrier hello failed");
+                        let _ = this.death_tx.send((idx, generation, "hello write failed"));
+                        return;
+                    }
+                    this.writer_task(idx, generation, writer_carrier, wh, rx).await;
+                } => {}
             }
-            this.writer_task(idx, generation, writer_carrier, wh, rx)
-                .await;
         });
         let this = Arc::clone(self);
-        self.spawn_task(async move { this.reader_task(idx, generation, rh).await });
+        let mut retired = carrier.retired.subscribe();
+        self.spawn_task(async move {
+            tokio::select! {
+                biased;
+                _ = retired.wait_for(|done| *done) => {}
+                _ = this.reader_task(idx, generation, rh) => {}
+            }
+        });
         if self.is_server {
             // The server has no dial-phantom problem: freedom handed it the
             // stream, so the tunnel demonstrably exists. Verified at attach.
@@ -1224,7 +1273,7 @@ impl Endpoint {
             // carrier is phantom-live: Xray's SOCKS inbound answered the
             // dial, but nothing proves the merge daemon receives frames.
             let seq = self.next_ping_seq.fetch_add(1, Ordering::Relaxed);
-            lock(&self.pending_verify).insert(seq, idx);
+            lock(&self.pending_verify).insert(seq, (idx, generation));
             // E73 Track C: the verify ping stays PLAIN (no compression
             // offer). E72 rode the offer here with rate 0 (unmeasured at
             // verify time), which froze the server's adaptive envelope
@@ -1258,7 +1307,12 @@ impl Endpoint {
                 let i = cs.len();
                 let (tx, rx) = mpsc::channel::<Vec<u8>>(1);
                 drop(rx); // dead channel: sends fail
-                let placeholder = Carrier::new(0, i, format!("slot-{i}"), tx);
+                let name = self
+                    .links
+                    .get(i)
+                    .map(|link| link.name().to_owned())
+                    .unwrap_or_else(|| format!("slot-{i}"));
+                let placeholder = Carrier::new(0, i, name, tx);
                 placeholder.alive.store(false, Ordering::Relaxed);
                 cs.push(placeholder);
             }
@@ -1297,10 +1351,10 @@ impl Endpoint {
     pub(crate) fn abandon_unverified(&self, idx: usize) {
         {
             let mut pv = lock(&self.pending_verify);
-            pv.retain(|_, &mut v| v != idx);
+            pv.retain(|_, v| v.0 != idx);
         }
         if let Some(c) = self.carrier_of(idx) {
-            c.alive.store(false, Ordering::Relaxed);
+            c.retire();
         }
     }
 
@@ -1393,11 +1447,15 @@ impl Endpoint {
                     }
                 },
             };
-            if let Some(c) = self.carrier_of(idx) {
-                c.last_rx_ms.store(now_millis(), Ordering::Relaxed);
-                c.bytes_down
-                    .fetch_add(frame.wire_len() as u64, Ordering::Relaxed);
-            }
+            let Some(c) = self
+                .carrier_of(idx)
+                .filter(|c| c.generation == generation && c.alive())
+            else {
+                break;
+            };
+            c.last_rx_ms.store(now_millis(), Ordering::Relaxed);
+            c.bytes_down
+                .fetch_add(frame.wire_len() as u64, Ordering::Relaxed);
             if let Err(e) = self.handle_frame(idx, frame).await {
                 tracing::debug!(carrier = idx, error = %e, "bond frame handling failed");
             }
@@ -1540,9 +1598,15 @@ impl Endpoint {
                 // carrier's tunnel end-to-end (the daemon exists, receives
                 // frames, and answers) — wherever the reply rode back.
                 let verified_idx = lock(&self.pending_verify).remove(&frame.seq);
-                if let Some(v_idx) = verified_idx {
-                    if let Some(c) = self.carrier_of(v_idx) {
+                if let Some((v_idx, generation)) = verified_idx {
+                    if let Some(c) = self
+                        .carrier_of(v_idx)
+                        .filter(|c| c.generation == generation && c.alive() && c.current())
+                    {
                         c.verified.store(true, Ordering::Relaxed);
+                        if !self.payload_ok.load(Ordering::Acquire) {
+                            self.reprobe.notify_one();
+                        }
                         tracing::debug!(carrier = v_idx, "bond carrier verified (pong)");
                     }
                 }
@@ -2768,8 +2832,15 @@ impl Endpoint {
             );
             return; // the report predates the current occupant
         }
-        if !carrier.alive.swap(false, Ordering::Relaxed) {
+        if !carrier.retire() {
             return; // already handled
+        }
+        lock(&self.pending_verify).retain(|_, v| *v != (idx, generation));
+        if !self.is_server && self.live_carriers() == 0 {
+            self.payload_ok.store(false, Ordering::Release);
+        }
+        if let Some(repair) = self.repair.get(idx) {
+            repair.notify_one();
         }
         tracing::info!(carrier = idx, why, "bond carrier down");
         // Replay the dead carrier's unacked frames (S26: the generalized
@@ -2779,20 +2850,6 @@ impl Endpoint {
         let sessions: Vec<Arc<Session>> = lock(&self.sessions).active.values().cloned().collect();
         for s in &sessions {
             self.replay_stranded(s).await;
-        }
-        if !self.is_server && !self.is_shutting_down() {
-            let this = Arc::clone(self);
-            let links = this.links.clone();
-            let target = this
-                .merge_target
-                .clone()
-                .expect("client endpoint has a merge target");
-            // Boxed: respawn → attach → writer → carrier_died is a cycle in
-            // opaque-type computation; dyn-erasure breaks it.
-            let respawn: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
-                this.respawn_carrier(idx, links, target).await;
-            });
-            self.spawn_task(respawn);
         }
     }
 
@@ -2878,58 +2935,78 @@ impl Endpoint {
         }
     }
 
-    /// Client: re-dial a dead carrier slot through its link.
-    async fn respawn_carrier(
-        self: &Arc<Self>,
-        idx: usize,
-        links: Vec<Arc<dyn Outbound>>,
-        target: mt_net::TargetAddr,
-    ) {
-        let Some(link) = links.get(idx).cloned() else {
-            return;
-        };
-        let name = self
-            .carrier_of(idx)
-            .map(|c| c.name.clone())
-            .unwrap_or_else(|| format!("carrier-{idx}"));
-        for attempt in 1..=CARRIER_RESPAWN_ATTEMPTS {
-            if self.is_shutting_down() || self.carrier_of(idx).is_some_and(|c| c.alive()) {
+    /// One owner per configured slot, including slots absent on first dial.
+    /// A failed burst cools down; a later engine verification wakes it early.
+    pub(crate) fn start_repairs(self: &Arc<Self>) {
+        for idx in 0..self.links.len() {
+            let ep = Arc::clone(self);
+            let mut shutdown = self.shutdown.subscribe();
+            self.spawn_task(async move {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.wait_for(|done| *done) => {}
+                    _ = ep.repair_loop(idx) => {}
+                }
+            });
+        }
+    }
+
+    pub(crate) fn link_changed(&self, idx: usize) {
+        self.repair[idx].notify_one();
+    }
+
+    async fn repair_loop(self: &Arc<Self>, idx: usize) {
+        let link = &self.links[idx];
+        let target = self.merge_target.as_ref().expect("client target");
+        let mut failures = 0;
+        let changed = &self.repair[idx];
+        loop {
+            if let Some(carrier) = self.carrier_of(idx).filter(|c| c.alive()) {
+                if carrier.current() {
+                    changed.notified().await;
+                    continue;
+                }
+                self.carrier_died(idx, carrier.generation, "engine retired")
+                    .await;
+            }
+            let Some(token) = link.traffic_generation() else {
+                changed.notified().await;
+                continue;
+            };
+            if self.is_shutting_down() {
                 return;
             }
-            if attempt > 1 {
-                tokio::time::sleep(CARRIER_RESPAWN_BACKOFF).await;
-            }
-            match link.connect(&target).await {
-                Ok(stream) => {
-                    // The DIAL succeeding is NOT enough (S11): Xray's SOCKS
-                    // inbound answers before the upstream exists, so the
-                    // slot may be phantom-live. Demand a verify-pong before
-                    // declaring the respawn a success.
-                    if self
-                        .attach_carrier(stream, name.clone(), Some(idx))
+            if let Ok(Ok(stream)) = tokio::time::timeout(DIAL_TIMEOUT, link.connect(target)).await {
+                if Some(token) == link.traffic_generation()
+                    && self
+                        .attach_carrier_at(stream, link.name().to_owned(), idx)
                         .await
                         .is_ok()
+                {
+                    if !self
+                        .await_verified(&[idx], VERIFY_PONG_TIMEOUT)
+                        .await
+                        .is_empty()
                     {
-                        let verified = self.await_verified(&[idx], VERIFY_PONG_TIMEOUT).await;
-                        if !verified.is_empty() {
-                            tracing::info!(carrier = idx, attempt, "bond carrier respawned");
-                            return;
-                        }
-                        tracing::warn!(
-                            carrier = idx,
-                            attempt,
-                            "bond carrier respawn dial answered but the merge daemon \
-                             never ponged — treating the slot as down"
-                        );
-                        self.abandon_unverified(idx);
+                        tracing::info!(carrier = idx, "bond carrier verified after repair");
+                        failures = 0;
+                        continue;
                     }
-                }
-                Err(e) => {
-                    tracing::warn!(carrier = idx, attempt, error = %e, "bond carrier respawn dial failed");
+                    self.abandon_unverified(idx);
                 }
             }
+            failures += 1;
+            if failures >= CARRIER_RESPAWN_ATTEMPTS {
+                failures = 0;
+                tracing::warn!(carrier = idx, "bond carrier repair cooling down");
+                tokio::select! {
+                    _ = changed.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+                }
+            } else {
+                tokio::time::sleep(CARRIER_RESPAWN_BACKOFF).await;
+            }
         }
-        tracing::warn!(carrier = idx, "bond carrier respawn budget exhausted");
     }
 
     /// Periodic maintenance: carrier-death reports, pings, liveness,

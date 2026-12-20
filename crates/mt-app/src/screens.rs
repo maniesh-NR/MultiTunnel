@@ -1210,6 +1210,20 @@ pub fn status(app: &App) -> Element<'_> {
                         s.on_error_container,
                     ));
                 }
+                // E91 Phase H: a down link explains itself (typed engine
+                // hint) instead of failing silently; healthy links and
+                // the aggregate Degraded state stay unchanged.
+                if !l.ok {
+                    let explanation = l
+                        .hint
+                        .as_deref()
+                        .unwrap_or("Link down — automatic recovery in progress");
+                    link_details = link_details.push(
+                        text(explanation.to_string())
+                            .size(ts.body_s.size)
+                            .color(s.error),
+                    );
+                }
                 link_details = link_details.push(measurements).push(traffic);
                 let link_card = container(link_details)
                     .padding(14)
