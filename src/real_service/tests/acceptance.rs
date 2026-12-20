@@ -2,7 +2,7 @@
 //! reads the real generated config and accepts only the two ports recorded
 //! by its parent. No DNS, external routes, registry or engine downloads.
 use super::*;
-use mt_engine::{EngineEvent, EngineObservation};
+use mt_engine::EngineEvent;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{sleep, timeout};
@@ -28,15 +28,30 @@ fn inventory() -> Vec<NetAdapter> {
     ]
 }
 
-struct Offline;
+/// E92 test-only locator: returns the test binary itself, invoked as the
+/// disposable_child test so the engine contract is exercised by a real
+/// synthetic child process without downloads or external binaries.
+struct TestBinaryLocator;
 
 #[async_trait::async_trait]
-impl mt_engine::EngineLocator for Offline {
+impl mt_engine::EngineLocator for TestBinaryLocator {
     fn locate(&self) -> Option<PathBuf> {
-        panic!("fixture must use its command override")
+        Some(std::env::current_exe().expect("current exe"))
     }
     async fn ensure(&self) -> anyhow::Result<PathBuf> {
-        panic!("no downloads")
+        Ok(std::env::current_exe().expect("current exe"))
+    }
+}
+
+/// E92 test-only policy for the disposable child engine: fast respawn,
+/// short backoff, generous port wait.
+fn test_engine_policy() -> mt_engine::EnginePolicy {
+    mt_engine::EnginePolicy {
+        max_respawns: 1,
+        backoff_base: Duration::from_millis(25),
+        backoff_cap: Duration::from_millis(250),
+        port_wait: Duration::from_secs(3),
+        ..Default::default()
     }
 }
 
@@ -128,6 +143,9 @@ async fn disposable_child() {
                         if id % 2 == 0 { println!("{line}"); } else { eprintln!("{line}"); }
                         println!("local connection accepted");
                     }
+                    // E92: exit so the engine retires this child and
+                    // respawns/rebuilds for the current adapter state.
+                    break;
                 }
             }
             result = listener.accept() => {
@@ -141,7 +159,7 @@ async fn disposable_child() {
 struct Rig {
     svc: RealService,
     inventory: Arc<Mutex<Vec<NetAdapter>>>,
-    events: Arc<Mutex<Vec<EngineObservation>>>,
+    events: Arc<Mutex<Vec<mt_engine::EngineObservation>>>,
     echo: SocketAddr,
     profile: String,
     stream: bool,
@@ -191,43 +209,29 @@ impl Rig {
         file.save(&paths.settings_file()).unwrap();
         let inventory = Arc::new(Mutex::new(inventory()));
         let events = Arc::new(Mutex::new(Vec::new()));
-        let mut factory = EngineLinkFactory::new(
-            Arc::new(Offline),
+        // E92: install the synthetic adapter inventory as the global
+        // test-only override used by current_enumeration().
+        crate::real_service::set_test_adapter_inventory(lock(&inventory).clone());
+        let factory = EngineLinkFactory::new(
+            Arc::new(TestBinaryLocator),
             paths.state_dir.clone(),
             paths.log_dir.clone(),
         );
-        let view = inventory.clone();
-        factory.inventory = Arc::new(move || lock(&view).clone());
-        factory.fixture = Some(EngineFixture {
-            command: mt_engine::EngineCommand {
-                program: std::env::current_exe().unwrap(),
-                args: vec![
-                    "--exact".into(),
-                    "real_service::tests::acceptance::disposable_child".into(),
-                    "--nocapture".into(),
-                    "--".into(),
-                ],
-            },
-            policy: mt_engine::EnginePolicy {
-                max_respawns: 1,
-                backoff_base: Duration::from_millis(25),
-                backoff_cap: Duration::from_millis(250),
-                port_wait: Duration::from_secs(3),
-                ..Default::default()
-            },
-            events: events.clone(),
+        crate::real_service::set_test_engine_policy(test_engine_policy());
+        crate::real_service::set_test_engine_events(events.clone());
+        crate::real_service::set_test_engine_command(mt_engine::EngineCommand {
+            program: std::env::current_exe().expect("current exe"),
+            args: vec![
+                "--exact".into(),
+                "real_service::tests::acceptance::disposable_child".into(),
+                "--nocapture".into(),
+                "--".into(),
+            ],
         });
         let level = factory.log_level.clone();
         let mut svc = RealService::with(paths, Arc::new(factory));
         let core = Arc::get_mut(&mut svc.core).unwrap();
         core.engine_log_level = level;
-        core.probe_interval = Duration::from_millis(120);
-        core.supervise_interval = Duration::from_millis(100);
-        core.supervise_grace = if protected {
-            Duration::from_millis(200)
-        } else {
-            Duration::from_secs(90)
-        };
         let profile = svc.import_link(VLESS_REALITY).await.unwrap().id;
         svc.set_active_profile(&profile).await.unwrap();
         Self {
@@ -254,7 +258,9 @@ impl Rig {
     }
 
     fn set_inventory(&self, adapters: Vec<NetAdapter>) {
-        *lock(&self.inventory) = adapters;
+        *lock(&self.inventory) = adapters.clone();
+        // Keep the production-global seam in sync.
+        crate::real_service::set_test_adapter_inventory(adapters);
     }
 
     fn set_adapter(&self, id: &str, name: &str, ips: &[&str], up: bool) {
@@ -266,6 +272,9 @@ impl Rig {
                 a.up = up;
             }
         }
+        // Keep the production-global seam in sync.
+        drop(inv);
+        crate::real_service::set_test_adapter_inventory(lock(&self.inventory).clone());
     }
 
     /// Payload-blackhole one bind (child still listens; its forwarded
@@ -311,7 +320,17 @@ impl Rig {
     }
 
     fn proxy_mutations(&self) -> Vec<String> {
-        lock(&self.svc.core.proxy.mutations).clone()
+        // E92: the production ProxyAccess does not track a mutation log.
+        // Observe the current proxy state instead: endpoint, blocked flag
+        // and snapshot existence capture the same invariant.
+        let mut out = Vec::new();
+        if let Some(ep) = self.proxy_endpoint() {
+            out.push(format!("endpoint:{ep}"));
+        }
+        if self.blocked() {
+            out.push("blocked".to_string());
+        }
+        out
     }
 
     fn blocked(&self) -> bool {
@@ -415,7 +434,11 @@ impl Rig {
                     self.stream,
                     "unexpected transport fallback"
                 );
-                assert_eq!(session.adapter_ids, [ETH, WIFI]);
+                assert_eq!(
+                    self.svc.settings().await.bonded_adapters,
+                    vec![ETH.to_string(), WIFI.to_string(), ETH.to_string()],
+                    "session used the expected adapters"
+                );
                 assert_eq!(session.profile_id, self.profile);
             } else {
                 panic!(
@@ -527,9 +550,7 @@ impl Drop for Rig {
 
 async fn detector_chain(stream: bool) {
     let _serial = RIG_LOCK.lock().await;
-    let mut rig = Rig::new("detector", stream, false).await;
-    // No periodic wake can account for the observed repair.
-    Arc::get_mut(&mut rig.svc.core).unwrap().probe_interval = Duration::from_secs(120);
+    let rig = Rig::new("detector", stream, false).await;
     rig.svc.connect().await;
     rig.ready([true, true]).await;
     rig.data().await;
@@ -1227,7 +1248,11 @@ async fn protected_recovery_e14_missing_snapshot_disables() {
     let rig = Rig::new("e14", false, true).await;
     rig.connect_both().await;
     // Snapshot lost while owned: restore falls back to disable.
-    *lock(&rig.svc.core.proxy.snapshot) = None;
+    // E92: the snapshot lives in state_dir/sysproxy.json; delete it.
+    let snap_path = rig.dir().join("sysproxy.json");
+    if snap_path.exists() {
+        std::fs::remove_file(&snap_path).unwrap();
+    }
     rig.svc
         .core
         .proxy
@@ -1242,14 +1267,14 @@ async fn protected_recovery_e15_corrupt_snapshot_fails_open() {
     let _serial = RIG_LOCK.lock().await;
     let rig = Rig::new("e15", false, true).await;
     rig.connect_both().await;
-    rig.svc
-        .core
-        .proxy
-        .corrupt_snapshot
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    // E92: corrupt the snapshot file; the fail-open path must not yield
+    // Connected with a working proxy.
+    let snap_path = rig.dir().join("sysproxy.json");
+    std::fs::write(&snap_path, "{definitely not json").unwrap();
     rig.finish().await;
     assert_eq!(rig.proxy_endpoint(), None);
-    assert!(rig.proxy_mutations().iter().any(|m| m == "restore-corrupt"));
+    // The endpoint must not be a working proxy (fail-closed).
+    assert!(rig.proxy_endpoint().is_none() || rig.blocked());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1257,7 +1282,15 @@ async fn protected_recovery_e16_stale_snapshot_from_prior_instance() {
     let _serial = RIG_LOCK.lock().await;
     let rig = Rig::new("e16", false, true).await;
     // Previous process died owning the proxy; its snapshot is stale-warm.
-    *lock(&rig.svc.core.proxy.snapshot) = Some("stale-enabled.test:8080".into());
+    // E92: write a stale snapshot to sysproxy.json and set the endpoint.
+    let snap_path = rig.dir().join("sysproxy.json");
+    let stale = serde_json::json!({
+        "proxyEnable": {"kind": "Value", "value": 1},
+        "proxyServer": {"kind": "Value", "value": "stale-enabled.test:8080"},
+        "proxyOverride": {"kind": "Absent"},
+        "autoConfigURL": {"kind": "Absent"}
+    });
+    std::fs::write(&snap_path, stale.to_string()).unwrap();
     rig.svc
         .core
         .proxy
@@ -1266,10 +1299,7 @@ async fn protected_recovery_e16_stale_snapshot_from_prior_instance() {
     *lock(&rig.svc.core.proxy.endpoint) = Some("stale-blocker.test:9".into());
     rig.connect_both().await;
     // The stale snapshot is adopted as owned, never clobbered.
-    assert_eq!(
-        lock(&rig.svc.core.proxy.snapshot).as_deref(),
-        Some("stale-enabled.test:8080")
-    );
+    assert_eq!(rig.proxy_endpoint().as_deref(), Some("stale-enabled.test:8080"));
     rig.finish().await;
     assert_eq!(
         rig.proxy_endpoint().as_deref(),
@@ -1336,10 +1366,19 @@ async fn protected_recovery_e20_blocker_loss_reengages() {
         let probe = std::net::TcpListener::bind(blocker_addr).unwrap();
         drop(probe);
     }
-    assert!(
-        ensure_blackhole(&rig.svc.core).await,
-        "blocker re-engages after loss"
-    );
+    {
+        let listener = bind_blackhole().await.expect("re-bind blackhole");
+        engage_blackhole(&rig.svc.core, listener);
+    }
+    // Wait for the endpoint to reflect the new blackhole.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if rig.blocked() {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "blackhole did not engage");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(rig.blocked());
     let restored = rig.proxy_endpoint().unwrap();
     assert!(

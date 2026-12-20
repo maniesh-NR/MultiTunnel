@@ -134,6 +134,78 @@ use tokio::sync::broadcast;
 
 use crate::Error;
 
+/// E92 test-only seam: a global adapter-inventory override for isolated
+/// recovery tests. Production builds compile this out. Set via
+/// set_test_adapter_inventory before constructing a rig; read via
+/// current_enumeration. Serialized by the rig lock in tests.
+#[cfg(test)]
+static TEST_ADAPTER_INVENTORY: std::sync::Mutex<Option<Vec<NetAdapter>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn set_test_adapter_inventory(inventory: Vec<NetAdapter>) {
+    *lock(&TEST_ADAPTER_INVENTORY) = Some(inventory);
+}
+
+#[cfg(test)]
+fn current_enumeration() -> Vec<NetAdapter> {
+    lock(&TEST_ADAPTER_INVENTORY)
+        .clone()
+        .unwrap_or_else(mt_platform::enumerate_adapters)
+}
+
+#[cfg(not(test))]
+fn current_enumeration() -> Vec<NetAdapter> {
+    mt_platform::enumerate_adapters()
+}
+
+/// E92 test-only: global engine policy override applied by EngineLinkFactory::build.
+#[cfg(test)]
+static TEST_ENGINE_POLICY: std::sync::Mutex<Option<mt_engine::EnginePolicy>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn set_test_engine_policy(policy: mt_engine::EnginePolicy) {
+    *lock(&TEST_ENGINE_POLICY) = Some(policy);
+}
+
+#[cfg(test)]
+fn current_test_engine_policy() -> Option<mt_engine::EnginePolicy> {
+    lock(&TEST_ENGINE_POLICY).clone()
+}
+
+/// E92 test-only: global engine observation collector used by EngineLinkFactory::build.
+#[cfg(test)]
+static TEST_ENGINE_EVENTS: std::sync::Mutex<Option<Arc<Mutex<Vec<mt_engine::EngineObservation>>>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn set_test_engine_events(collector: Arc<Mutex<Vec<mt_engine::EngineObservation>>>) {
+    *lock(&TEST_ENGINE_EVENTS) = Some(collector);
+}
+
+#[cfg(test)]
+fn current_test_engine_events() -> Option<Arc<Mutex<Vec<mt_engine::EngineObservation>>>> {
+    lock(&TEST_ENGINE_EVENTS).clone()
+}
+
+/// E92 test-only: global engine command override (program+args) used by
+/// EngineLinkFactory::build via with_command. Production builds compile
+/// this out and use the locator-derived command.
+#[cfg(test)]
+static TEST_ENGINE_COMMAND: std::sync::Mutex<Option<mt_engine::EngineCommand>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn set_test_engine_command(cmd: mt_engine::EngineCommand) {
+    *lock(&TEST_ENGINE_COMMAND) = Some(cmd);
+}
+
+#[cfg(test)]
+fn current_test_engine_command() -> Option<mt_engine::EngineCommand> {
+    lock(&TEST_ENGINE_COMMAND).clone()
+}
+
 /// Default local SOCKS5 listen port (v2rayN convention).
 pub const DEFAULT_SOCKS_PORT: u16 = 10808;
 /// Default local HTTP proxy listen port.
@@ -355,9 +427,11 @@ struct AdapterBindSource {
 
 impl mt_engine::SendThroughSource for AdapterBindSource {
     fn current_bind(&self) -> Option<String> {
-        let a = mt_platform::enumerate_adapters()
-            .into_iter()
-            .find(|a| a.id == self.id)?;
+        #[cfg(test)]
+        let adapters = current_enumeration();
+        #[cfg(not(test))]
+        let adapters = current_enumeration();
+        let a = adapters.into_iter().find(|a| a.id == self.id)?;
         a.bind_ip().map(|ip| ip.to_string())
     }
 }
@@ -447,6 +521,14 @@ impl LinkFactory for EngineLinkFactory {
                 self.state_dir.clone(),
                 self.log_dir.clone(),
             );
+            #[cfg(test)]
+            if let Some(policy) = current_test_engine_policy() {
+                engine = engine.with_policy(policy);
+            }
+            #[cfg(test)]
+            if let Some(cmd) = current_test_engine_command() {
+                engine = engine.with_command(cmd);
+            }
             if let Some(source) = source {
                 engine = engine.with_bind_source(Arc::new(source));
             }
@@ -458,61 +540,74 @@ impl LinkFactory for EngineLinkFactory {
             // material) to tracing. It captures nothing mutable and takes
             // no locks, so it cannot block or deadlock engine management
             // (emits also never run under the engine state lock).
-            engine = engine.with_event_handler(Arc::new(|ev| {
-                use mt_engine::EngineEvent::*;
-                match ev {
-                    StartRequested { tag, attempt, cold } => tracing::info!(
-                        target: "mt_engine::lifecycle",
-                        tag,
-                        attempt,
-                        cold,
-                        "engine start requested"
-                    ),
-                    ProcessCreated { tag, pid } => tracing::info!(
-                        target: "mt_engine::lifecycle",
-                        tag,
-                        pid,
-                        "engine process created"
-                    ),
-                    JobAssigned { tag } => tracing::debug!(
-                        target: "mt_engine::lifecycle",
-                        tag,
-                        "engine assigned to kill-on-close job"
-                    ),
-                    Started { tag, port } => tracing::info!(
-                        target: "mt_engine::lifecycle",
-                        tag,
-                        port,
-                        "engine started (listener ready, child verified)"
-                    ),
-                    StartFailed {
-                        tag,
-                        attempt,
-                        reason,
-                    } => tracing::warn!(
-                        target: "mt_engine::lifecycle",
-                        tag,
-                        attempt,
-                        reason = ?reason,
-                        "engine start failed"
-                    ),
-                    Stopped { tag, manual } => tracing::info!(
-                        target: "mt_engine::lifecycle",
-                        tag,
-                        manual,
-                        "engine stopped"
-                    ),
-                    Degraded { tag, attempts } => tracing::warn!(
-                        target: "mt_engine::lifecycle",
-                        tag,
-                        attempts,
-                        "engine degraded (respawn budget exhausted)"
-                    ),
-                    BindBroken { tag } => tracing::warn!(
-                        target: "mt_engine::lifecycle",
-                        tag,
-                        "engine bind broken; forcing respawn with re-resolved address"
-                    ),
+            engine = engine.with_lifecycle_handler(Arc::new({
+                #[cfg(test)]
+                let test_events = current_test_engine_events();
+                #[cfg(not(test))]
+                let _test_events: Option<Arc<Mutex<Vec<mt_engine::EngineObservation>>>> = None;
+                move |observation: mt_engine::EngineObservation| {
+                    #[cfg(test)]
+                    if let Some(collector) = &test_events {
+                        if let Ok(mut vec) = collector.lock() {
+                            vec.push(observation.clone());
+                        }
+                    }
+                    use mt_engine::EngineEvent::*;
+                    let ev = observation.event;
+                    match ev {
+                        StartRequested { tag, attempt, cold } => tracing::info!(
+                            target: "mt_engine::lifecycle",
+                            tag,
+                            attempt,
+                            cold,
+                            "engine start requested"
+                        ),
+                        ProcessCreated { tag, pid } => tracing::info!(
+                            target: "mt_engine::lifecycle",
+                            tag,
+                            pid,
+                            "engine process created"
+                        ),
+                        JobAssigned { tag } => tracing::debug!(
+                            target: "mt_engine::lifecycle",
+                            tag,
+                            "engine assigned to kill-on-close job"
+                        ),
+                        Started { tag, port } => tracing::info!(
+                            target: "mt_engine::lifecycle",
+                            tag,
+                            port,
+                            "engine started (listener ready, child verified)"
+                        ),
+                        StartFailed {
+                            tag,
+                            attempt,
+                            reason,
+                        } => tracing::warn!(
+                            target: "mt_engine::lifecycle",
+                            tag,
+                            attempt,
+                            reason = ?reason,
+                            "engine start failed"
+                        ),
+                        Stopped { tag, manual } => tracing::info!(
+                            target: "mt_engine::lifecycle",
+                            tag,
+                            manual,
+                            "engine stopped"
+                        ),
+                        Degraded { tag, attempts } => tracing::warn!(
+                            target: "mt_engine::lifecycle",
+                            tag,
+                            attempts,
+                            "engine degraded (respawn budget exhausted)"
+                        ),
+                        BindBroken { tag } => tracing::warn!(
+                            target: "mt_engine::lifecycle",
+                            tag,
+                            "engine bind broken; forcing respawn with re-resolved address"
+                        ),
+                    }
                 }
             }));
             // E69: engine-log rotation caps from settings (refreshed
@@ -1526,7 +1621,7 @@ impl RealService {
 
         let bonded = resolve_bonded(
             &settings.settings.bonded_adapters,
-            &mt_platform::enumerate_adapters(),
+            &current_enumeration(),
         );
         if bonded.is_empty() && !settings.settings.bonded_adapters.is_empty() {
             fail(NO_SELECTED_ADAPTER.into());
@@ -2735,7 +2830,7 @@ impl MtService for RealService {
         );
         let bonded = resolve_bonded(
             &settings.settings.bonded_adapters,
-            &mt_platform::enumerate_adapters(),
+            &current_enumeration(),
         );
         if bonded.is_empty() && !settings.settings.bonded_adapters.is_empty() {
             return Err(NO_SELECTED_ADAPTER.into());
@@ -3101,7 +3196,7 @@ impl MtService for RealService {
         let selected = SettingsFile::load(&self.core.paths.settings_file())
             .settings
             .bonded_adapters;
-        mt_platform::enumerate_adapters()
+        current_enumeration()
             .into_iter()
             .map(|a| AdapterView {
                 selected: selected.contains(&a.id),
@@ -3121,7 +3216,7 @@ impl MtService for RealService {
         // Validate against the CURRENT enumeration: a typo'd or vanished
         // id is a hard error naming the id (the GUI refreshes its list from
         // the same source, so this only fires on races).
-        let known = mt_platform::enumerate_adapters();
+        let known = current_enumeration();
         for id in &ids {
             if !known.iter().any(|a| &a.id == id) {
                 return Err(format!(
@@ -3750,7 +3845,7 @@ async fn temp_link_for(core: &Core, profile: &Profile) -> Result<Arc<dyn Outboun
     let settings = SettingsFile::load(&core.paths.settings_file());
     let bonded = resolve_bonded(
         &settings.settings.bonded_adapters,
-        &mt_platform::enumerate_adapters(),
+        &current_enumeration(),
     );
     if bonded.is_empty() && !settings.settings.bonded_adapters.is_empty() {
         return Err(NO_SELECTED_ADAPTER.into());
@@ -6793,4 +6888,6 @@ mod tests {
         assert!(!snap.links.is_empty());
         svc.disconnect().await;
     }
+
+    mod acceptance;
 }
