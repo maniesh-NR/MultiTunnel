@@ -303,6 +303,7 @@ mod tests {
     ///      release the lock before every contender has tried.
     #[test]
     fn concurrent_process_single_owner() {
+        const CONTENDERS: usize = 8;
         // Child mode (env-gated): barrier-wait, acquire, record outcome.
         if let Ok(p) = std::env::var("MT_SI_CHILD_RACE") {
             let dir = Path::new(&p);
@@ -331,13 +332,13 @@ mod tests {
                                 rd.filter_map(|e| e.ok())
                                     .filter(|e| {
                                         e.file_name().to_string_lossy().starts_with("lost-")
-                                            && e.file_name().to_string_lossy()
-                                                != format!("lost-{pid}")
                                     })
                                     .count()
                             })
                             .unwrap_or(0);
-                        if lost >= 7 {
+                        // The winner never writes a `lost-` marker, so every
+                        // marker belongs to a distinct vanquished contender.
+                        if lost >= CONTENDERS - 1 {
                             break;
                         }
                         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -351,9 +352,8 @@ mod tests {
             }
         }
         let dir = scratch();
-        let n = 8;
         let mut children = Vec::new();
-        for _ in 0..n {
+        for _ in 0..CONTENDERS {
             let exe = std::env::current_exe().expect("current exe");
             let child = std::process::Command::new(exe)
                 .env("MT_SI_CHILD_RACE", dir.to_string_lossy().to_string())
@@ -369,12 +369,21 @@ mod tests {
         // Release all contenders simultaneously (barrier).
         std::fs::write(dir.join("si-go"), "").expect("write go barrier");
         let mut winners = 0usize;
+        let mut unexpected = 0usize;
         for mut c in children {
             let code = c.wait().expect("wait child").code().unwrap_or(-1);
-            if code == 0 {
-                winners += 1;
+            match code {
+                0 => winners += 1,
+                1 => {}
+                // A child that timed out on the barrier (2) or died abnormally
+                // never raced: the trial is invalid, never a silent pass.
+                _ => unexpected += 1,
             }
         }
+        assert_eq!(
+            unexpected, 0,
+            "all contenders must exit 0 (won) or 1 (lost); got {unexpected} abnormal exits"
+        );
         assert_eq!(
             winners, 1,
             "exactly one concurrent process must acquire; got {winners}"

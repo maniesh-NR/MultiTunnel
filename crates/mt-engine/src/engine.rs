@@ -114,7 +114,7 @@ const PORT_STEP_MS: u64 = 100;
 /// WSAEADDRNOTAVAIL). A stale `sendThrough` pin produces a stream of
 /// exactly this signature while the engine child stays alive.
 const BIND_FAIL_SIGNATURE: &str = "bind: The requested address is not valid";
-/// S24/E90: distinct signature failures within [`BIND_FAIL_WINDOW`] that
+/// S24/E90: distinct signature failures within [`BIND_FAIL_WINDOW_SECS`] that
 /// trip the bind-broken flag. E90 replaced the pre-fix consecutive-line
 /// heuristic (reset by ANY nonmatching line) with this time-windowed
 /// accumulation: in the Dec 19 2026 Ethernet-4 incident, 307 bind errors
@@ -668,11 +668,6 @@ impl ManagedEngine {
             // `spawned_once` is set, later attempts in this same episode
             // are not cold (attempt 2+ of a failing cold start included).
             let is_cold = cold && attempt == 1;
-            self.inner.emit(EngineEvent::StartRequested {
-                tag: tag.clone(),
-                attempt,
-                cold: is_cold,
-            });
             if !cold || attempt > 1 {
                 let delay = policy.delay_before_attempt(attempt);
                 tracing::debug!(tag, "respawn attempt {attempt} after {delay:?}");
@@ -681,6 +676,13 @@ impl ManagedEngine {
             // A missing source isn't a failed engine spawn and must not
             // exhaust the sticky respawn budget while DHCP is unavailable.
             self.inner.refresh_bind()?;
+            // Emitted only once we actually proceed to spawn: a deferred
+            // attempt (adapter absent) must not log an unpaired start.
+            self.inner.emit(EngineEvent::StartRequested {
+                tag: tag.clone(),
+                attempt,
+                cold: is_cold,
+            });
             match self.inner.spawn_cycle().await {
                 Ok(addr) => {
                     self.inner.emit(EngineEvent::Started {
@@ -811,20 +813,25 @@ impl EngineInner {
     /// (bounded: the kill was already delivered). The address is cleared
     /// too, so even a waiter race cannot resurrect it.
     fn kill_and_clear(&self) {
+        let tag = self.tag().to_owned();
         let mut st = lock(&self.state);
         st.manual_stop = true;
-        if let Some(mut c) = st.child.take() {
+        // Only report a stop when a child was actually stopped: repeated
+        // ensure_alive calls on a degraded+bind_broken engine must not
+        // emit spurious Stopped events with no process behind them.
+        let stopped = st.child.take().map(|mut c| {
             let _ = c.kill();
             let _ = c.wait();
-        }
+        });
         st.socks_addr = None;
         #[cfg(windows)]
         {
             st.job = None;
         }
-        let tag = self.tag().to_owned();
         drop(st);
-        self.emit(EngineEvent::Stopped { tag, manual: true });
+        if stopped.is_some() {
+            self.emit(EngineEvent::Stopped { tag, manual: true });
+        }
     }
 
     /// One respawn attempt: resolve the command, then try the full spawn
@@ -953,6 +960,12 @@ impl EngineInner {
                 // Never leave the child running outside a job.
                 let _ = child.kill();
                 let _ = child.wait();
+                // The child was created then stopped: close the lifecycle
+                // pair so ProcessCreated is not left dangling.
+                self.emit(EngineEvent::Stopped {
+                    tag: tag.to_owned(),
+                    manual: true,
+                });
                 anyhow::anyhow!("engine `{tag}`: job object setup failed: {e}")
             })?;
             // E90: kill-on-close containment established.
@@ -1862,6 +1875,32 @@ mod tests {
         );
     }
 
+    /// D09/E90 review: retention is hard-capped at BIND_FAIL_MAX_RETAINED;
+    /// once full, the OLDEST distinct failure is evicted first (bounded
+    /// memory, newest evidence preserved).
+    #[test]
+    fn e90_d09_retention_cap_evicts_oldest() {
+        let state = Arc::new(Mutex::new(LiveState::default()));
+        let t0 = Instant::now();
+        let overflow = BIND_FAIL_MAX_RETAINED as u64 + 16;
+        for i in 0..overflow {
+            note_child_line_at(&state, &sig_with_id(7000 + i), t0);
+        }
+        let st = lock(&state);
+        assert!(st.bind_broken);
+        assert_eq!(st.bind_failures.len(), BIND_FAIL_MAX_RETAINED);
+        assert!(
+            st.bind_failures.iter().all(|(_, id)| id != "7000"),
+            "oldest distinct failure must be evicted first"
+        );
+        assert!(
+            st.bind_failures
+                .iter()
+                .any(|(_, id)| id == &format!("{}", 7000 + overflow - 1)),
+            "newest failure must be retained"
+        );
+    }
+
     #[test]
     fn s24_spawn_reset_clears_the_flag() {
         let state = Arc::new(Mutex::new(LiveState::default()));
@@ -2254,6 +2293,11 @@ mod tests {
             !ev.iter()
                 .any(|e| matches!(e, EngineEvent::ProcessCreated { .. })),
             "no child may be spawned while the adapter is unusable: {ev:?}"
+        );
+        assert!(
+            !ev.iter()
+                .any(|e| matches!(e, EngineEvent::StartRequested { .. })),
+            "a deferred spawn must not log an unpaired StartRequested: {ev:?}"
         );
         assert_eq!(
             engine.inner.effective_spec().send_through.as_deref(),
