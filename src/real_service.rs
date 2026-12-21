@@ -1803,6 +1803,15 @@ impl RealService {
         // builder receives it.
         let probe_target = parse_probe_target(&settings.probe_target)
             .unwrap_or_else(|| parse_probe_target(DEFAULT_PROBE_TARGET).expect("constant parses"));
+        // E94 (Phase F): production uses the conservative mt-net default
+        // (10 s); tests inject an accelerated interval.
+        let effective_probe_interval = {
+            #[cfg(test)]
+            let test = lock(&self.core.test_probe_interval).clone();
+            #[cfg(not(test))]
+            let test: Option<Duration> = None;
+            test.unwrap_or(Duration::from_secs(10))
+        };
         // Empty rule list = stock rules (LAN/private bypass, S6-REV-C P1-4);
         // a user-defined list is respected verbatim.
         let rules = if settings.rules.is_empty() {
@@ -1870,6 +1879,11 @@ impl RealService {
                             report.live, settings.settings.merge_policy
                         )));
                     }
+                    // E95 (Phase E): supervise the individual engines behind
+                    // the single virtual bond link so a payload-blackholed
+                    // carrier is excluded from scheduling (forwarding health)
+                    // without respawning a healthy process.
+                    candidate.supervise_links(probe_target.clone(), effective_probe_interval);
                     Some(candidate)
                 }
                 Err(e) => {
@@ -1993,13 +2007,7 @@ impl RealService {
                 // probe is a tiny HEAD round trip (not per-app-data).
                 // E94 (Phase F): production uses the conservative mt-net
                 // default (10 s); tests inject an accelerated interval.
-                .with_probe_interval({
-                    #[cfg(test)]
-                    let test = lock(&self.core.test_probe_interval).clone();
-                    #[cfg(not(test))]
-                    let test: Option<Duration> = None;
-                    test.unwrap_or(Duration::from_secs(10))
-                })
+                .with_probe_interval(effective_probe_interval)
                 // E69: per-listener connection cap from settings
                 // (0 = unlimited, the historical behavior).
                 .with_max_conns(settings.settings.listener_max_conns)

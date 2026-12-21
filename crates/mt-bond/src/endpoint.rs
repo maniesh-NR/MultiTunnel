@@ -268,6 +268,11 @@ struct Carrier {
     /// peer never reports — the scheduler then falls back to the S12
     /// writer-queue scoring).
     deliver_bps: AtomicU64,
+    /// E95 (Phase E): independent forwarding health from the per-engine
+    /// payload probe. A process can be alive while its forwarding path is
+    /// unusable; this gate removes the carrier from scheduling without
+    /// respawning the engine, and re-admits it after verified recovery.
+    forwarding_ok: AtomicBool,
 }
 
 impl Carrier {
@@ -288,6 +293,7 @@ impl Carrier {
             queued: AtomicU64::new(0),
             assigned: AtomicU64::new(0),
             deliver_bps: AtomicU64::new(0),
+            forwarding_ok: AtomicBool::new(true),
         })
     }
 
@@ -299,7 +305,10 @@ impl Carrier {
     /// (client verify-pong). Frames are never queued into a carrier that
     /// has not proven the merge daemon actually receives them.
     fn usable(&self) -> bool {
-        self.alive() && self.verified.load(Ordering::Relaxed) && self.current()
+        self.alive()
+            && self.verified.load(Ordering::Relaxed)
+            && self.forwarding_ok.load(Ordering::Relaxed)
+            && self.current()
     }
 
     fn current(&self) -> bool {
@@ -1468,6 +1477,25 @@ impl Endpoint {
             .expect("carrier lock")
             .get(idx)
             .cloned()
+    }
+
+    /// E95 (Phase E): current carrier generation for `idx` (stale-result guard).
+    pub(crate) fn carrier_generation(&self, idx: usize) -> Option<u64> {
+        self.carrier_of(idx).map(|c| c.generation)
+    }
+
+    /// E95 (Phase E): apply a per-engine forwarding-health observation only
+    /// to the carrier generation it was measured against. Returns whether it
+    /// was applied (a replaced carrier ignores stale observations).
+    pub(crate) fn set_carrier_forwarding_ok(&self, idx: usize, generation: u64, ok: bool) -> bool {
+        let Some(c) = self.carrier_of(idx) else {
+            return false;
+        };
+        if c.generation != generation {
+            return false;
+        }
+        c.forwarding_ok.store(ok, Ordering::Relaxed);
+        true
     }
 
     /// Test-only: drive one frame read from a duplex carrier straight through

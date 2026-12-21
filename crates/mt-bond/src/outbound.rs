@@ -270,6 +270,7 @@ impl BondOutbound {
             let ep = self.endpoint.clone();
             let mut shutdown = ep.shutdown_handle().subscribe();
             self.endpoint.spawn_task(async move {
+                let mut failures: u32 = 0;
                 loop {
                     tokio::select! {
                         biased;
@@ -281,7 +282,24 @@ impl BondOutbound {
                     if before.is_none() {
                         ep.link_changed(idx);
                     }
-                    let _ = tokio::time::timeout(Duration::from_secs(5), link.probe(&target)).await;
+                    // E95 (Phase E): independent per-engine forwarding health.
+                    // Capture the carrier generation before the probe so a
+                    // stale result can never affect a replacement carrier.
+                    let gen_before = ep.carrier_generation(idx);
+                    let probe =
+                        tokio::time::timeout(Duration::from_secs(5), link.probe(&target)).await;
+                    let ok = matches!(probe, Ok(Ok(_)));
+                    if let Some(g) = gen_before {
+                        if ok {
+                            failures = 0;
+                            ep.set_carrier_forwarding_ok(idx, g, true);
+                        } else {
+                            failures = failures.saturating_add(1);
+                            if failures >= 2 {
+                                ep.set_carrier_forwarding_ok(idx, g, false);
+                            }
+                        }
+                    }
                     if before != link.traffic_generation() {
                         ep.link_changed(idx);
                     }
