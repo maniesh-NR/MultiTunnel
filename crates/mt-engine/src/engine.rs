@@ -572,6 +572,19 @@ impl Drop for Dispatch<'_> {
     }
 }
 
+/// E97: releases the outbox dispatcher slot on scope exit, including unwind,
+/// so a panicking lifecycle handler cannot deadlock later dispatches.
+struct DispatchReset<'a>(&'a EngineInner);
+
+impl Drop for DispatchReset<'_> {
+    fn drop(&mut self) {
+        let mut out = lock(&self.0.outbox);
+        out.dispatching = false;
+        out.dispatcher = None;
+        self.0.dispatch_done.notify_all();
+    }
+}
+
 struct PendingStart<'a> {
     owner: &'a EngineInner,
     generation: u64,
@@ -938,16 +951,17 @@ impl EngineInner {
             out.dispatcher = Some(me);
             break;
         }
+        // E97: even if a handler panics, the dispatcher slot must be released
+        // or every later dispatch waits on `dispatch_done` forever.
+        let _reset = DispatchReset(self);
         while let Some(event) = out.events.pop_front() {
             drop(out);
             handler(event);
             out = lock(&self.outbox);
         }
-        out.dispatching = false;
-        out.dispatcher = None;
-        self.dispatch_done.notify_all();
+        // Release the outbox guard BEFORE the reset guard re-locks it.
+        drop(out);
     }
-
     fn source_status(&self) -> Option<&'static str> {
         let src = self.bind_source.as_ref()?;
         match usable_bind(src.as_ref()) {
@@ -2879,6 +2893,56 @@ mod tests {
             }
         ));
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// E97: a panicking lifecycle handler must not poison the outbox.
+    /// E96 review hardening observation: `dispatch` left `dispatching`
+    /// set on unwind, so every later dispatch blocked forever.
+    #[test]
+    fn panicking_handler_does_not_poison_dispatch() {
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+        let d = ev_dir("dispatch-panic");
+        let first = Arc::new(AtomicBool::new(true));
+        let flag = first.clone();
+        let engine = ManagedEngine::new(
+            ev_spec("dispatch-panic"),
+            Arc::new(NeverLocator),
+            d.join("s"),
+            d.join("l"),
+        )
+        .with_lifecycle_handler(Arc::new(move |_obs| {
+            if flag.swap(false, AtomicOrdering::SeqCst) {
+                panic!("injected handler panic");
+            }
+        }));
+        let inner = Arc::clone(&engine.inner);
+        inner.record(
+            1,
+            EngineEvent::Started {
+                tag: "t".into(),
+                port: 1,
+            },
+        );
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.dispatch()));
+        assert!(panicked.is_err(), "the injected panic must propagate");
+        let waiter = Arc::clone(&engine.inner);
+        let handle = std::thread::spawn(move || waiter.dispatch());
+        std::thread::sleep(Duration::from_millis(500));
+        let stuck = !handle.is_finished();
+        if stuck {
+            // Release the waiter so the test can finish; without a fix this
+            // is the reproduced deadlock.
+            let mut out = lock(&engine.inner.outbox);
+            out.dispatching = false;
+            out.dispatcher = None;
+            engine.inner.dispatch_done.notify_all();
+        }
+        handle.join().unwrap();
+        let _ = std::fs::remove_dir_all(d);
+        assert!(
+            !stuck,
+            "a second dispatch blocked forever after a handler panic"
+        );
     }
 
     #[test]
