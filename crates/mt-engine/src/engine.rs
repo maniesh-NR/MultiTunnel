@@ -574,7 +574,11 @@ struct PendingStart<'a> {
 impl Drop for PendingStart<'_> {
     fn drop(&mut self) {
         if !self.completed {
-            self.owner.retire(self.generation);
+            // E95 (Phase C): record the terminal startup outcome BEFORE
+            // retiring the child. Retire kills the child, and the waiter
+            // thread can emit `Stopped` before this function returns; a
+            // shutdown/finish that observes `Stopped` must already see the
+            // paired terminal event.
             self.owner.record(
                 self.generation,
                 EngineEvent::StartFailed {
@@ -583,6 +587,7 @@ impl Drop for PendingStart<'_> {
                     reason: StartFailReason::Cancelled,
                 },
             );
+            self.owner.retire(self.generation);
         }
     }
 }
@@ -1004,8 +1009,8 @@ impl EngineInner {
         match result {
             Ok(addr) => Ok((addr, generation)),
             Err(error) => {
-                self.retire(generation);
-                lock(&self.state).hint = Some("Engine failed to launch; check engine diagnostics");
+                // E95 (Phase C): pair the terminal event before retiring so
+                // the child's `Stopped` can never be observed without it.
                 self.record(
                     generation,
                     EngineEvent::StartFailed {
@@ -1014,6 +1019,8 @@ impl EngineInner {
                         reason: classify_start_error(&error),
                     },
                 );
+                lock(&self.state).hint = Some("Engine failed to launch; check engine diagnostics");
+                self.retire(generation);
                 Err(error)
             }
         }
