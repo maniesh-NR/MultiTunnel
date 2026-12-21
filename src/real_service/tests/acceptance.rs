@@ -411,45 +411,48 @@ impl Rig {
     }
 
     async fn ready(&self, expected: [bool; 2]) {
-        timeout(WAIT, async {
-            // Wait until the service is Connected
-            let s = loop {
+        // Poll for the observed invariant: link health is driven by the
+        // per-link payload prober, so a blackholed-but-alive child is
+        // marked down asynchronously (up to one probe interval), not
+        // synchronously with the fault. Asserting the first observation
+        // would flake; wait for the condition within the shared budget and
+        // panic with the last observed state if it never holds.
+        let mut last_links: Vec<bool> = Vec::new();
+        let mut last_state = None;
+        let outcome = timeout(WAIT, async {
+            loop {
                 let s = self.svc.status().await;
-                if s.state == ServiceState::Connected {
-                    break s;
+                last_links = s.links.iter().map(|l| l.ok).collect();
+                last_state = Some(s.state.clone());
+                if s.state == ServiceState::Connected
+                    && s.links.iter().map(|l| l.ok).eq(expected)
+                {
+                    let session = lock(&self.svc.core.session);
+                    let session = session.as_ref().unwrap();
+                    assert_eq!(
+                        session.bond.is_some(),
+                        self.stream,
+                        "unexpected transport fallback"
+                    );
+                    assert_eq!(
+                        self.svc.settings().await.bonded_adapters,
+                        vec![ETH.to_string(), WIFI.to_string(), ETH.to_string()],
+                        "session used the expected adapters"
+                    );
+                    assert_eq!(session.profile_id, self.profile);
+                    return;
                 }
                 sleep(Duration::from_millis(20)).await;
-            };
-            assert_eq!(
-                s.state,
-                ServiceState::Connected,
-                "unexpected state: {:?}",
-                s.recovery
-            );
-            if s.links.iter().map(|l| l.ok).eq(expected) {
-                let session = lock(&self.svc.core.session);
-                let session = session.as_ref().unwrap();
-                assert_eq!(
-                    session.bond.is_some(),
-                    self.stream,
-                    "unexpected transport fallback"
-                );
-                assert_eq!(
-                    self.svc.settings().await.bonded_adapters,
-                    vec![ETH.to_string(), WIFI.to_string(), ETH.to_string()],
-                    "session used the expected adapters"
-                );
-                assert_eq!(session.profile_id, self.profile);
-            } else {
-                panic!(
-                    "expected {:?} links, got {:?}",
-                    expected,
-                    s.links.iter().map(|l| l.ok).collect::<Vec<_>>()
-                );
             }
         })
-        .await
-        .expect("fixture condition was not reached");
+        .await;
+        assert!(
+            outcome.is_ok(),
+            "expected {:?} links, got {:?} (state {:?})",
+            expected,
+            last_links,
+            last_state
+        );
     }
 
     async fn data(&self) {
@@ -573,6 +576,11 @@ async fn detector_chain(stream: bool) {
     assert_ne!(old.2, new.2);
     assert_eq!(rig.child(B), Some(wifi));
     assert_eq!(rig.svc.status().await.recovery.generation, generation);
+    // E93: the replacement child is verified by a payload probe (the child
+    // writes verified-<pid> on the probe's first byte). Wait for that async
+    // verification rather than asserting the first observation after respawn.
+    rig.eventually(|| rig.dir().join(format!("verified-{}", new.2)).exists())
+        .await;
     assert!(rig.dir().join(format!("verified-{}", new.2)).exists());
     rig.data().await;
     let lifecycle: Vec<_> = lock(&rig.events)

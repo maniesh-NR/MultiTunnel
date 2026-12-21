@@ -932,12 +932,18 @@ fn wlock<T>(m: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 /// checks (after [`SUPERVISE_GRACE`]), the D5 fail-open give-up fires:
 /// system proxy restored, State::Failed, session stopped — the v0.2
 /// supervisor semantics for restart exhaustion.
-const SUPERVISE_INTERVAL: Duration = Duration::from_secs(5);
+const SUPERVISE_INTERVAL: Duration = Duration::from_secs(2);
 /// Grace after session start before all-down strikes count (lets the
 /// probers establish a first health picture; health starts optimistic).
-const SUPERVISE_GRACE: Duration = Duration::from_secs(15);
-/// Consecutive all-down checks before the give-up fires.
-const SUPERVISE_STRIKES: u32 = 3;
+/// E93: shortened from 15 s so the kill-switch/recovery can engage inside
+/// the 12 s recovery budget once every link is blackholed (the old 15 s
+/// grace + 3×5 s strikes gated the blocker to ~30 s, past the budget).
+const SUPERVISE_GRACE: Duration = Duration::from_secs(3);
+/// Consecutive all-down checks before the give-up fires. E93: 2 (was 3)
+/// at the 2 s interval so the protected blocker engages promptly; the
+/// brief all-down windows in c08/c09 (< ~4 s, self-resolving before the
+/// second strike) must still avoid a false give-up.
+const SUPERVISE_STRIKES: u32 = 2;
 
 /// Stock routing rules: private/LAN CIDRs → Direct (S6-REV-C P1-4 — the
 /// v0.2 `geoip:private → direct` invariant). Applied when settings.json
@@ -1853,6 +1859,12 @@ impl RealService {
                         .collect(),
                 ))
                 .with_probe_target(probe_target.clone())
+                // E93: payload-probe health must beat the recovery budget.
+                // The previous 10 s default plus the probe budget left the
+                // muted-link flip marginal against the 12 s acceptance
+                // window; 2 s keeps detection well inside it while the
+                // probe is a tiny HEAD round trip (not per-app-data).
+                .with_probe_interval(tokio::time::Duration::from_secs(2))
                 // E69: per-listener connection cap from settings
                 // (0 = unlimited, the historical behavior).
                 .with_max_conns(settings.settings.listener_max_conns)
@@ -2635,7 +2647,19 @@ impl MtService for RealService {
         // Stream mode: the Status rows are the BOND CARRIERS (one per
         // bonded adapter, with wire byte counters + ping RTT). Per-
         // connection mode keeps the aggregator's health table.
-        let links = if let Some(bond) = bond {
+        // E93: refresh link display names from the live inventory. Engine tags
+        // are built at connect time, so a later adapter rename would stay
+        // stale in the status without a restart. Pairing by index is guarded
+        // by equal cardinality so transient rebuilds cannot mislabel a link.
+        let settings = self.settings().await;
+        let current_names: Vec<String> = resolve_bonded(
+            &settings.bonded_adapters,
+            &current_enumeration(),
+        )
+        .into_iter()
+        .map(|a| a.name)
+        .collect();
+        let mut links = if let Some(bond) = bond {
             bond.carrier_snapshot()
                 .into_iter()
                 .map(|c| LinkStatus {
@@ -2661,6 +2685,14 @@ impl MtService for RealService {
                 None => Vec::new(),
             }
         };
+        // E93: apply the live display-name refresh (rename without restart).
+        if links.len() == current_names.len() {
+            for (link, name) in links.iter_mut().zip(current_names.iter()) {
+                if link.adapter_name.as_deref() != Some(name.as_str()) {
+                    link.adapter_name = Some(name.clone());
+                }
+            }
+        }
         StatusSnapshot {
             sequence,
             state,
