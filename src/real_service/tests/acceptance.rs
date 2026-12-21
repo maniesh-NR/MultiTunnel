@@ -1291,11 +1291,21 @@ async fn protected_recovery_e16_stale_snapshot_from_prior_instance() {
     // Previous process died owning the proxy; its snapshot is stale-warm.
     // E92: write a stale snapshot to sysproxy.json and set the endpoint.
     let snap_path = rig.dir().join("sysproxy.json");
+    // E96 (Phase E): a valid prior MultiTunnel-owned snapshot carries the
+    // versioned ownership metadata (same installation id).
+    let install_id = "test-install-id";
+    std::fs::write(rig.dir().join("install-id"), install_id).unwrap();
     let stale = serde_json::json!({
         "proxyEnable": {"kind": "Value", "value": 1},
         "proxyServer": {"kind": "Value", "value": "stale-enabled.test:8080"},
         "proxyOverride": {"kind": "Absent"},
-        "autoConfigURL": {"kind": "Absent"}
+        "autoConfigURL": {"kind": "Absent"},
+        "mtOwner": {
+            "schema": 1,
+            "install_id": install_id,
+            "pid": 999999,
+            "instance": "prior-process"
+        }
     });
     std::fs::write(&snap_path, stale.to_string()).unwrap();
     rig.svc
@@ -1424,7 +1434,11 @@ async fn protected_cycles_100() {
                 rig.mute(B, true);
             }
             1 => {
+                // E96 (Phase F): also mute the tripped adapter so its
+                // replacement stays unusable until unmute_all — the cycle's
+                // intent is an all-path outage that requires protection.
                 rig.trip_current(A);
+                rig.mute(A, true);
                 rig.mute(B, true);
             }
             2 => {
@@ -1432,6 +1446,7 @@ async fn protected_cycles_100() {
                     rig.flag(&format!("exit-{pid}"), true);
                 }
                 rig.mute(A, true);
+                rig.mute(B, true);
             }
             3 => {
                 rig.mute(B, true);

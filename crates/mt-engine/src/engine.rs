@@ -1654,6 +1654,15 @@ impl Outbound for ManagedEngine {
         lock(&self.inner.state).hint
     }
 
+    fn request_reverify(&self) {
+        // E96 (Phase B/C): controlled re-verification of the SAME engine
+        // instance: retire the current child so the next probe's ensure_slot
+        // spawns a fresh child on this instance. A degraded engine stays
+        // degraded (the recovery falls back to a full-session rebuild).
+        let generation = lock(&self.inner.state).generation;
+        self.inner.retire(generation);
+    }
+
     async fn wait_for_reprobe(&self) {
         self.inner.reprobe.notified().await;
     }

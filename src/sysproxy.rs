@@ -72,6 +72,21 @@ enum SnapValue<T> {
 /// The registry writes are not transactional across a process crash.
 /// The keep-first snapshot allows a later explicit `restore()` to
 /// recover the original values.
+/// E96 (Phase E): versioned ownership metadata written with the keep-first
+/// snapshot. Backward-compatible: legacy snapshots deserialize with `None`.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SnapshotOwner {
+    #[serde(default)]
+    pub schema: u32,
+    #[serde(default)]
+    pub install_id: String,
+    #[serde(default)]
+    pub pid: u32,
+    #[serde(default)]
+    pub instance: String,
+}
+
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Snapshot {
@@ -83,6 +98,8 @@ pub(crate) struct Snapshot {
     proxy_override: SnapValue<String>,
     #[serde(default, rename = "autoConfigURL")]
     autoconfig_url: SnapValue<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "mtOwner")]
+    mt_owner: Option<SnapshotOwner>,
 }
 
 /// Build a snapshot from (tri-state) registry reads. Pure mapping:
@@ -99,6 +116,7 @@ fn snapshot_from(
         proxy_server,
         proxy_override,
         autoconfig_url,
+        mt_owner: None,
     }
 }
 
@@ -202,6 +220,73 @@ fn snapshot_path(state_dir: &Path) -> std::path::PathBuf {
     state_dir.join(SNAPSHOT_FILE)
 }
 
+/// E96 (Phase E): stable per-installation id (state_dir/install-id).
+#[cfg(any(windows, test))]
+pub(crate) fn install_id(state_dir: &Path) -> String {
+    let path = state_dir.join("install-id");
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        let t = s.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    let id = format!(
+        "mt-{:x}-{:x}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let _ = std::fs::create_dir_all(state_dir);
+    let _ = crate::fsutil::write_private_atomic(&path, &id);
+    id
+}
+
+#[cfg(any(windows, test))]
+fn process_instance() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        format!(
+            "{:x}-{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        )
+    })
+    .as_str()
+}
+
+#[cfg(any(windows, test))]
+fn current_owner(state_dir: &Path) -> SnapshotOwner {
+    SnapshotOwner {
+        schema: 1,
+        install_id: install_id(state_dir),
+        pid: std::process::id(),
+        instance: process_instance().to_string(),
+    }
+}
+
+/// E96 (Phase E): adopt a verified prior MultiTunnel-owned snapshot.
+/// Ownership requires schema 1 and a matching installation id; legacy /
+/// indeterminate snapshots are left untouched (false). On adoption the
+/// original configuration is restored and the snapshot is consumed.
+#[cfg(all(windows, not(test)))]
+pub(crate) fn adopt_owned_snapshot(state_dir: &Path) -> bool {
+    let Ok(Some(snap)) = load_snapshot(state_dir) else {
+        return false;
+    };
+    let owned = snap.mt_owner.as_ref().is_some_and(|o| {
+        o.schema == 1 && !o.install_id.is_empty() && o.install_id == install_id(state_dir)
+    });
+    if !owned {
+        return false;
+    }
+    restore(state_dir).is_ok()
+}
+
 #[cfg(all(windows, not(test)))]
 pub(crate) fn has_snapshot(state_dir: &Path) -> bool {
     snapshot_path(state_dir).is_file()
@@ -223,7 +308,12 @@ fn save_snapshot(state_dir: &Path, snap: &Snapshot) -> crate::error::Result<()> 
         return Ok(());
     }
     std::fs::create_dir_all(state_dir)?;
-    let body = serde_json::to_string_pretty(snap)?;
+    // E96 (Phase E): stamp versioned MultiTunnel ownership metadata.
+    let mut owned = snap.clone();
+    if owned.mt_owner.is_none() {
+        owned.mt_owner = Some(current_owner(state_dir));
+    }
+    let body = serde_json::to_string_pretty(&owned)?;
     crate::fsutil::write_private_atomic(&path, &body)
         .map_err(|e| crate::err!("failed to write proxy snapshot {}: {}", path.display(), e))
 }
@@ -599,10 +689,10 @@ pub fn restore(state_dir: &Path) -> crate::error::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        enable_action, finish_restore, load_snapshot, opaque_overwritten_string_names,
-        remove_snapshot, restore_plan, save_snapshot, set_string_plan, snapshot_from,
-        snapshot_path, str_action, string_write_plan, EnableAction, RestorePlan, SnapValue,
-        Snapshot, StrAction,
+        current_owner, enable_action, finish_restore, load_snapshot,
+        opaque_overwritten_string_names, remove_snapshot, restore_plan, save_snapshot,
+        set_string_plan, snapshot_from, snapshot_path, str_action, string_write_plan, EnableAction,
+        RestorePlan, SnapValue, Snapshot, StrAction,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -692,6 +782,7 @@ mod tests {
             proxy_server: SnapValue::Value("127.0.0.1:10808".to_string()),
             proxy_override: SnapValue::Value("localhost;*.local;192.168.*".to_string()),
             autoconfig_url: SnapValue::Value("http://127.0.0.1:8081/proxy.pac".to_string()),
+            mt_owner: None,
         }
     }
 
@@ -739,7 +830,8 @@ mod tests {
     #[test]
     fn snapshot_file_save_load_remove_roundtrip() {
         let dir = temp_state_dir("save-load-remove");
-        let s = sample();
+        let mut s = sample();
+        s.mt_owner = Some(current_owner(&dir));
 
         assert!(load_snapshot(&dir).unwrap().is_none(), "no snapshot yet");
 
@@ -768,7 +860,8 @@ mod tests {
     #[test]
     fn snapshot_file_save_never_overwrites() {
         let dir = temp_state_dir("never-overwrite");
-        let first = sample();
+        let mut first = sample();
+        first.mt_owner = Some(current_owner(&dir));
         save_snapshot(&dir, &first).unwrap();
 
         let second = Snapshot {
@@ -776,6 +869,7 @@ mod tests {
             proxy_server: SnapValue::Value("9.9.9.9:1".to_string()),
             proxy_override: SnapValue::Absent,
             autoconfig_url: SnapValue::Absent,
+            mt_owner: None,
         };
         save_snapshot(&dir, &second).unwrap(); // Ok, but must keep `first`
 
@@ -816,9 +910,11 @@ mod tests {
 
         // Healthy snapshot → apply it (payload verified too).
         let healthy = temp_state_dir("plan-apply");
-        save_snapshot(&healthy, &sample()).unwrap();
+        let mut expected = sample();
+        expected.mt_owner = Some(current_owner(&healthy));
+        save_snapshot(&healthy, &expected).unwrap();
         match restore_plan(load_snapshot(&healthy)) {
-            RestorePlan::Apply(s) => assert_eq!(s, sample()),
+            RestorePlan::Apply(s) => assert_eq!(s, expected),
             other => panic!("expected Apply, got {other:?}"),
         }
         let _ = fs::remove_dir_all(&healthy);

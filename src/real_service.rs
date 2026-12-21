@@ -1057,18 +1057,28 @@ impl ProxyAccess {
             // prior owner's snapshot is never overwritten.
             if !self.has_snapshot(state_dir) {
                 let prior = lock(&self.endpoint).clone();
+                // E96 (Phase E): stamp versioned ownership metadata on the
+                // keep-first snapshot (same shape as production sysproxy).
+                let owner = serde_json::json!({
+                    "schema": 1,
+                    "install_id": Self::test_install_id(state_dir),
+                    "pid": std::process::id(),
+                    "instance": Self::process_instance()
+                });
                 let snap = match prior {
                     Some(p) => serde_json::json!({
                         "proxyEnable": {"kind":"Value","value":1},
                         "proxyServer": {"kind":"Value","value":p},
                         "proxyOverride": {"kind":"Absent"},
-                        "autoConfigURL": {"kind":"Absent"}
+                        "autoConfigURL": {"kind":"Absent"},
+                        "mtOwner": owner.clone()
                     }),
                     None => serde_json::json!({
                         "proxyEnable": {"kind":"Value","value":0},
                         "proxyServer": {"kind":"Absent"},
                         "proxyOverride": {"kind":"Absent"},
-                        "autoConfigURL": {"kind":"Absent"}
+                        "autoConfigURL": {"kind":"Absent"},
+                        "mtOwner": owner
                     }),
                 };
                 let _ = std::fs::create_dir_all(state_dir);
@@ -1119,6 +1129,87 @@ impl ProxyAccess {
     #[cfg(test)]
     fn mutations(&self) -> Vec<String> {
         lock(&self.mutations).clone()
+    }
+
+    #[cfg(test)]
+    fn test_install_id(state_dir: &Path) -> String {
+        let path = state_dir.join("install-id");
+        if let Ok(s) = std::fs::read_to_string(&path) {
+            let t = s.trim();
+            if !t.is_empty() {
+                return t.to_string();
+            }
+        }
+        let id = format!("mt-test-{:x}", std::process::id());
+        let _ = std::fs::create_dir_all(state_dir);
+        let _ = std::fs::write(&path, &id);
+        id
+    }
+
+    #[cfg(test)]
+    fn process_instance() -> String {
+        static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        ID.get_or_init(|| {
+            format!(
+                "{:x}-{:x}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            )
+        })
+        .clone()
+    }
+
+    /// E96 (Phase E): adopt a verified prior MultiTunnel-owned snapshot.
+    /// Ownership requires schema 1 and a matching installation id; legacy /
+    /// indeterminate snapshots are left untouched (false). On adoption the
+    /// original configuration is restored and the snapshot is consumed.
+    fn adopt_owned_snapshot(&self, state_dir: &Path) -> bool {
+        #[cfg(all(windows, not(test)))]
+        return crate::sysproxy::adopt_owned_snapshot(state_dir);
+        #[cfg(test)]
+        {
+            let path = Self::snapshot_path(state_dir);
+            let Ok(body) = std::fs::read_to_string(&path) else {
+                return false;
+            };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) else {
+                return false;
+            };
+            let install = Self::test_install_id(state_dir);
+            let owner_ok = v.get("mtOwner").is_some_and(|o| {
+                o.get("schema").and_then(|x| x.as_u64()) == Some(1)
+                    && o.get("install_id").and_then(|x| x.as_str()) == Some(install.as_str())
+            });
+            if !owner_ok {
+                return false;
+            }
+            let enabled = v
+                .get("proxyEnable")
+                .and_then(|e| e.get("value"))
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
+            let restored = if enabled == 1 {
+                v.get("proxyServer")
+                    .and_then(|e| e.get("value"))
+                    .and_then(|x| x.as_str())
+                    .map(str::to_string)
+            } else {
+                None
+            };
+            *lock(&self.endpoint) = restored;
+            let _ = std::fs::remove_file(&path);
+            self.snapshot_exists.store(false, Ordering::SeqCst);
+            lock(&self.mutations).push("restore".into());
+            true
+        }
+        #[cfg(all(not(windows), not(test)))]
+        {
+            let _ = state_dir;
+            false
+        }
     }
 }
 
@@ -1213,6 +1304,10 @@ struct Core {
     disconnect_requested: AtomicBool,
     restarts: AtomicU32,
     status_sequence: AtomicU64,
+    /// E96 (Phase E): a verified prior MultiTunnel-owned snapshot was adopted
+    /// (the user's original proxy was restored); skip the handoff for this
+    /// connect so the restored configuration is not clobbered.
+    adopted_stale: AtomicBool,
     /// E94 (Phase F): test-only accelerated supervisor cadence
     /// `(interval, grace, strikes)`; production uses the conservative consts.
     #[cfg(test)]
@@ -1227,6 +1322,20 @@ impl Core {
         if !self.sysproxy_set.load(Ordering::SeqCst)
             && self.proxy.has_snapshot(&self.paths.state_dir)
         {
+            // E96 (Phase E): adopt a verified prior MultiTunnel-owned
+            // snapshot — restore the user's original configuration and do
+            // not take over the proxy on this connect.
+            if self.proxy.adopt_owned_snapshot(&self.paths.state_dir) {
+                self.adopted_stale.store(true, Ordering::SeqCst);
+                self.proxy_blocked.store(false, Ordering::SeqCst);
+                self.emit(ServiceEvent::LogLine(
+                    "proxy snapshot adopted: restored the original proxy configuration".into(),
+                ));
+                return;
+            }
+            // Legacy / indeterminate snapshot: keep the existing safe
+            // behaviour (never overwrite it; protected mode owns it; the
+            // fail-open policy restores it before listeners are ready).
             self.sysproxy_set.store(true, Ordering::SeqCst);
             self.proxy_blocked.store(true, Ordering::SeqCst);
             // Only a known fail-open policy permits restoring a prior
@@ -1604,6 +1713,7 @@ impl RealService {
                 disconnect_requested: AtomicBool::new(false),
                 restarts: AtomicU32::new(0),
                 status_sequence: AtomicU64::new(0),
+                adopted_stale: AtomicBool::new(false),
                 #[cfg(test)]
                 test_supervise: Mutex::new(None),
                 #[cfg(test)]
@@ -2067,7 +2177,11 @@ impl RealService {
             {
                 let latest = SettingsFile::load(&self.core.paths.settings_file());
                 let _proxy = lock(&self.core.proxy_mtx);
-                if let Err(reason) = self.core.handoff_proxy(
+                // E96 (Phase E): an adopted prior owned snapshot restored the
+                // user's original proxy; do not clobber it with a handoff.
+                if self.core.adopted_stale.swap(false, Ordering::SeqCst) {
+                    // keep the restored original configuration
+                } else if let Err(reason) = self.core.handoff_proxy(
                     &latest,
                     settings.socks_port != 0 && settings.http_port != 0,
                     server.http_local_addr(),
@@ -2302,6 +2416,44 @@ async fn pump(
                         tracing::warn!(
                             "supervisor: all links down ({strikes}/{strikes_limit} checks)"
                         );
+                        let kill_switch =
+                            SettingsFile::load(&core.paths.settings_file()).settings.kill_switch;
+                        if kill_switch {
+                            // E96 (Phase B): engage protection WITHOUT
+                            // abandoning the session; recover the existing
+                            // engines on the same instances, falling back to
+                            // a full rebuild only when they cannot recover.
+                            if !core.proxy_blocked.load(Ordering::SeqCst) {
+                                engage_protection(&core).await;
+                                // E96: protection is active and forwarding is
+                                // not restored yet — do not report Connected
+                                // until a verified handoff succeeds.
+                                core.set_state(ServiceState::Failed);
+                                let spawned = {
+                                    let mut r = lock(&core.recovery);
+                                    if r.generation == generation && !r.worker_active {
+                                        r.worker_active = true;
+                                        r.status.last_failure =
+                                            Some("All tunnel links are down".into());
+                                        r.failed_at = Some(tokio::time::Instant::now());
+                                        r.status.phase = RecoveryPhase::Waiting;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if spawned {
+                                    let c = Arc::clone(&core);
+                                    let pid = profile_id.clone();
+                                    tokio::spawn(async move {
+                                        recover_protected(c, pid, generation).await;
+                                    });
+                                }
+                            }
+                            strikes = 0;
+                            healthy_since = tokio::time::Instant::now();
+                            continue;
+                        }
                         if strikes >= strikes_limit {
                             give_up(&core, &shutdown_tx).await;
                             RealService::schedule_recovery(Arc::clone(&core), profile_id, generation);
@@ -2422,6 +2574,226 @@ fn stop_blackhole(core: &Core) {
 ///   re-install the black-hole AFTER the disconnect had returned).
 ///
 /// Best-effort throughout — the app never dies invisibly (D15).
+/// E96 (Phase B): engage kill-switch protection WITHOUT abandoning the
+/// session. The existing engines/listeners stay alive for recovery; only the
+/// system proxy is pointed at an owned blackhole. Idempotent while blocked.
+async fn engage_protection(core: &Core) {
+    if core.proxy_blocked.load(Ordering::SeqCst) {
+        return;
+    }
+    let listener = bind_blackhole().await;
+    let _guard = lock(&core.proxy_mtx);
+    if !core.sysproxy_set.load(Ordering::SeqCst) {
+        return;
+    }
+    let settings = SettingsFile::load(&core.paths.settings_file());
+    let kill_switch = !settings.proxy_policy_known || settings.settings.kill_switch;
+    if !kill_switch {
+        return;
+    }
+    core.proxy_blocked.store(true, Ordering::SeqCst);
+    let override_list = crate::config::default_proxy_override();
+    if let Some((listener, addr)) = listener.and_then(|l| l.local_addr().ok().map(|a| (l, a))) {
+        match core
+            .proxy
+            .set(&addr.to_string(), &override_list, &core.paths.state_dir)
+        {
+            Ok(()) => {
+                drop(engage_blackhole(core, listener));
+                core.emit(ServiceEvent::LogLine(
+                    "KILL SWITCH engaged: traffic protected while recovering the existing session"
+                        .into(),
+                ));
+            }
+            Err(e) => {
+                drop(listener);
+                core.emit(ServiceEvent::LogLine(format!(
+                    "KILL SWITCH: could not engage the black-hole proxy ({e}) — the stale proxy entry keeps blocking traffic (fail-closed)"
+                )));
+            }
+        }
+    } else {
+        core.emit(ServiceEvent::LogLine(
+            "KILL SWITCH: could not own the black-hole port — the stale proxy entry keeps blocking traffic (fail-closed; nothing is routed to a foreign listener)".into(),
+        ));
+    }
+}
+
+/// E96 (Phase B): abandon the session to the rebuild worker while KEEPING
+/// the already-engaged protection (the owned blackhole stays pointed at).
+async fn abandon_to_rebuild(core: &Core, shutdown: &tokio::sync::watch::Sender<bool>) {
+    let _ = shutdown.send(true);
+    core.emit(ServiceEvent::LogLine(
+        "all tunnel links down — rebuilding session".into(),
+    ));
+    core.set_state(ServiceState::Failed);
+}
+
+/// E96 (Phase B): probe every existing link concurrently with a bounded
+/// per-link timeout; returns `(all_ok, any_degraded)`.
+async fn probe_existing_links(links: &[Arc<dyn Outbound>], target: &TargetAddr) -> (bool, bool) {
+    use tokio::task::JoinSet;
+    if links.is_empty() {
+        return (false, false);
+    }
+    let mut set: JoinSet<(bool, bool)> = JoinSet::new();
+    for l in links.iter().cloned() {
+        let t = target.clone();
+        set.spawn(async move {
+            match tokio::time::timeout(Duration::from_secs(5), l.probe(&t)).await {
+                Ok(Ok(_)) => (true, false),
+                Ok(Err(e)) => (false, e.to_string().contains("degraded")),
+                Err(_) => (false, false),
+            }
+        });
+    }
+    let mut all_ok = true;
+    let mut degraded = false;
+    while let Some(res) = set.join_next().await {
+        match res {
+            Ok((ok, deg)) => {
+                if !ok {
+                    all_ok = false;
+                }
+                degraded |= deg;
+            }
+            Err(_) => all_ok = false,
+        }
+    }
+    (all_ok, degraded)
+}
+
+/// E96 (Phase B): protected recovery of the EXISTING session.
+/// Stage 1/3: controlled re-verify (same ManagedEngine instances) + payload
+/// probe; Stage 4: fall back to a full-session rebuild only when the
+/// existing resources cannot recover (degraded / bounded attempts).
+async fn recover_protected(core: Arc<Core>, profile_id: String, generation: u64) {
+    let mut changed = core.recovery_changed.subscribe();
+    let mut attempt_no: u32 = 0;
+    loop {
+        {
+            let r = lock(&core.recovery);
+            if r.generation != generation {
+                return;
+            }
+        }
+        let (server, http_addr, shutdown_tx) = {
+            let slot = lock(&core.session);
+            match slot.as_ref().filter(|s| s.generation == generation) {
+                Some(s) => (
+                    Arc::clone(&s.server),
+                    s.server.http_local_addr(),
+                    s.shutdown.clone(),
+                ),
+                None => {
+                    let mut r = lock(&core.recovery);
+                    if r.generation == generation {
+                        r.worker_active = false;
+                    }
+                    RealService::schedule_recovery(Arc::clone(&core), profile_id, generation);
+                    return;
+                }
+            }
+        };
+        let settings = SettingsFile::load(&core.paths.settings_file());
+        let probe_target = parse_probe_target(&settings.probe_target)
+            .unwrap_or_else(|| parse_probe_target(DEFAULT_PROBE_TARGET).expect("constant parses"));
+        let interval_secs = u64::from(settings.settings.auto_reconnect.interval_seconds.max(1));
+        // Wait the retry interval (or proceed immediately on Retry Now / cancel).
+        let deadline = {
+            let mut r = lock(&core.recovery);
+            if r.generation != generation {
+                return;
+            }
+            let now = tokio::time::Instant::now();
+            if r.immediate {
+                r.immediate = false;
+                now
+            } else {
+                r.status.phase = RecoveryPhase::Waiting;
+                r.deadline = Some(now + Duration::from_secs(interval_secs));
+                now + Duration::from_secs(interval_secs)
+            }
+        };
+        if deadline > tokio::time::Instant::now() {
+            tokio::select! {
+                biased;
+                _ = changed.changed() => { continue; }
+                _ = tokio::time::sleep_until(deadline) => {}
+            }
+        }
+        {
+            let mut r = lock(&core.recovery);
+            if r.generation != generation {
+                return;
+            }
+            r.status.attempts = r.status.attempts.saturating_add(1);
+            r.status.phase = RecoveryPhase::Retrying;
+            r.deadline = None;
+        }
+        attempt_no += 1;
+        let links = server.links();
+        // Stage 3: controlled re-verify of the affected engines on the SAME
+        // ManagedEngine instances (retire the child; the probe respawns).
+        if attempt_no <= 2 {
+            for l in &links {
+                l.request_reverify();
+            }
+        }
+        let (all_ok, degraded) = tokio::select! {
+            biased;
+            _ = changed.changed() => { continue; }
+            res = probe_existing_links(&links, &probe_target) => res,
+        };
+        if all_ok {
+            let handoff = {
+                let _proxy = lock(&core.proxy_mtx);
+                let latest = SettingsFile::load(&core.paths.settings_file());
+                core.handoff_proxy(
+                    &latest,
+                    latest.settings.socks_port != 0 && latest.settings.http_port != 0,
+                    http_addr,
+                )
+            };
+            match handoff {
+                Ok(()) => {
+                    {
+                        let mut r = lock(&core.recovery);
+                        if r.generation == generation {
+                            r.status.phase = RecoveryPhase::Idle;
+                            r.status.last_failure = None;
+                            r.status.attempts = 0;
+                            r.worker_active = false;
+                        }
+                    }
+                    core.set_state(ServiceState::Connected);
+                    return;
+                }
+                Err(reason) => {
+                    core.emit(ServiceEvent::LogLine(format!(
+                        "recovery handoff failed: {reason} — keeping protection"
+                    )));
+                    continue;
+                }
+            }
+        }
+        // Stage 4: existing resources cannot recover (degraded engine or
+        // bounded attempts exhausted) → full-session rebuild; protection is
+        // preserved (the already-owned blackhole stays pointed at).
+        if degraded || attempt_no >= 2 {
+            {
+                let mut r = lock(&core.recovery);
+                if r.generation == generation {
+                    r.worker_active = false;
+                }
+            }
+            abandon_to_rebuild(&core, &shutdown_tx).await;
+            RealService::schedule_recovery(core, profile_id, generation);
+            return;
+        }
+    }
+}
+
 async fn give_up(core: &Core, shutdown: &tokio::sync::watch::Sender<bool>) {
     tracing::warn!("supervisor: all tunnel links exhausted — giving up");
     // Bind BEFORE any registry write (and outside the proxy lock — the

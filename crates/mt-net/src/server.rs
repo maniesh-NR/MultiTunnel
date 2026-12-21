@@ -417,6 +417,14 @@ impl ProxyServer {
         self.shared.http_local.get().copied()
     }
 
+    /// E96 (Phase B): the raw outbound links behind this server, for
+    /// protected recovery to re-verify the EXISTING engines.
+    pub fn links(&self) -> Vec<Arc<dyn crate::Outbound>> {
+        (0..self.aggregator.len())
+            .filter_map(|i| self.aggregator.link(i))
+            .collect()
+    }
+
     /// `(name, health)` snapshot of every link (for status surfaces).
     pub async fn health_snapshot(&self) -> Vec<(String, crate::LinkHealth)> {
         self.aggregator.snapshot().await

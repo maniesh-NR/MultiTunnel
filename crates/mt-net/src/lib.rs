@@ -65,6 +65,12 @@ pub trait Outbound: Send + Sync {
         Some(0)
     }
 
+    /// E96 (Phase B/C): request a controlled re-verification of this link's
+    /// forwarding path. Managed engines retire their current child so the
+    /// next probe spawns a fresh child on the SAME instance; other outbounds
+    /// are no-ops. Never used to mask a healthy link.
+    fn request_reverify(&self) {}
+
     /// A local fault may wake this link's periodic prober early.
     async fn wait_for_reprobe(&self) {
         std::future::pending::<()>().await
