@@ -115,6 +115,13 @@ async fn disposable_child() {
         .expect("no unpinned engine")
         .to_owned();
     assert!([A, A2, B].contains(&bind.as_str()));
+    // E96 (Phase G): deterministic startup barricade. Written for every real
+    // child start (before any fault branch) so a test can observe that a
+    // replacement process actually exists instead of racing event delivery.
+    let _ = std::fs::write(
+        dir.join(format!("start-{}", std::process::id())),
+        bind.as_bytes(),
+    );
     if dir.join("exit-before-bind").exists() {
         return;
     }
@@ -323,6 +330,30 @@ impl Rig {
             .count()
     }
 
+    /// E96 (Phase G): pids of child processes that have written their startup
+    /// marker for `bind` (the marker is written before any hang/fault branch).
+    fn started_pids(&self, bind: &str) -> Vec<u32> {
+        let Ok(entries) = std::fs::read_dir(self.dir()) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let pid = name.strip_prefix("start-")?.parse::<u32>().ok()?;
+                let bound = std::fs::read(e.path()).ok()?;
+                (bound == bind.as_bytes()).then_some(pid)
+            })
+            .collect()
+    }
+
+    /// True once a child pid absent from `before` has started for `bind`.
+    fn has_new_child(&self, bind: &str, before: &[u32]) -> bool {
+        self.started_pids(bind)
+            .iter()
+            .any(|pid| !before.contains(pid))
+    }
+
     fn proxy_endpoint(&self) -> Option<String> {
         lock(&self.svc.core.proxy.endpoint).clone()
     }
@@ -367,22 +398,27 @@ impl Rig {
     }
 
     fn current(&self) -> Vec<(u64, u64, u32)> {
+        let obs = lock(&self.events);
+        Self::current_from(&obs)
+    }
+
+    fn current_from(obs: &[mt_engine::EngineObservation]) -> Vec<(u64, u64, u32)> {
         let mut active = Vec::new();
-        for obs in lock(&self.events).iter() {
-            match obs.event {
+        for event in obs {
+            match event.event {
                 EngineEvent::ProcessCreated { pid, .. } => {
                     assert!(
                         !active
                             .iter()
-                            .any(|(instance, _, _)| *instance == obs.instance),
+                            .any(|(instance, _, _)| *instance == event.instance),
                         "concurrent child ownership"
                     );
-                    active.push((obs.instance, obs.generation, pid));
+                    active.push((event.instance, event.generation, pid));
                 }
                 EngineEvent::Stopped { .. } => {
                     let idx = active
                         .iter()
-                        .position(|(i, g, _)| *i == obs.instance && *g == obs.generation)
+                        .position(|(i, g, _)| *i == event.instance && *g == event.generation)
                         .expect("spurious stop");
                     active.remove(idx);
                 }
@@ -390,6 +426,35 @@ impl Rig {
             }
         }
         active
+    }
+
+    /// E96 (Phase G): disconnect has settled when no child is active AND every
+    /// StartRequested cycle has received exactly one terminal event. Events
+    /// are delivered asynchronously by engine threads, so an instantaneous
+    /// `current().is_empty()` check could otherwise observe a partially
+    /// delivered cycle while another thread is mid-dispatch.
+    fn lifecycle_settled(&self) -> bool {
+        let obs = lock(&self.events);
+        if !Self::current_from(&obs).is_empty() {
+            return false;
+        }
+        let mut requests: std::collections::HashMap<(u64, u64), usize> =
+            std::collections::HashMap::new();
+        let mut terminals: std::collections::HashMap<(u64, u64), usize> =
+            std::collections::HashMap::new();
+        for o in obs.iter() {
+            let key = (o.instance, o.generation);
+            match o.event {
+                EngineEvent::StartRequested { .. } => *requests.entry(key).or_default() += 1,
+                EngineEvent::Started { .. } | EngineEvent::StartFailed { .. } => {
+                    *terminals.entry(key).or_default() += 1
+                }
+                _ => {}
+            }
+        }
+        requests
+            .iter()
+            .all(|(key, count)| terminals.get(key).copied().unwrap_or(0) == *count)
     }
 
     fn child(&self, bind: &str) -> Option<(u64, u64, u32)> {
@@ -424,21 +489,20 @@ impl Rig {
             loop {
                 let s = self.svc.status().await;
                 last_links = s.links.iter().map(|l| l.ok).collect();
-                last_state = Some(s.state.clone());
+                last_state = Some(s.state);
                 if s.state == ServiceState::Connected && s.links.iter().map(|l| l.ok).eq(expected) {
-                    let session = lock(&self.svc.core.session);
-                    let session = session.as_ref().unwrap();
-                    assert_eq!(
-                        session.bond.is_some(),
-                        self.stream,
-                        "unexpected transport fallback"
-                    );
+                    let (has_bond, profile_id) = {
+                        let session = lock(&self.svc.core.session);
+                        let session = session.as_ref().unwrap();
+                        (session.bond.is_some(), session.profile_id.clone())
+                    };
+                    assert_eq!(has_bond, self.stream, "unexpected transport fallback");
                     assert_eq!(
                         self.svc.settings().await.bonded_adapters,
                         vec![ETH.to_string(), WIFI.to_string(), ETH.to_string()],
                         "session used the expected adapters"
                     );
-                    assert_eq!(session.profile_id, self.profile);
+                    assert_eq!(profile_id, self.profile);
                     return;
                 }
                 sleep(Duration::from_millis(20)).await;
@@ -489,7 +553,7 @@ impl Rig {
 
     async fn finish(&self) {
         self.svc.disconnect().await;
-        self.eventually(|| self.current().is_empty()).await;
+        self.eventually(|| self.lifecycle_settled()).await;
         let obs = lock(&self.events);
         // Phase G redaction: the typed lifecycle observations handed to
         // the production consumer must carry no raw child output and no
@@ -854,13 +918,17 @@ async fn c14_address_reuse(stream: bool) {
 async fn c15_overlap_shutdown(stream: bool) {
     let _serial = RIG_LOCK.lock().await;
     let rig = rig_connected("c15", stream).await;
-    let eth = rig.child(A).unwrap();
     // Replacement hangs before binding; disconnect lands mid-startup.
     // The in-flight generation must be retired exactly once and the
     // hanging child reaped (finish asserts event pairing + no survivors).
+    //
+    // E96 (Phase G): wait on the child process's own startup marker (written
+    // before the hang branch) rather than a StartRequested count that can
+    // jump by two when both port tries flush in one dispatch batch.
+    let before = rig.started_pids(A);
     rig.flag("hang-before-bind", true);
     rig.trip_current(A);
-    rig.eventually(|| rig.starts(eth.0) == 2).await;
+    rig.eventually(|| rig.has_new_child(A, &before)).await;
     rig.flag("hang-before-bind", false);
     rig.finish().await;
 }
@@ -1211,19 +1279,17 @@ async fn protected_recovery_e12_cancel_in_flight() {
     rig.wait_blocked().await;
     let blocker = rig.proxy_endpoint().unwrap();
     // Replacement hangs before binding; cancel lands mid-attempt (E12).
-    rig.flag("hang-before-bind", true);
     rig.unmute_all();
     rig.flag("hang-before-bind", true);
+    let before_a = rig.started_pids(A);
+    let before_b = rig.started_pids(B);
     let generation = rig.svc.status().await.recovery.generation;
     rig.svc.retry_now(generation).await;
-    rig.eventually(|| {
-        let ev = lock(&rig.events);
-        ev.iter()
-            .filter(|o| matches!(o.event, EngineEvent::StartRequested { .. }))
-            .count()
-            >= 3
-    })
-    .await;
+    // E96 (Phase G): deterministic mid-attempt barrier - wait until BOTH
+    // existing engines have spawned a hanging replacement child (marker
+    // written before the hang branch), not merely for event counts.
+    rig.eventually(|| rig.has_new_child(A, &before_a) && rig.has_new_child(B, &before_b))
+        .await;
     rig.svc.cancel_recovery(generation).await;
     rig.eventually(|| rig.current().is_empty()).await;
     assert_eq!(rig.proxy_endpoint().as_deref(), Some(blocker.as_str()));

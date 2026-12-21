@@ -1075,7 +1075,11 @@ mod tests {
         let dir = temp_state_dir("opaque-roundtrip");
         save_snapshot(&dir, &s).unwrap();
         let back = load_snapshot(&dir).unwrap().expect("snapshot saved");
-        assert_eq!(back, s);
+        // E96 (Phase E): saving stamps versioned MultiTunnel ownership
+        // metadata; everything else (Opaque markers included) survives.
+        let mut expected = s;
+        expected.mt_owner = Some(current_owner(&dir));
+        assert_eq!(back, expected);
         assert_eq!(
             back.proxy_server,
             SnapValue::Opaque {
@@ -1139,12 +1143,20 @@ mod tests {
             SnapValue::Absent,
         );
         save_snapshot(&dir, &s).unwrap();
-        let names: Vec<String> = fs::read_dir(&dir)
+        let mut names: Vec<String> = fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, vec!["sysproxy.json".to_string()], "no temp residue");
+        names.sort();
+        // E96 (Phase E): `install-id` is the persisted per-installation
+        // ownership identity (written atomically with the snapshot), not
+        // temp residue; the only snapshot artifact must be sysproxy.json.
+        assert_eq!(
+            names,
+            vec!["install-id".to_string(), "sysproxy.json".to_string()],
+            "no temp residue"
+        );
         assert!(load_snapshot(&dir).unwrap().is_some());
         let _ = fs::remove_dir_all(&dir);
     }

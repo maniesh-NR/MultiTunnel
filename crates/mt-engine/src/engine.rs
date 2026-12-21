@@ -91,7 +91,8 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mt_net::{Outbound, ProxyStream, Socks5Outbound, TargetAddr};
@@ -394,6 +395,11 @@ static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 struct Outbox {
     events: std::collections::VecDeque<EngineObservation>,
     dispatching: bool,
+    /// E96 (Phase G): thread currently draining the outbox. Lets a handler's
+    /// own re-entrant `dispatch()` return while making concurrent callers
+    /// wait until delivery completes, so a `Dispatch` guard's drop never
+    /// returns with its episode's events still queued in another thread.
+    dispatcher: Option<ThreadId>,
 }
 
 /// One observed lifecycle transition of a managed engine.
@@ -548,6 +554,8 @@ struct EngineInner {
     /// wires this to tracing/logs; tests capture it deterministically.
     on_event: Option<Arc<dyn Fn(EngineObservation) + Send + Sync>>,
     outbox: Mutex<Outbox>,
+    /// Signalled when the active dispatcher finishes draining the outbox.
+    dispatch_done: Condvar,
     reprobe: tokio::sync::Notify,
     supervised: bool,
     #[cfg(all(test, windows))]
@@ -574,20 +582,16 @@ struct PendingStart<'a> {
 impl Drop for PendingStart<'_> {
     fn drop(&mut self) {
         if !self.completed {
-            // E95 (Phase C): record the terminal startup outcome BEFORE
-            // retiring the child. Retire kills the child, and the waiter
-            // thread can emit `Stopped` before this function returns; a
-            // shutdown/finish that observes `Stopped` must already see the
-            // paired terminal event.
-            self.owner.record(
+            // E95 (Phase C) + E96 (Phase G): append the child's manual
+            // `Stopped` and the terminal `StartFailed` together (Stopped
+            // first, canonical order) so a shutdown/finish can never observe
+            // the child's stop without its paired terminal event.
+            self.owner.retire_failed_start(
                 self.generation,
-                EngineEvent::StartFailed {
-                    tag: self.owner.tag().to_owned(),
-                    attempt: self.attempt,
-                    reason: StartFailReason::Cancelled,
-                },
+                self.attempt,
+                StartFailReason::Cancelled,
+                self.owner.tag().to_owned(),
             );
-            self.owner.retire(self.generation);
         }
     }
 }
@@ -621,6 +625,7 @@ impl ManagedEngine {
                 state: Arc::new(Mutex::new(LiveState::default())),
                 on_event: None,
                 outbox: Mutex::default(),
+                dispatch_done: Condvar::new(),
                 reprobe: tokio::sync::Notify::new(),
                 supervised: false,
                 #[cfg(all(test, windows))]
@@ -829,11 +834,10 @@ impl EngineInner {
         &self.spec.tag
     }
 
-    fn record(&self, generation: u64, event: EngineEvent) {
+    fn push_event(&self, out: &mut Outbox, generation: u64, event: EngineEvent) {
         if self.on_event.is_none() {
             return;
         }
-        let mut out = lock(&self.outbox);
         if out.events.len() == 128 {
             out.events.pop_front();
         }
@@ -844,21 +848,104 @@ impl EngineInner {
         });
     }
 
+    fn record(&self, generation: u64, event: EngineEvent) {
+        if self.on_event.is_none() {
+            return;
+        }
+        let mut out = lock(&self.outbox);
+        self.push_event(&mut out, generation, event);
+    }
+
+    /// E96 (Phase G): retire a failed/cancelled spawn and append its terminal
+    /// `Stopped` (when a child exists) followed by `StartFailed` in ONE outbox
+    /// critical section. Preserves the canonical `Stopped -> StartFailed`
+    /// order while making an unpaired `Stopped` unobservable to a concurrent
+    /// dispatcher (restores E95 Phase C pairing without reversing the order).
+    fn retire_failed_start(
+        &self,
+        generation: u64,
+        attempt: u32,
+        reason: StartFailReason,
+        tag: String,
+    ) {
+        let mut st = lock(&self.state);
+        if st.generation == generation {
+            if let Some(mut child) = st.child.take() {
+                let _ = child.kill();
+                #[cfg(windows)]
+                {
+                    st.job = None;
+                }
+                let _ = child.wait();
+                st.socks_addr = None;
+                st.verified = false;
+                let mut out = lock(&self.outbox);
+                self.push_event(
+                    &mut out,
+                    generation,
+                    EngineEvent::Stopped {
+                        tag: self.tag().to_owned(),
+                        manual: true,
+                    },
+                );
+                self.push_event(
+                    &mut out,
+                    generation,
+                    EngineEvent::StartFailed {
+                        tag,
+                        attempt,
+                        reason,
+                    },
+                );
+                return;
+            }
+        }
+        let mut out = lock(&self.outbox);
+        self.push_event(
+            &mut out,
+            generation,
+            EngineEvent::StartFailed {
+                tag,
+                attempt,
+                reason,
+            },
+        );
+    }
+
     fn dispatch(&self) {
         let Some(handler) = &self.on_event else {
             return;
         };
+        let me = std::thread::current().id();
         let mut out = lock(&self.outbox);
-        if out.dispatching {
-            return;
+        loop {
+            if out.dispatching {
+                // A handler may call dispatch() re-entrantly; that call is a
+                // no-op because this thread drains the outbox in order.
+                if out.dispatcher == Some(me) {
+                    return;
+                }
+                // Another thread is delivering events. Wait for it to finish
+                // draining so our events are not left queued when a
+                // Dispatch guard drops (shutdown/cancellation observability).
+                out = self
+                    .dispatch_done
+                    .wait(out)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                continue;
+            }
+            out.dispatching = true;
+            out.dispatcher = Some(me);
+            break;
         }
-        out.dispatching = true;
         while let Some(event) = out.events.pop_front() {
             drop(out);
             handler(event);
             out = lock(&self.outbox);
         }
         out.dispatching = false;
+        out.dispatcher = None;
+        self.dispatch_done.notify_all();
     }
 
     fn source_status(&self) -> Option<&'static str> {
@@ -1009,18 +1096,11 @@ impl EngineInner {
         match result {
             Ok(addr) => Ok((addr, generation)),
             Err(error) => {
-                // E95 (Phase C): pair the terminal event before retiring so
-                // the child's `Stopped` can never be observed without it.
-                self.record(
-                    generation,
-                    EngineEvent::StartFailed {
-                        tag,
-                        attempt,
-                        reason: classify_start_error(&error),
-                    },
-                );
+                // E96 (Phase G): stop/reap the child (if any) and append
+                // `Stopped -> StartFailed` in one outbox critical section.
+                let reason = classify_start_error(&error);
+                self.retire_failed_start(generation, attempt, reason, tag);
                 lock(&self.state).hint = Some("Engine failed to launch; check engine diagnostics");
-                self.retire(generation);
                 Err(error)
             }
         }

@@ -112,7 +112,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -171,7 +171,7 @@ fn set_test_engine_policy(policy: mt_engine::EnginePolicy) {
 
 #[cfg(test)]
 fn current_test_engine_policy() -> Option<mt_engine::EnginePolicy> {
-    lock(&TEST_ENGINE_POLICY).clone()
+    *lock(&TEST_ENGINE_POLICY)
 }
 
 /// E92 test-only: global engine observation collector used by EngineLinkFactory::build.
@@ -437,7 +437,7 @@ impl mt_engine::SendThroughSource for AdapterBindSource {
         // clears, the per-spawn re-resolve binds the pinned replacement.
         if adapters
             .iter()
-            .any(|b| b.id != self.id && b.ipv4.iter().any(|x| *x == ip))
+            .any(|b| b.id != self.id && b.ipv4.contains(&ip))
         {
             return None;
         }
@@ -1266,6 +1266,11 @@ struct Core {
     lifecycle: tokio::sync::Mutex<()>,
     recovery: Mutex<Recovery>,
     recovery_changed: tokio::sync::watch::Sender<()>,
+    /// E96 (Phase G): number of live recovery worker tasks. `cancel_recovery`
+    /// waits for this to reach zero so cancellation also means in-flight
+    /// probes have been dropped and their terminal events delivered.
+    recovery_workers: AtomicUsize,
+    recovery_workers_idle: tokio::sync::Notify,
     /// Per-link `(up, down)` byte totals accrued from `ConnClosed` events.
     bytes: Mutex<HashMap<String, (u64, u64)>>,
     sysproxy_set: AtomicBool,
@@ -1314,6 +1319,18 @@ struct Core {
     test_supervise: Mutex<Option<(Duration, Duration, u32)>>,
     #[cfg(test)]
     test_probe_interval: Mutex<Option<Duration>>,
+}
+
+/// Decrements the live recovery-worker count when a worker task exits (or
+/// is dropped before first poll) and wakes any shutdown/cancel waiter.
+struct WorkerGuard(Arc<Core>);
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        if self.0.recovery_workers.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.recovery_workers_idle.notify_waiters();
+        }
+    }
 }
 
 impl Core {
@@ -1424,6 +1441,21 @@ impl Core {
             );
         }
         Ok(())
+    }
+
+    /// E96 (Phase G): wait until every spawned recovery worker has exited.
+    /// Callers bump the recovery generation first so workers observe the
+    /// cancellation and drop their in-flight probes synchronously.
+    async fn wait_recovery_workers_idle(&self) {
+        loop {
+            let notified = self.recovery_workers_idle.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.recovery_workers.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            notified.await;
+        }
     }
 
     fn reset_recovery(&self) {
@@ -1554,6 +1586,7 @@ async fn probe_links_verdicts(
         .collect()
 }
 
+#[cfg(test)]
 async fn probe_links_mask(
     links: &[Arc<dyn Outbound>],
     target: &TargetAddr,
@@ -1701,6 +1734,8 @@ impl RealService {
                 lifecycle: tokio::sync::Mutex::new(()),
                 recovery: Mutex::new(Recovery::default()),
                 recovery_changed: tokio::sync::watch::channel(()).0,
+                recovery_workers: AtomicUsize::new(0),
+                recovery_workers_idle: tokio::sync::Notify::new(),
                 bytes: Mutex::new(HashMap::new()),
                 sysproxy_set: AtomicBool::new(false),
                 proxy_blocked: AtomicBool::new(false),
@@ -1917,10 +1952,13 @@ impl RealService {
         // (10 s); tests inject an accelerated interval.
         let effective_probe_interval = {
             #[cfg(test)]
-            let test = lock(&self.core.test_probe_interval).clone();
+            {
+                (*lock(&self.core.test_probe_interval)).unwrap_or(Duration::from_secs(10))
+            }
             #[cfg(not(test))]
-            let test: Option<Duration> = None;
-            test.unwrap_or(Duration::from_secs(10))
+            {
+                Duration::from_secs(10)
+            }
         };
         // Empty rule list = stock rules (LAN/private bypass, S6-REV-C P1-4);
         // a user-defined list is respected verbatim.
@@ -2237,27 +2275,39 @@ impl RealService {
     fn schedule_recovery(core: Arc<Core>, profile_id: String, generation: u64) {
         {
             let mut recovery = lock(&core.recovery);
-            if recovery.generation == generation {
-                if recovery.worker_active {
-                    return;
-                }
-                recovery.worker_active = true;
-                recovery.status.last_failure = Some("All tunnel links are down".into());
-                recovery.failed_at = Some(tokio::time::Instant::now());
+            if recovery.generation != generation {
+                return;
             }
+            if recovery.worker_active {
+                return;
+            }
+            recovery.worker_active = true;
+            recovery.status.last_failure = Some("All tunnel links are down".into());
+            recovery.failed_at = Some(tokio::time::Instant::now());
         }
+        let guard_core = Arc::clone(&core);
+        core.recovery_workers.fetch_add(1, Ordering::AcqRel);
         let service = Self { core };
         // Type erase the worker at the spawn boundary: a successful
         // recovery installs a new health pump which may report another loss.
         let worker: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
-            Box::pin(async move { service.recover(profile_id, generation).await });
+            Box::pin(async move {
+                let _worker = WorkerGuard(guard_core);
+                service.recover(profile_id, generation).await;
+            });
         tokio::spawn(worker);
     }
 
     async fn recover(&self, profile_id: String, generation: u64) {
         let mut changed = self.core.recovery_changed.subscribe();
         loop {
+            if lock(&self.core.recovery).generation != generation {
+                return;
+            }
             let _lifecycle = self.core.lifecycle.lock().await;
+            if lock(&self.core.recovery).generation != generation {
+                return;
+            }
             let retired = {
                 let mut slot = lock(&self.core.session);
                 if self.core.get_state() == ServiceState::Failed
@@ -2380,7 +2430,7 @@ async fn pump(
 ) {
     let started = tokio::time::Instant::now();
     #[cfg(test)]
-    let (interval, grace, strikes_limit) = lock(&core.test_supervise).clone().unwrap_or((
+    let (interval, grace, strikes_limit) = (*lock(&core.test_supervise)).unwrap_or((
         SUPERVISE_INTERVAL,
         SUPERVISE_GRACE,
         SUPERVISE_STRIKES,
@@ -2445,7 +2495,9 @@ async fn pump(
                                 if spawned {
                                     let c = Arc::clone(&core);
                                     let pid = profile_id.clone();
+                                    core.recovery_workers.fetch_add(1, Ordering::AcqRel);
                                     tokio::spawn(async move {
+                                        let _worker = WorkerGuard(Arc::clone(&c));
                                         recover_protected(c, pid, generation).await;
                                     });
                                 }
@@ -2630,35 +2682,58 @@ async fn abandon_to_rebuild(core: &Core, shutdown: &tokio::sync::watch::Sender<b
 }
 
 /// E96 (Phase B): probe every existing link concurrently with a bounded
-/// per-link timeout; returns `(all_ok, any_degraded)`.
+/// per-link timeout; returns `(all_ok, any_degraded)`. E96 (Phase G): polls
+/// the probe futures INLINE (no detached JoinSet tasks) so cancellation
+/// drops each `ManagedEngine::probe` future synchronously in this task,
+/// recording and delivering its terminal event before the worker exits.
 async fn probe_existing_links(links: &[Arc<dyn Outbound>], target: &TargetAddr) -> (bool, bool) {
-    use tokio::task::JoinSet;
+    use std::future::Future;
+    use std::task::{Context, Poll};
     if links.is_empty() {
         return (false, false);
     }
-    let mut set: JoinSet<(bool, bool)> = JoinSet::new();
-    for l in links.iter().cloned() {
-        let t = target.clone();
-        set.spawn(async move {
-            match tokio::time::timeout(Duration::from_secs(5), l.probe(&t)).await {
-                Ok(Ok(_)) => (true, false),
-                Ok(Err(e)) => (false, e.to_string().contains("degraded")),
-                Err(_) => (false, false),
+    type ProbeFuture<'a> = std::pin::Pin<Box<dyn Future<Output = (bool, bool)> + Send + 'a>>;
+    let mut probes: Vec<(ProbeFuture<'_>, Option<(bool, bool)>)> = links
+        .iter()
+        .map(|l| {
+            let l = Arc::clone(l);
+            let t = target.clone();
+            let probe: ProbeFuture<'_> = Box::pin(async move {
+                match tokio::time::timeout(Duration::from_secs(5), l.probe(&t)).await {
+                    Ok(Ok(_)) => (true, false),
+                    Ok(Err(e)) => (false, e.to_string().contains("degraded")),
+                    Err(_) => (false, false),
+                }
+            });
+            (probe, None)
+        })
+        .collect();
+    let mut remaining = probes.len();
+    std::future::poll_fn(|cx: &mut Context<'_>| {
+        for (probe, result) in probes.iter_mut() {
+            if result.is_some() {
+                continue;
             }
-        });
-    }
+            if let Poll::Ready(value) = probe.as_mut().poll(cx) {
+                *result = Some(value);
+                remaining -= 1;
+            }
+        }
+        if remaining == 0 {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
     let mut all_ok = true;
     let mut degraded = false;
-    while let Some(res) = set.join_next().await {
-        match res {
-            Ok((ok, deg)) => {
-                if !ok {
-                    all_ok = false;
-                }
-                degraded |= deg;
-            }
-            Err(_) => all_ok = false,
+    for (_, result) in probes {
+        let (ok, deg) = result.expect("all probes completed");
+        if !ok {
+            all_ok = false;
         }
+        degraded |= deg;
     }
     (all_ok, degraded)
 }
@@ -2745,6 +2820,11 @@ async fn recover_protected(core: Arc<Core>, profile_id: String, generation: u64)
             _ = changed.changed() => { continue; }
             res = probe_existing_links(&links, &probe_target) => res,
         };
+        // Cancellation/generation change may have arrived with the probe
+        // result; never hand off or rebuild for a superseded recovery.
+        if lock(&core.recovery).generation != generation {
+            return;
+        }
         if all_ok {
             let handoff = {
                 let _proxy = lock(&core.proxy_mtx);
@@ -3249,8 +3329,14 @@ impl MtService for RealService {
                 self.core.disconnect_requested.store(true, Ordering::SeqCst);
             }
         }
+        // E96 (Phase G): cancel and await in-flight recovery workers BEFORE
+        // taking the lifecycle lock (a worker may be waiting for it), so all
+        // probe start futures are dropped and their terminal events delivered
+        // before the session is torn down and status is observed.
+        self.core.wait_recovery_workers_idle().await;
         let _lifecycle = self.core.lifecycle.lock().await;
         self.core.reset_recovery();
+        self.core.wait_recovery_workers_idle().await;
         let session = lock(&self.core.session).take();
         if let Some(session) = session {
             session.stop().await;
@@ -3294,6 +3380,9 @@ impl MtService for RealService {
 
     async fn cancel_recovery(&self, generation: u64) {
         self.core.cancel_pending_recovery(Some(generation));
+        // E96 (Phase G): cancellation is complete only after every worker
+        // dropped its in-flight probes (recording terminal lifecycle events).
+        self.core.wait_recovery_workers_idle().await;
     }
 
     async fn profiles(&self) -> Vec<ProfileView> {
