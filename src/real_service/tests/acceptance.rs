@@ -230,6 +230,14 @@ impl Rig {
         });
         let level = factory.log_level.clone();
         let mut svc = RealService::with(paths, Arc::new(factory));
+        // E94 (Phase F): accelerate the supervisor/prober cadence for the
+        // acceptance harness only (production keeps conservative timing).
+        svc.set_test_cadence(
+            Duration::from_millis(500),
+            Duration::from_millis(500),
+            2,
+            Duration::from_millis(300),
+        );
         let core = Arc::get_mut(&mut svc.core).unwrap();
         core.engine_log_level = level;
         let profile = svc.import_link(VLESS_REALITY).await.unwrap().id;
@@ -320,17 +328,10 @@ impl Rig {
     }
 
     fn proxy_mutations(&self) -> Vec<String> {
-        // E92: the production ProxyAccess does not track a mutation log.
-        // Observe the current proxy state instead: endpoint, blocked flag
-        // and snapshot existence capture the same invariant.
-        let mut out = Vec::new();
-        if let Some(ep) = self.proxy_endpoint() {
-            out.push(format!("endpoint:{ep}"));
-        }
-        if self.blocked() {
-            out.push("blocked".to_string());
-        }
-        out
+        // E94: return the ProxyAccess ownership mutation log
+        // (`set:<ep>` / `set-rejected:<ep>` / `restore`), which the
+        // protected scenarios assert on.
+        self.svc.core.proxy.mutations()
     }
 
     fn blocked(&self) -> bool {
@@ -424,9 +425,7 @@ impl Rig {
                 let s = self.svc.status().await;
                 last_links = s.links.iter().map(|l| l.ok).collect();
                 last_state = Some(s.state.clone());
-                if s.state == ServiceState::Connected
-                    && s.links.iter().map(|l| l.ok).eq(expected)
-                {
+                if s.state == ServiceState::Connected && s.links.iter().map(|l| l.ok).eq(expected) {
                     let session = lock(&self.svc.core.session);
                     let session = session.as_ref().unwrap();
                     assert_eq!(
@@ -1307,7 +1306,10 @@ async fn protected_recovery_e16_stale_snapshot_from_prior_instance() {
     *lock(&rig.svc.core.proxy.endpoint) = Some("stale-blocker.test:9".into());
     rig.connect_both().await;
     // The stale snapshot is adopted as owned, never clobbered.
-    assert_eq!(rig.proxy_endpoint().as_deref(), Some("stale-enabled.test:8080"));
+    assert_eq!(
+        rig.proxy_endpoint().as_deref(),
+        Some("stale-enabled.test:8080")
+    );
     rig.finish().await;
     assert_eq!(
         rig.proxy_endpoint().as_deref(),
@@ -1384,7 +1386,10 @@ async fn protected_recovery_e20_blocker_loss_reengages() {
         if rig.blocked() {
             break;
         }
-        assert!(tokio::time::Instant::now() < deadline, "blackhole did not engage");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "blackhole did not engage"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(rig.blocked());

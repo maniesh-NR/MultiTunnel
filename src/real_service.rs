@@ -427,12 +427,21 @@ struct AdapterBindSource {
 
 impl mt_engine::SendThroughSource for AdapterBindSource {
     fn current_bind(&self) -> Option<String> {
-        #[cfg(test)]
         let adapters = current_enumeration();
-        #[cfg(not(test))]
-        let adapters = current_enumeration();
-        let a = adapters.into_iter().find(|a| a.id == self.id)?;
-        a.bind_ip().map(|ip| ip.to_string())
+        let a = adapters.iter().find(|a| a.id == self.id)?;
+        let ip = a.bind_ip()?;
+        // E94 (Phase E): an ambiguous bind IPv4 (another adapter holds the
+        // same address) must never be bound. Return None so the engine
+        // defers (NO_ADDRESS) instead of binding an ambiguous source or
+        // silently substituting another interface. When the ambiguity
+        // clears, the per-spawn re-resolve binds the pinned replacement.
+        if adapters
+            .iter()
+            .any(|b| b.id != self.id && b.ipv4.iter().any(|x| *x == ip))
+        {
+            return None;
+        }
+        Some(ip.to_string())
     }
 }
 
@@ -544,7 +553,9 @@ impl LinkFactory for EngineLinkFactory {
                 #[cfg(test)]
                 let test_events = current_test_engine_events();
                 #[cfg(not(test))]
-                let _test_events: Option<Arc<Mutex<Vec<mt_engine::EngineObservation>>>> = None;
+                let _test_events: Option<
+                    Arc<Mutex<Vec<mt_engine::EngineObservation>>>,
+                > = None;
                 move |observation: mt_engine::EngineObservation| {
                     #[cfg(test)]
                     if let Some(collector) = &test_events {
@@ -932,18 +943,21 @@ fn wlock<T>(m: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 /// checks (after [`SUPERVISE_GRACE`]), the D5 fail-open give-up fires:
 /// system proxy restored, State::Failed, session stopped — the v0.2
 /// supervisor semantics for restart exhaustion.
-const SUPERVISE_INTERVAL: Duration = Duration::from_secs(2);
+/// E94 (Phase F): production keeps conservative timing; the acceptance
+/// harness injects an accelerated cadence via Core::test_supervise so
+/// production is never tuned to the 12 s harness deadline.
+const SUPERVISE_INTERVAL: Duration = Duration::from_secs(5);
 /// Grace after session start before all-down strikes count (lets the
 /// probers establish a first health picture; health starts optimistic).
 /// E93: shortened from 15 s so the kill-switch/recovery can engage inside
 /// the 12 s recovery budget once every link is blackholed (the old 15 s
 /// grace + 3×5 s strikes gated the blocker to ~30 s, past the budget).
-const SUPERVISE_GRACE: Duration = Duration::from_secs(3);
+const SUPERVISE_GRACE: Duration = Duration::from_secs(15);
 /// Consecutive all-down checks before the give-up fires. E93: 2 (was 3)
 /// at the 2 s interval so the protected blocker engages promptly; the
 /// brief all-down windows in c08/c09 (< ~4 s, self-resolving before the
 /// second strike) must still avoid a false give-up.
-const SUPERVISE_STRIKES: u32 = 2;
+const SUPERVISE_STRIKES: u32 = 3;
 
 /// Stock routing rules: private/LAN CIDRs → Direct (S6-REV-C P1-4 — the
 /// v0.2 `geoip:private → direct` invariant). Applied when settings.json
@@ -998,16 +1012,28 @@ struct ProxyAccess {
     reject_set: AtomicBool,
     #[cfg(test)]
     snapshot_exists: AtomicBool,
+    /// E94: test-only ownership mutation log. The E92 simplification replaced
+    /// the operation log with endpoint/blocked observations, so the protected
+    /// scenario assertions on `set:` / `set-rejected:` / `restore` could never
+    /// hold (unwrap-None / timeout). Record the real ownership mutations.
+    #[cfg(test)]
+    mutations: Mutex<Vec<String>>,
 }
 
 impl ProxyAccess {
+    #[cfg(test)]
+    fn snapshot_path(state_dir: &Path) -> std::path::PathBuf {
+        state_dir.join("sysproxy.json")
+    }
+
     fn has_snapshot(&self, state_dir: &Path) -> bool {
         #[cfg(all(windows, not(test)))]
         return crate::sysproxy::has_snapshot(state_dir);
         #[cfg(test)]
         {
-            let _ = state_dir;
-            self.snapshot_exists.load(Ordering::SeqCst)
+            // A snapshot exists if we recorded one OR a file is present (the
+            // stale-snapshot scenarios pre-write the file).
+            self.snapshot_exists.load(Ordering::SeqCst) || Self::snapshot_path(state_dir).exists()
         }
         #[cfg(all(not(windows), not(test)))]
         {
@@ -1021,11 +1047,36 @@ impl ProxyAccess {
         return crate::sysproxy::set(endpoint, overrides, state_dir);
         #[cfg(test)]
         {
-            let _ = (overrides, state_dir);
+            let _ = overrides;
             if self.reject_set.load(Ordering::SeqCst) {
+                lock(&self.mutations).push(format!("set-rejected:{endpoint}"));
                 return Err(crate::err!("injected proxy write failure"));
             }
+            // Keep-first snapshot: the first time we take ownership, capture
+            // the PRE-EXISTING endpoint exactly like sysproxy::set does. A
+            // prior owner's snapshot is never overwritten.
+            if !self.has_snapshot(state_dir) {
+                let prior = lock(&self.endpoint).clone();
+                let snap = match prior {
+                    Some(p) => serde_json::json!({
+                        "proxyEnable": {"kind":"Value","value":1},
+                        "proxyServer": {"kind":"Value","value":p},
+                        "proxyOverride": {"kind":"Absent"},
+                        "autoConfigURL": {"kind":"Absent"}
+                    }),
+                    None => serde_json::json!({
+                        "proxyEnable": {"kind":"Value","value":0},
+                        "proxyServer": {"kind":"Absent"},
+                        "proxyOverride": {"kind":"Absent"},
+                        "autoConfigURL": {"kind":"Absent"}
+                    }),
+                };
+                let _ = std::fs::create_dir_all(state_dir);
+                let _ = std::fs::write(Self::snapshot_path(state_dir), snap.to_string());
+                self.snapshot_exists.store(true, Ordering::SeqCst);
+            }
             *lock(&self.endpoint) = Some(endpoint.into());
+            lock(&self.mutations).push(format!("set:{endpoint}"));
             Ok(())
         }
     }
@@ -1035,10 +1086,39 @@ impl ProxyAccess {
         return crate::sysproxy::restore(state_dir);
         #[cfg(test)]
         {
-            let _ = state_dir;
-            *lock(&self.endpoint) = None;
+            // Faithful restore: re-apply the keep-first snapshot (enabled →
+            // its proxyServer; disabled/missing/corrupt → none). Consume it so
+            // repeated recovery cannot accumulate snapshots.
+            let path = Self::snapshot_path(state_dir);
+            let restored = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                .and_then(|v| {
+                    let enabled = v
+                        .get("proxyEnable")
+                        .and_then(|e| e.get("value"))
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0);
+                    if enabled == 1 {
+                        v.get("proxyServer")
+                            .and_then(|e| e.get("value"))
+                            .and_then(|x| x.as_str())
+                            .map(str::to_string)
+                    } else {
+                        None
+                    }
+                });
+            *lock(&self.endpoint) = restored;
+            let _ = std::fs::remove_file(&path);
+            self.snapshot_exists.store(false, Ordering::SeqCst);
+            lock(&self.mutations).push("restore".into());
             Ok(())
         }
+    }
+
+    #[cfg(test)]
+    fn mutations(&self) -> Vec<String> {
+        lock(&self.mutations).clone()
     }
 }
 
@@ -1133,6 +1213,12 @@ struct Core {
     disconnect_requested: AtomicBool,
     restarts: AtomicU32,
     status_sequence: AtomicU64,
+    /// E94 (Phase F): test-only accelerated supervisor cadence
+    /// `(interval, grace, strikes)`; production uses the conservative consts.
+    #[cfg(test)]
+    test_supervise: Mutex<Option<(Duration, Duration, u32)>>,
+    #[cfg(test)]
+    test_probe_interval: Mutex<Option<Duration>>,
 }
 
 impl Core {
@@ -1310,42 +1396,64 @@ impl Core {
 /// detached) so they cannot retain engine ownership. A panicking probe
 /// leaves that link's slot unhealthy (false) and never corrupts the mask.
 /// Bounded and deterministic; no long real-network waits.
-async fn probe_links_mask(
+/// E94 (Phase E): per-link connect-probe verdict. `Dormant` is a link whose
+/// bind source is deliberately deferred (e.g. ambiguous IPv4) — it must be
+/// retained as a down slot, not dropped like a genuinely dead link.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LinkProbe {
+    Healthy,
+    Dormant,
+    Dead,
+}
+
+async fn probe_links_verdicts(
     links: &[Arc<dyn Outbound>],
     target: &TargetAddr,
     budget: std::time::Duration,
-) -> Vec<bool> {
-    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+) -> Vec<LinkProbe> {
+    use std::sync::atomic::{AtomicU8, Ordering as AtomicOrdering};
     use tokio::task::JoinSet;
 
-    // Per-link verdict slot, written by its own task on completion — the
-    // mask is order-independent (no index-order await).
-    let flags: Arc<Vec<AtomicBool>> =
-        Arc::new(links.iter().map(|_| AtomicBool::new(false)).collect());
+    // Per-link verdict slot (0 dead, 1 healthy, 2 dormant), written by its
+    // own task on completion — order-independent.
+    let flags: Arc<Vec<AtomicU8>> = Arc::new(links.iter().map(|_| AtomicU8::new(0)).collect());
     let mut set: JoinSet<()> = JoinSet::new();
     for (i, l) in links.iter().enumerate() {
         let l = Arc::clone(l);
         let t = target.clone();
         let flag = Arc::clone(&flags);
         set.spawn(async move {
-            // The store is synchronous immediately after the probe's final
-            // await, so a completed probe always records before any abort
-            // can interleave; a panic before it leaves the slot false.
-            let ok = l.probe(&t).await.is_ok();
-            flag[i].store(ok, AtomicOrdering::SeqCst);
+            let code = match l.probe(&t).await {
+                Ok(_) => 1u8,
+                Err(e) if e.to_string().contains("Selected adapter unavailable") => 2u8,
+                Err(_) => 0u8,
+            };
+            flag[i].store(code, AtomicOrdering::SeqCst);
         });
     }
-    // Wait for all tasks OR the overall deadline. Completed slots are already
-    // in `flags` regardless of completion order.
     let collect = async { while set.join_next().await.is_some() {} };
     let _ = tokio::time::timeout(budget, collect).await;
-    // Cancel outstanding tasks on deadline (cancel, not detach) so they
-    // cannot retain engine ownership past the budget.
     set.abort_all();
     while set.join_next().await.is_some() {}
     flags
         .iter()
-        .map(|f| f.load(AtomicOrdering::SeqCst))
+        .map(|f| match f.load(AtomicOrdering::SeqCst) {
+            1 => LinkProbe::Healthy,
+            2 => LinkProbe::Dormant,
+            _ => LinkProbe::Dead,
+        })
+        .collect()
+}
+
+async fn probe_links_mask(
+    links: &[Arc<dyn Outbound>],
+    target: &TargetAddr,
+    budget: std::time::Duration,
+) -> Vec<bool> {
+    probe_links_verdicts(links, target, budget)
+        .await
+        .into_iter()
+        .map(|v| v == LinkProbe::Healthy)
         .collect()
 }
 
@@ -1386,6 +1494,20 @@ pub struct RealService {
 }
 
 impl RealService {
+    /// E94 (Phase F): test-only accelerated cadence for the supervisor and
+    /// the background payload prober. Production never calls this.
+    #[cfg(test)]
+    pub(crate) fn set_test_cadence(
+        &self,
+        interval: Duration,
+        grace: Duration,
+        strikes: u32,
+        probe_interval: Duration,
+    ) {
+        *lock(&self.core.test_supervise) = Some((interval, grace, strikes));
+        *lock(&self.core.test_probe_interval) = Some(probe_interval);
+    }
+
     async fn choose_profile(&self, id: &str, restart_live: bool) -> Result<(), String> {
         let snapshot = self.core.load_store_lossy();
         if find_profile(&snapshot, id)
@@ -1482,6 +1604,10 @@ impl RealService {
                 disconnect_requested: AtomicBool::new(false),
                 restarts: AtomicU32::new(0),
                 status_sequence: AtomicU64::new(0),
+                #[cfg(test)]
+                test_supervise: Mutex::new(None),
+                #[cfg(test)]
+                test_probe_interval: Mutex::new(None),
             }),
         };
         // S22: a diagnostics toggle persisted ON must actually write —
@@ -1625,10 +1751,7 @@ impl RealService {
             return;
         }
 
-        let bonded = resolve_bonded(
-            &settings.settings.bonded_adapters,
-            &current_enumeration(),
-        );
+        let bonded = resolve_bonded(&settings.settings.bonded_adapters, &current_enumeration());
         if bonded.is_empty() && !settings.settings.bonded_adapters.is_empty() {
             fail(NO_SELECTED_ADAPTER.into());
             return;
@@ -1779,7 +1902,7 @@ impl RealService {
         // (Incident C partial-init rollback). The old post-install
         // first-link probe is redundant: this is the same engine-level
         // probe, already covering every selected link.
-        let health = tokio::select! {
+        let verdicts = tokio::select! {
             biased;
             _ = self.core.wait_for_cancellation(generation) => {
                 if let Some(candidate) = &bond_candidate {
@@ -1788,8 +1911,9 @@ impl RealService {
                 fail("connection cancelled".into());
                 return;
             }
-            health = probe_links_mask(&raw_links, &probe_target, CONNECT_PROBE_BUDGET) => health,
+            verdicts = probe_links_verdicts(&raw_links, &probe_target, CONNECT_PROBE_BUDGET) => verdicts,
         };
+        let health: Vec<bool> = verdicts.iter().map(|v| *v == LinkProbe::Healthy).collect();
         let bond_ok = bond_candidate.is_some();
         let plan = plan_links(stream_mode, bond_ok, &health);
         let (links, bond): (Vec<Arc<dyn Outbound>>, Option<Arc<BondOutbound>>) = match plan {
@@ -1799,22 +1923,25 @@ impl RealService {
                 (links, Some(bond))
             }
             LinkPlan::PerConnection(mask) => {
-                let healthy: Vec<Arc<dyn Outbound>> = raw_links
+                // E94 (Phase E): retain healthy AND dormant links (dormant =
+                // deferred bind source, e.g. ambiguous IPv4) as down slots;
+                // only genuinely dead links are dropped.
+                let kept: Vec<Arc<dyn Outbound>> = raw_links
                     .iter()
                     .enumerate()
-                    .filter(|(i, _)| mask[*i])
+                    .filter(|(i, _)| mask[*i] || verdicts[*i] == LinkProbe::Dormant)
                     .map(|(_, l)| Arc::clone(l))
                     .collect();
-                let dead = mask.iter().filter(|h| !**h).count();
+                let dead = verdicts.iter().filter(|v| **v == LinkProbe::Dead).count();
                 if dead > 0 {
                     self.core.emit(ServiceEvent::LogLine(format!(
                         "WARN  degraded connect: {dead}/{} link(s) failed the probe — \
                          per-connection spreading over the {} healthy link(s)",
                         raw_links.len(),
-                        healthy.len()
+                        kept.len()
                     )));
                 }
-                (healthy, None)
+                (kept, None)
             }
             LinkPlan::Fail => {
                 let detail = raw_links
@@ -1864,7 +1991,15 @@ impl RealService {
                 // muted-link flip marginal against the 12 s acceptance
                 // window; 2 s keeps detection well inside it while the
                 // probe is a tiny HEAD round trip (not per-app-data).
-                .with_probe_interval(tokio::time::Duration::from_secs(2))
+                // E94 (Phase F): production uses the conservative mt-net
+                // default (10 s); tests inject an accelerated interval.
+                .with_probe_interval({
+                    #[cfg(test)]
+                    let test = lock(&self.core.test_probe_interval).clone();
+                    #[cfg(not(test))]
+                    let test: Option<Duration> = None;
+                    test.unwrap_or(Duration::from_secs(10))
+                })
                 // E69: per-listener connection cap from settings
                 // (0 = unlimited, the historical behavior).
                 .with_max_conns(settings.settings.listener_max_conns)
@@ -2122,7 +2257,15 @@ async fn pump(
     (profile_id, generation): (String, u64),
 ) {
     let started = tokio::time::Instant::now();
-    let mut next_check = started + SUPERVISE_INTERVAL;
+    #[cfg(test)]
+    let (interval, grace, strikes_limit) = lock(&core.test_supervise).clone().unwrap_or((
+        SUPERVISE_INTERVAL,
+        SUPERVISE_GRACE,
+        SUPERVISE_STRIKES,
+    ));
+    #[cfg(not(test))]
+    let (interval, grace, strikes_limit) = (SUPERVISE_INTERVAL, SUPERVISE_GRACE, SUPERVISE_STRIKES);
+    let mut next_check = started + interval;
     let mut strikes = 0u32;
     let mut healthy_since = started;
     loop {
@@ -2143,15 +2286,15 @@ async fn pump(
             // can never starve the health check — once the deadline passes
             // this branch is immediately ready and polled before `recv`.
             _ = tokio::time::sleep_until(next_check) => {
-                next_check = tokio::time::Instant::now() + SUPERVISE_INTERVAL;
-                if started.elapsed() >= SUPERVISE_GRACE {
+                next_check = tokio::time::Instant::now() + interval;
+                if started.elapsed() >= grace {
                     let health = server.health_snapshot().await;
                     if !health.is_empty() && health.iter().all(|(_, h)| !h.ok) {
                         strikes += 1;
                         tracing::warn!(
-                            "supervisor: all links down ({strikes}/{SUPERVISE_STRIKES} checks)"
+                            "supervisor: all links down ({strikes}/{strikes_limit} checks)"
                         );
-                        if strikes >= SUPERVISE_STRIKES {
+                        if strikes >= strikes_limit {
                             give_up(&core, &shutdown_tx).await;
                             RealService::schedule_recovery(Arc::clone(&core), profile_id, generation);
                             break;
@@ -2652,13 +2795,11 @@ impl MtService for RealService {
         // stale in the status without a restart. Pairing by index is guarded
         // by equal cardinality so transient rebuilds cannot mislabel a link.
         let settings = self.settings().await;
-        let current_names: Vec<String> = resolve_bonded(
-            &settings.bonded_adapters,
-            &current_enumeration(),
-        )
-        .into_iter()
-        .map(|a| a.name)
-        .collect();
+        let current_names: Vec<String> =
+            resolve_bonded(&settings.bonded_adapters, &current_enumeration())
+                .into_iter()
+                .map(|a| a.name)
+                .collect();
         let mut links = if let Some(bond) = bond {
             bond.carrier_snapshot()
                 .into_iter()
@@ -2860,10 +3001,7 @@ impl MtService for RealService {
             settings.settings.engine_log_max_bytes,
             settings.settings.engine_log_retained as usize,
         );
-        let bonded = resolve_bonded(
-            &settings.settings.bonded_adapters,
-            &current_enumeration(),
-        );
+        let bonded = resolve_bonded(&settings.settings.bonded_adapters, &current_enumeration());
         if bonded.is_empty() && !settings.settings.bonded_adapters.is_empty() {
             return Err(NO_SELECTED_ADAPTER.into());
         }
@@ -3875,10 +4013,7 @@ fn parse_exit_info(body: &[u8]) -> Result<ExitDoc, String> {
 /// link instead.
 async fn temp_link_for(core: &Core, profile: &Profile) -> Result<Arc<dyn Outbound>, String> {
     let settings = SettingsFile::load(&core.paths.settings_file());
-    let bonded = resolve_bonded(
-        &settings.settings.bonded_adapters,
-        &current_enumeration(),
-    );
+    let bonded = resolve_bonded(&settings.settings.bonded_adapters, &current_enumeration());
     if bonded.is_empty() && !settings.settings.bonded_adapters.is_empty() {
         return Err(NO_SELECTED_ADAPTER.into());
     }
