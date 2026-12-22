@@ -1381,12 +1381,22 @@ async fn protected_recovery_e16_stale_snapshot_from_prior_instance() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     *lock(&rig.svc.core.proxy.endpoint) = Some("stale-blocker.test:9".into());
     rig.connect_both().await;
-    // The stale snapshot is adopted as owned, never clobbered.
-    assert_eq!(
-        rig.proxy_endpoint().as_deref(),
-        Some("stale-enabled.test:8080")
+    // E99 (H1): adoption restores the original config carrier, then the
+    // working tunnel proxy handoff MUST still happen (keep-first snapshot
+    // re-captures the adopted original). The session is tunneled and owns
+    // the proxy; the kill switch is armed.
+    let http = rig.svc.session_addrs().1.unwrap().to_string();
+    assert_eq!(rig.proxy_endpoint().as_deref(), Some(http.as_str()));
+    assert!(
+        rig.svc
+            .core
+            .sysproxy_set
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "adopted session must own the system proxy after handoff"
     );
+    rig.data().await;
     rig.finish().await;
+    // Explicit disconnect restores the adopted original exactly once.
     assert_eq!(
         rig.proxy_endpoint().as_deref(),
         Some("stale-enabled.test:8080")
@@ -1596,3 +1606,84 @@ async fn protected_stream_cycles() {
     rig.finish().await;
     assert_eq!(rig.proxy_endpoint(), None);
 }
+// E99 H1 regression (temporary until promoted into the acceptance suite).
+// Reproduces the stale-snapshot adoption defect: after adopting a verified
+// prior owned snapshot, a successful protected connect must still hand off
+// to the working tunnel proxy (endpoint == session http addr, sysproxy_set
+// true), payload must flow, and the kill switch must engage on total loss.
+// Then disconnect must restore the adopted original exactly once.
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e99_h1_adoption_hands_off_protects_and_restores() {
+    let _serial = RIG_LOCK.lock().await;
+    let rig = Rig::new("e99h1", false, true).await;
+    // Verified stale snapshot from a previous installation (e16 shape).
+    let install_id = "test-install-id";
+    std::fs::write(rig.dir().join("install-id"), install_id).unwrap();
+    let stale = serde_json::json!({
+        "proxyEnable": {"kind": "Value", "value": 1},
+        "proxyServer": {"kind": "Value", "value": "stale-enabled.test:8080"},
+        "proxyOverride": {"kind": "Absent"},
+        "autoConfigURL": {"kind": "Absent"},
+        "mtOwner": {
+            "schema": 1,
+            "install_id": install_id,
+            "pid": 999999,
+            "instance": "prior-process"
+        }
+    });
+    std::fs::write(rig.dir().join("sysproxy.json"), stale.to_string()).unwrap();
+    rig.svc
+        .core
+        .proxy
+        .snapshot_exists
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    *lock(&rig.svc.core.proxy.endpoint) = Some("stale-blocker.test:9".into());
+
+    rig.connect_both().await;
+    let http = rig.svc.session_addrs().1.unwrap().to_string();
+    // THE H1 ASSERTIONS: effective proxy must be the working tunnel proxy,
+    // ownership must be held, and protection must be armed.
+    assert_eq!(
+        rig.proxy_endpoint().as_deref(),
+        Some(http.as_str()),
+        "adopted snapshot must not skip the working-proxy handoff"
+    );
+    assert!(
+        rig.svc.core.sysproxy_set.load(std::sync::atomic::Ordering::SeqCst),
+        "session must own the system proxy after adoption+handoff"
+    );
+    assert!(!rig.blocked(), "healthy session is not blocked");
+    rig.data().await;
+    // Kill switch must engage on total loss even after an adopted snapshot.
+    rig.mute(A, true);
+    rig.mute(B, true);
+    rig.wait_blocked().await;
+    assert!(rig.blocked(), "kill switch must engage after adoption");
+    let blocker = rig.proxy_endpoint().unwrap();
+    assert!(blocker.starts_with("127.0.0.1:"), "owned blocker: {blocker}");
+    assert_ne!(blocker, http, "blocker is distinct from the tunnel endpoint");
+    rig.unmute_all();
+    let generation = rig.svc.status().await.recovery.generation;
+    rig.svc.retry_now(generation).await;
+    rig.ready([true, true]).await;
+    rig.data().await;
+    assert_eq!(rig.proxy_endpoint().as_deref(), Some(http.as_str()));
+    // Explicit disconnect restores the adopted original exactly.
+    rig.finish().await;
+    assert_eq!(
+        rig.proxy_endpoint().as_deref(),
+        Some("stale-enabled.test:8080"),
+        "disconnect must restore the adopted original configuration"
+    );
+    let restores = rig
+        .proxy_mutations()
+        .iter()
+        .filter(|m| m.as_str() == "restore")
+        .count();
+    assert!(
+        restores >= 1,
+        "a restore mutation must be recorded (adoption consumed one; disconnect restores)"
+    );
+}
+

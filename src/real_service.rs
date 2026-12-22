@@ -1459,6 +1459,9 @@ impl Core {
     }
 
     fn reset_recovery(&self) {
+        // E99 (M1): an adoption decision must never leak into a later
+        // connect attempt.
+        self.adopted_stale.store(false, Ordering::SeqCst);
         let mut recovery = lock(&self.recovery);
         *recovery = Recovery {
             generation: recovery.generation.wrapping_add(1),
@@ -2215,11 +2218,15 @@ impl RealService {
             {
                 let latest = SettingsFile::load(&self.core.paths.settings_file());
                 let _proxy = lock(&self.core.proxy_mtx);
-                // E96 (Phase E): an adopted prior owned snapshot restored the
-                // user's original proxy; do not clobber it with a handoff.
-                if self.core.adopted_stale.swap(false, Ordering::SeqCst) {
-                    // keep the restored original configuration
-                } else if let Err(reason) = self.core.handoff_proxy(
+                // E99 (H1): an adopted stale snapshot restored the user's
+                // original proxy config, but a successful connection must
+                // still hand off to the working tunnel proxy. Both proxy
+                // backends snapshot keep-first, so the handoff below
+                // re-captures the adopted original exactly once and a later
+                // disconnect still restores it. The flag is still consumed
+                // here (and cleared on failure by `reset_recovery`).
+                let _adopted = self.core.adopted_stale.swap(false, Ordering::SeqCst);
+                if let Err(reason) = self.core.handoff_proxy(
                     &latest,
                     settings.socks_port != 0 && settings.http_port != 0,
                     server.http_local_addr(),
