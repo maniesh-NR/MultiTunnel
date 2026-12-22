@@ -1687,3 +1687,54 @@ async fn e99_h1_adoption_hands_off_protects_and_restores() {
     );
 }
 
+
+// E99 (M3): the persisted automatic-reconnect policy governs protected
+// recovery. With auto-reconnect disabled the protected worker must stop
+// (Idle) while the kill-switch protection stays engaged; re-enabling and
+// reconnecting must recover the same profile.
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e99_protected_recovery_honors_disabled_policy() {
+    let _serial = RIG_LOCK.lock().await;
+    let rig = Rig::new("e99m3", false, true).await;
+    // Disable automatic reconnection in the persisted settings.
+    let settings_path = rig.svc.core.paths.settings_file();
+    let mut file = SettingsFile::load(&settings_path);
+    file.settings.auto_reconnect.enabled = false;
+    file.save(&settings_path).unwrap();
+    rig.connect_both().await;
+    let http = rig.svc.session_addrs().1.unwrap().to_string();
+    rig.mute(A, true);
+    rig.mute(B, true);
+    rig.eventually(|| rig.blocked()).await;
+    assert!(rig.blocked(), "protection engaged");
+    // The worker must park at Idle without retrying.
+    rig.eventually(|| {
+        lock(&rig.svc.core.recovery).status.phase == RecoveryPhase::Idle
+    })
+    .await;
+    let attempts_at_idle = rig.svc.status().await.recovery.attempts;
+    sleep(Duration::from_millis(2500)).await;
+    let st = rig.svc.status().await;
+    assert_eq!(st.recovery.phase, RecoveryPhase::Idle);
+    assert_eq!(
+        st.recovery.attempts, attempts_at_idle,
+        "no protected retries while disabled"
+    );
+    assert!(st.recovery.system_proxy_blocked, "protection stays engaged");
+    assert!(rig.proxy_endpoint().unwrap().starts_with("127.0.0.1:"));
+    // Re-enable + explicit reconnect recovers the same profile.
+    let mut file = SettingsFile::load(&settings_path);
+    file.settings.auto_reconnect.enabled = true;
+    file.save(&settings_path).unwrap();
+    rig.unmute_all();
+    rig.svc.disconnect().await;
+    rig.eventually(|| rig.lifecycle_settled()).await;
+    rig.svc.connect().await;
+    rig.ready([true, true]).await;
+    rig.data().await;
+    assert_eq!(rig.proxy_endpoint().as_deref(), Some(http.as_str()));
+    rig.finish().await;
+    assert_eq!(rig.proxy_endpoint(), None);
+}
+

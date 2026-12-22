@@ -1472,7 +1472,12 @@ impl Core {
 
     fn cancel_pending_recovery(&self, expected: Option<u64>) {
         let mut recovery = lock(&self.recovery);
-        if recovery.worker_active
+        // E99 (M2): a live worker also counts as active; in the protected-
+        // to-rebuild handoff window `worker_active` is cleared before
+        // `schedule_recovery` re-arms it, so a cancel there was a no-op.
+        let active =
+            recovery.worker_active || self.recovery_workers.load(Ordering::Acquire) > 0;
+        if active
             && expected.is_none_or(|generation| generation == recovery.generation)
         {
             *recovery = Recovery {
@@ -2289,11 +2294,13 @@ impl RealService {
                 return;
             }
             recovery.worker_active = true;
+            // E99 (L1): count the worker while holding the recovery lock so
+            // an idle-wait can never observe zero before the spawn.
+            core.recovery_workers.fetch_add(1, Ordering::AcqRel);
             recovery.status.last_failure = Some("All tunnel links are down".into());
             recovery.failed_at = Some(tokio::time::Instant::now());
         }
         let guard_core = Arc::clone(&core);
-        core.recovery_workers.fetch_add(1, Ordering::AcqRel);
         let service = Self { core };
         // Type erase the worker at the spawn boundary: a successful
         // recovery installs a new health pump which may report another loss.
@@ -2397,6 +2404,11 @@ impl RealService {
                 continue;
             }
             if !self.begin_connect() {
+                // E99 (L2): never leak `worker_active` on this terminal path.
+                let mut recovery = lock(&self.core.recovery);
+                if recovery.generation == generation {
+                    recovery.worker_active = false;
+                }
                 return;
             }
             self.connect_flow(Some(&profile_id), generation).await;
@@ -2490,6 +2502,8 @@ async fn pump(
                                     let mut r = lock(&core.recovery);
                                     if r.generation == generation && !r.worker_active {
                                         r.worker_active = true;
+                                        // E99 (L1): count under the lock.
+                                        core.recovery_workers.fetch_add(1, Ordering::AcqRel);
                                         r.status.last_failure =
                                             Some("All tunnel links are down".into());
                                         r.failed_at = Some(tokio::time::Instant::now());
@@ -2502,7 +2516,6 @@ async fn pump(
                                 if spawned {
                                     let c = Arc::clone(&core);
                                     let pid = profile_id.clone();
-                                    core.recovery_workers.fetch_add(1, Ordering::AcqRel);
                                     tokio::spawn(async move {
                                         let _worker = WorkerGuard(Arc::clone(&c));
                                         recover_protected(c, pid, generation).await;
@@ -2781,6 +2794,31 @@ async fn recover_protected(core: Arc<Core>, profile_id: String, generation: u64)
         let probe_target = parse_probe_target(&settings.probe_target)
             .unwrap_or_else(|| parse_probe_target(DEFAULT_PROBE_TARGET).expect("constant parses"));
         let interval_secs = u64::from(settings.settings.auto_reconnect.interval_seconds.max(1));
+        // E99 (M3): the persisted automatic-reconnect policy governs
+        // protected recovery too (it mirrors `recover`). Disabled stops
+        // automatic retries (protection stays engaged); a finite limit is
+        // published and honored with an Exhausted transition.
+        {
+            let mut r = lock(&core.recovery);
+            if r.generation != generation {
+                return;
+            }
+            let ar = &settings.settings.auto_reconnect;
+            if !ar.enabled {
+                r.worker_active = false;
+                r.status.phase = RecoveryPhase::Idle;
+                return;
+            }
+            r.status.limit = (!ar.unlimited).then_some(ar.max_attempts);
+            if r.status
+                .limit
+                .is_some_and(|limit| r.status.attempts >= u64::from(limit))
+            {
+                r.worker_active = false;
+                r.status.phase = RecoveryPhase::Exhausted;
+                return;
+            }
+        }
         // Wait the retry interval (or proceed immediately on Retry Now / cancel).
         let deadline = {
             let mut r = lock(&core.recovery);
