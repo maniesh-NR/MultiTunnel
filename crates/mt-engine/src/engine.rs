@@ -2945,6 +2945,57 @@ mod tests {
         );
     }
 
+    /// E98: the E97 `DispatchReset` must release ALL drain waiters, not one.
+    #[test]
+    fn panicking_handler_releases_all_waiters() {
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+        let d = ev_dir("dispatch-panic-waiters");
+        let first = Arc::new(AtomicBool::new(true));
+        let flag = first.clone();
+        let engine = ManagedEngine::new(
+            ev_spec("dispatch-panic-waiters"),
+            Arc::new(NeverLocator),
+            d.join("s"),
+            d.join("l"),
+        )
+        .with_lifecycle_handler(Arc::new(move |_obs| {
+            if flag.swap(false, AtomicOrdering::SeqCst) {
+                panic!("injected handler panic");
+            }
+        }));
+        let inner = Arc::clone(&engine.inner);
+        inner.record(
+            1,
+            EngineEvent::Started {
+                tag: "t".into(),
+                port: 1,
+            },
+        );
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.dispatch()));
+        assert!(panicked.is_err(), "the injected panic must propagate");
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let waiter = Arc::clone(&engine.inner);
+            handles.push(std::thread::spawn(move || waiter.dispatch()));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let stuck = handles.iter().any(|h| !h.is_finished());
+        if stuck {
+            let mut out = lock(&engine.inner.outbox);
+            out.dispatching = false;
+            out.dispatcher = None;
+            engine.inner.dispatch_done.notify_all();
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(d);
+        assert!(
+            !stuck,
+            "all waiting dispatchers must be released after a handler panic"
+        );
+    }
+
     #[test]
     fn operation_context_distinguishes_start_failures_from_untrusted_text() {
         for reason in [
