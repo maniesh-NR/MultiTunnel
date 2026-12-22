@@ -1761,3 +1761,84 @@ async fn e99_protected_recovery_honors_disabled_policy() {
     assert_eq!(rig.proxy_endpoint(), None);
 }
 
+
+// E99 (H22/M-1): adoption is deferred to publication. A connect that fails
+// BEFORE publication (links down) must keep the verified snapshot intact
+// and the stale endpoint fail-closed; the next successful connect adopts
+// and hands off normally.
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e99_adoption_deferred_until_publication() {
+    let _serial = RIG_LOCK.lock().await;
+    let rig = Rig::new("e99h22", false, true).await;
+    let install_id = "test-install-id";
+    std::fs::write(rig.dir().join("install-id"), install_id).unwrap();
+    let stale = serde_json::json!({
+        "proxyEnable": {"kind": "Value", "value": 1},
+        "proxyServer": {"kind": "Value", "value": "stale-enabled.test:8080"},
+        "proxyOverride": {"kind": "Absent"},
+        "autoConfigURL": {"kind": "Absent"},
+        "mtOwner": {"schema": 1, "install_id": install_id, "pid": 999999, "instance": "prior-process"}
+    });
+    let snap_path = rig.dir().join("sysproxy.json");
+    std::fs::write(&snap_path, stale.to_string()).unwrap();
+    rig.svc.core.proxy.snapshot_exists.store(true, std::sync::atomic::Ordering::SeqCst);
+    *lock(&rig.svc.core.proxy.endpoint) = Some("stale-blocker.test:9".into());
+    // Links down: this connect must fail before publication.
+    rig.mute(A, true);
+    rig.mute(B, true);
+    rig.svc.connect().await;
+    let st = rig.svc.status().await;
+    assert_ne!(st.state, ServiceState::Connected, "failed connect must not report Connected");
+    assert!(snap_path.exists(), "deferred adoption: snapshot survives a failed connect");
+    assert_eq!(
+        rig.proxy_endpoint().as_deref(),
+        Some("stale-blocker.test:9"),
+        "stale fail-closed endpoint untouched before publication"
+    );
+    // Links back: adoption + handoff now happen at publication.
+    rig.unmute_all();
+    rig.svc.connect().await;
+    rig.ready([true, true]).await;
+    rig.data().await;
+    let http = rig.svc.session_addrs().1.unwrap().to_string();
+    assert_eq!(rig.proxy_endpoint().as_deref(), Some(http.as_str()));
+    rig.finish().await;
+    assert_eq!(rig.proxy_endpoint().as_deref(), Some("stale-enabled.test:8080"));
+}
+
+// E99 (H23/M3): a finite attempt limit is honored by protected recovery:
+// after the budget is consumed the worker parks at Exhausted (session
+// retired via the rebuild hand-off) while protection stays engaged.
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e99_protected_recovery_honors_finite_limit() {
+    let _serial = RIG_LOCK.lock().await;
+    let rig = Rig::new("e99h23", false, true).await;
+    let settings_path = rig.svc.core.paths.settings_file();
+    let mut file = SettingsFile::load(&settings_path);
+    file.settings.auto_reconnect.unlimited = false;
+    file.settings.auto_reconnect.max_attempts = 1;
+    file.save(&settings_path).unwrap();
+    rig.connect_both().await;
+    rig.mute(A, true);
+    rig.mute(B, true);
+    rig.eventually(|| rig.blocked()).await;
+    rig.eventually(|| {
+        lock(&rig.svc.core.recovery).status.phase == RecoveryPhase::Exhausted
+    })
+    .await;
+    let st = rig.svc.status().await;
+    assert_eq!(st.recovery.limit, Some(1));
+    assert!(st.recovery.system_proxy_blocked, "protection survives exhaustion");
+    // Manual reconnect still works with the same profile.
+    rig.unmute_all();
+    rig.svc.disconnect().await;
+    rig.eventually(|| rig.lifecycle_settled()).await;
+    rig.svc.connect().await;
+    rig.ready([true, true]).await;
+    rig.data().await;
+    rig.finish().await;
+    assert_eq!(rig.proxy_endpoint(), None);
+}
+
