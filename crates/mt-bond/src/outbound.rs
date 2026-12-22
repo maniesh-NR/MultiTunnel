@@ -271,6 +271,9 @@ impl BondOutbound {
             let mut shutdown = ep.shutdown_handle().subscribe();
             self.endpoint.spawn_task(async move {
                 let mut failures: u32 = 0;
+                // E99 (L9): hysteresis must not carry across carrier
+                // generations - a replacement carrier starts clean.
+                let mut last_gen: Option<u64> = None;
                 loop {
                     tokio::select! {
                         biased;
@@ -286,6 +289,10 @@ impl BondOutbound {
                     // Capture the carrier generation before the probe so a
                     // stale result can never affect a replacement carrier.
                     let gen_before = ep.carrier_generation(idx);
+                    if gen_before != last_gen {
+                        failures = 0;
+                        last_gen = gen_before;
+                    }
                     let probe =
                         tokio::time::timeout(Duration::from_secs(5), link.probe(&target)).await;
                     let ok = matches!(probe, Ok(Ok(_)));
@@ -385,6 +392,14 @@ impl Outbound for BondOutbound {
             && self.endpoint.payload_ok.load(Ordering::Acquire)
             && self.endpoint.live_carriers() > 0)
             .then_some(0)
+    }
+
+    fn request_reverify(&self) {
+        // E99 (L6): protected recovery's stage-3 re-verify reaches the
+        // per-adapter engines behind the bond in stream mode.
+        for link in &self.links {
+            link.request_reverify();
+        }
     }
 
     async fn wait_for_reprobe(&self) {

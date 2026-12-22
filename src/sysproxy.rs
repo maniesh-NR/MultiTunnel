@@ -288,6 +288,16 @@ pub(crate) fn adopt_owned_snapshot(state_dir: &Path) -> bool {
 }
 
 #[cfg(all(windows, not(test)))]
+pub(crate) fn has_verified_owned_snapshot(state_dir: &Path) -> bool {
+    let Ok(Some(snap)) = load_snapshot(state_dir) else {
+        return false;
+    };
+    snap.mt_owner.as_ref().is_some_and(|o| {
+        o.schema == 1 && !o.install_id.is_empty() && o.install_id == install_id(state_dir)
+    })
+}
+
+#[cfg(all(windows, not(test)))]
 pub(crate) fn has_snapshot(state_dir: &Path) -> bool {
     snapshot_path(state_dir).is_file()
 }

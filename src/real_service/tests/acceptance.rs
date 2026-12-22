@@ -598,6 +598,29 @@ impl Rig {
                     .count()
                     <= 1
             );
+            // E99 (L5): canonical terminal pairing - when a child was
+            // created, its Stopped must precede the StartFailed (E95
+            // Phase C); a StartFailed before Stopped is the regression
+            // this assertion exists to catch.
+            if let Some(failed_at) = cycle
+                .iter()
+                .position(|e| matches!(e, EngineEvent::StartFailed { .. }))
+            {
+                let created = cycle
+                    .iter()
+                    .take(failed_at)
+                    .any(|e| matches!(e, EngineEvent::ProcessCreated { .. }));
+                if created {
+                    let stopped_before = cycle
+                        .iter()
+                        .take(failed_at)
+                        .any(|e| matches!(e, EngineEvent::Stopped { .. }));
+                    assert!(
+                        stopped_before,
+                        "StartFailed after ProcessCreated without preceding Stopped: {cycle:?}"
+                    );
+                }
+            }
         }
     }
 }
@@ -1681,9 +1704,9 @@ async fn e99_h1_adoption_hands_off_protects_and_restores() {
         .iter()
         .filter(|m| m.as_str() == "restore")
         .count();
-    assert!(
-        restores >= 1,
-        "a restore mutation must be recorded (adoption consumed one; disconnect restores)"
+    assert_eq!(
+        restores, 2,
+        "exactly two restores: adoption at publication, then disconnect"
     );
 }
 

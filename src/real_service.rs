@@ -1166,6 +1166,35 @@ impl ProxyAccess {
     /// Ownership requires schema 1 and a matching installation id; legacy /
     /// indeterminate snapshots are left untouched (false). On adoption the
     /// original configuration is restored and the snapshot is consumed.
+    /// E99 (M-1): peek-only ownership check - does a verified prior
+    /// MultiTunnel-owned snapshot exist? Never restores or consumes it.
+    /// Adoption is deferred to publication so a connect that fails early
+    /// keeps both the snapshot and the stale (fail-closed) endpoint.
+    fn has_verified_owned_snapshot(&self, state_dir: &Path) -> bool {
+        #[cfg(all(windows, not(test)))]
+        return crate::sysproxy::has_verified_owned_snapshot(state_dir);
+        #[cfg(test)]
+        {
+            let path = Self::snapshot_path(state_dir);
+            let Ok(body) = std::fs::read_to_string(&path) else {
+                return false;
+            };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) else {
+                return false;
+            };
+            let install = Self::test_install_id(state_dir);
+            v.get("mtOwner").is_some_and(|o| {
+                o.get("schema").and_then(|x| x.as_u64()) == Some(1)
+                    && o.get("install_id").and_then(|x| x.as_str()) == Some(install.as_str())
+            })
+        }
+        #[cfg(all(not(windows), not(test)))]
+        {
+            let _ = state_dir;
+            false
+        }
+    }
+
     fn adopt_owned_snapshot(&self, state_dir: &Path) -> bool {
         #[cfg(all(windows, not(test)))]
         return crate::sysproxy::adopt_owned_snapshot(state_dir);
@@ -1273,6 +1302,9 @@ struct Core {
     recovery_workers_idle: tokio::sync::Notify,
     /// Per-link `(up, down)` byte totals accrued from `ConnClosed` events.
     bytes: Mutex<HashMap<String, (u64, u64)>>,
+    /// E99 (L4): last probe health per link, so byte-accounting events
+    /// (`ConnClosed`) cannot repaint a down link as healthy.
+    last_health: Mutex<HashMap<String, mt_net::LinkHealth>>,
     sysproxy_set: AtomicBool,
     proxy_blocked: AtomicBool,
     proxy: ProxyAccess,
@@ -1339,14 +1371,16 @@ impl Core {
         if !self.sysproxy_set.load(Ordering::SeqCst)
             && self.proxy.has_snapshot(&self.paths.state_dir)
         {
-            // E96 (Phase E): adopt a verified prior MultiTunnel-owned
-            // snapshot — restore the user's original configuration and do
-            // not take over the proxy on this connect.
-            if self.proxy.adopt_owned_snapshot(&self.paths.state_dir) {
+            // E96 (Phase E) + E99 (M-1): a verified prior MultiTunnel-owned
+            // snapshot is pending adoption. Adoption (restore + consume) is
+            // deferred to publication under the proxy lock, right before
+            // the working-proxy handoff: a connect that fails before
+            // publication keeps the snapshot intact and the previous
+            // (fail-closed) endpoint in place.
+            if self.proxy.has_verified_owned_snapshot(&self.paths.state_dir) {
                 self.adopted_stale.store(true, Ordering::SeqCst);
-                self.proxy_blocked.store(false, Ordering::SeqCst);
                 self.emit(ServiceEvent::LogLine(
-                    "proxy snapshot adopted: restored the original proxy configuration".into(),
+                    "proxy snapshot verified: adoption deferred to handoff".into(),
                 ));
                 return;
             }
@@ -1472,11 +1506,18 @@ impl Core {
 
     fn cancel_pending_recovery(&self, expected: Option<u64>) {
         let mut recovery = lock(&self.recovery);
-        // E99 (M2): a live worker also counts as active; in the protected-
-        // to-rebuild handoff window `worker_active` is cleared before
-        // `schedule_recovery` re-arms it, so a cancel there was a no-op.
-        let active =
-            recovery.worker_active || self.recovery_workers.load(Ordering::Acquire) > 0;
+        // E99 (M2): a live worker counts as active only while a retry is
+        // actually pending (Waiting/Retrying). In the protected-to-rebuild
+        // handoff window `worker_active` is cleared before
+        // `schedule_recovery` re-arms it, so a cancel there must still land;
+        // but a finishing-success worker (phase already Idle) must never
+        // bump the generation out from under its healthy session pump.
+        let active = recovery.worker_active
+            || (self.recovery_workers.load(Ordering::Acquire) > 0
+                && matches!(
+                    recovery.status.phase,
+                    RecoveryPhase::Waiting | RecoveryPhase::Retrying
+                ));
         if active
             && expected.is_none_or(|generation| generation == recovery.generation)
         {
@@ -1745,6 +1786,7 @@ impl RealService {
                 recovery_workers: AtomicUsize::new(0),
                 recovery_workers_idle: tokio::sync::Notify::new(),
                 bytes: Mutex::new(HashMap::new()),
+                last_health: Mutex::new(HashMap::new()),
                 sysproxy_set: AtomicBool::new(false),
                 proxy_blocked: AtomicBool::new(false),
                 proxy: ProxyAccess::default(),
@@ -2223,14 +2265,23 @@ impl RealService {
             {
                 let latest = SettingsFile::load(&self.core.paths.settings_file());
                 let _proxy = lock(&self.core.proxy_mtx);
-                // E99 (H1): an adopted stale snapshot restored the user's
-                // original proxy config, but a successful connection must
-                // still hand off to the working tunnel proxy. Both proxy
-                // backends snapshot keep-first, so the handoff below
-                // re-captures the adopted original exactly once and a later
-                // disconnect still restores it. The flag is still consumed
-                // here (and cleared on failure by `reset_recovery`).
-                let _adopted = self.core.adopted_stale.swap(false, Ordering::SeqCst);
+                // E99 (H1+M-1): a verified stale snapshot is adopted HERE,
+                // under the publication lock, immediately before the
+                // working-proxy handoff. Both backends snapshot keep-first,
+                // so the handoff re-captures the adopted original exactly
+                // once and a later disconnect still restores it. If adoption
+                // itself fails, refuse to publish (snapshot intact for the
+                // next attempt) instead of clobbering it with a keep-first
+                // capture of the stale endpoint.
+                if self.core.adopted_stale.swap(false, Ordering::SeqCst)
+                    && !self
+                        .core
+                        .proxy
+                        .adopt_owned_snapshot(&self.core.paths.state_dir)
+                {
+                    break 'publication
+                        "verified snapshot adoption failed; keeping prior snapshot".to_string();
+                }
                 if let Err(reason) = self.core.handoff_proxy(
                     &latest,
                     settings.socks_port != 0 && settings.http_port != 0,
@@ -2301,12 +2352,15 @@ impl RealService {
             recovery.failed_at = Some(tokio::time::Instant::now());
         }
         let guard_core = Arc::clone(&core);
+        // E99 (L-3): construct the guard OUTSIDE the future so dropping an
+        // unpolled task still decrements the worker count.
+        let guard = WorkerGuard(guard_core);
         let service = Self { core };
         // Type erase the worker at the spawn boundary: a successful
         // recovery installs a new health pump which may report another loss.
         let worker: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
             Box::pin(async move {
-                let _worker = WorkerGuard(guard_core);
+                let _worker = guard;
                 service.recover(profile_id, generation).await;
             });
         tokio::spawn(worker);
@@ -2408,6 +2462,7 @@ impl RealService {
                 let mut recovery = lock(&self.core.recovery);
                 if recovery.generation == generation {
                     recovery.worker_active = false;
+                    recovery.status.phase = RecoveryPhase::Idle;
                 }
                 return;
             }
@@ -2516,8 +2571,10 @@ async fn pump(
                                 if spawned {
                                     let c = Arc::clone(&core);
                                     let pid = profile_id.clone();
+                                    // E99 (L-3): guard outside the future.
+                                    let guard = WorkerGuard(Arc::clone(&c));
                                     tokio::spawn(async move {
-                                        let _worker = WorkerGuard(Arc::clone(&c));
+                                        let _worker = guard;
                                         recover_protected(c, pid, generation).await;
                                     });
                                 }
@@ -2794,30 +2851,43 @@ async fn recover_protected(core: Arc<Core>, profile_id: String, generation: u64)
         let probe_target = parse_probe_target(&settings.probe_target)
             .unwrap_or_else(|| parse_probe_target(DEFAULT_PROBE_TARGET).expect("constant parses"));
         let interval_secs = u64::from(settings.settings.auto_reconnect.interval_seconds.max(1));
-        // E99 (M3): the persisted automatic-reconnect policy governs
-        // protected recovery too (it mirrors `recover`). Disabled stops
-        // automatic retries (protection stays engaged); a finite limit is
-        // published and honored with an Exhausted transition.
-        {
+        // E99 (M3+M-2): the persisted automatic-reconnect policy governs
+        // protected recovery too. Disabled/exhausted must NOT park a live
+        // zombie session: fall through to the stage-4 rebuild hand-off so
+        // `recover()` retires the session and parks in Idle/Exhausted with
+        // the owned blackhole still engaged.
+        let policy_done: Option<RecoveryPhase> = {
             let mut r = lock(&core.recovery);
             if r.generation != generation {
                 return;
             }
             let ar = &settings.settings.auto_reconnect;
-            if !ar.enabled {
-                r.worker_active = false;
-                r.status.phase = RecoveryPhase::Idle;
-                return;
-            }
             r.status.limit = (!ar.unlimited).then_some(ar.max_attempts);
-            if r.status
+            if !ar.unlimited && ar.max_attempts == 0 {
+                Some(RecoveryPhase::InvalidConfiguration)
+            } else if !ar.enabled {
+                Some(RecoveryPhase::Idle)
+            } else if r
+                .status
                 .limit
                 .is_some_and(|limit| r.status.attempts >= u64::from(limit))
             {
-                r.worker_active = false;
-                r.status.phase = RecoveryPhase::Exhausted;
-                return;
+                Some(RecoveryPhase::Exhausted)
+            } else {
+                None
             }
+        };
+        if let Some(phase) = policy_done {
+            {
+                let mut r = lock(&core.recovery);
+                if r.generation == generation {
+                    r.status.phase = phase;
+                    r.worker_active = false;
+                }
+            }
+            abandon_to_rebuild(&core, &shutdown_tx).await;
+            RealService::schedule_recovery(core, profile_id, generation);
+            return;
         }
         // Wait the retry interval (or proceed immediately on Retry Now / cancel).
         let deadline = {
@@ -3012,6 +3082,7 @@ async fn handle_proxy_event(core: &Core, ev: ProxyEvent) {
             core.emit(ServiceEvent::LinkUpdated(link_status_of(core, &link, None)));
         }
         ProxyEvent::LinkHealth { link, health } => {
+            lock(&core.last_health).insert(link.clone(), health.clone());
             core.emit(ServiceEvent::LinkUpdated(link_status_of(
                 core,
                 &link,
@@ -3035,7 +3106,19 @@ fn link_status_of(core: &Core, link: &str, health: Option<&mt_net::LinkHealth>) 
             h.quarantined_until
                 .is_some_and(|until| until > Instant::now()),
         ),
-        None => (true, None, None, false),
+        // E99 (L4): no fresh probe in this event (byte accounting) - reuse
+        // the last probe verdict instead of repainting the link healthy.
+        None => match lock(&core.last_health).get(link) {
+            Some(h) => (
+                h.ok,
+                h.latency
+                    .map(|d| d.as_millis().min(u128::from(u32::MAX)) as u32),
+                (h.ewma_ms > 0.0).then_some(h.ewma_ms),
+                h.quarantined_until
+                    .is_some_and(|until| until > Instant::now()),
+            ),
+            None => (true, None, None, false),
+        },
     };
     LinkStatus {
         name: link.to_string(),
