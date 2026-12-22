@@ -1445,12 +1445,24 @@ async fn protected_recovery_e20_blocker_loss_reengages() {
     rig.wait_blocked().await;
     let blocker = rig.proxy_endpoint().unwrap();
     let blocker_addr: SocketAddr = blocker.parse().unwrap();
-    // E20: the owned blocker listener dies unexpectedly. Its port must be
-    // free again (proving loss) and protection must be re-provable.
+    // E20: the owned blocker listener dies unexpectedly. Prove the loss by
+    // observing a refused dial on its port (the accept task retires the
+    // listener asynchronously, and re-binding the exact port would race
+    // with every other socket user on the machine), then protection must
+    // be re-provable.
     stop_blackhole(&rig.svc.core);
-    {
-        let probe = std::net::TcpListener::bind(blocker_addr).unwrap();
-        drop(probe);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match tokio::net::TcpStream::connect(blocker_addr).await {
+            Err(_) => break, // refused: the owned listener is gone
+            Ok(_stream) => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "blocker listener did not die"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
     }
     {
         let listener = bind_blackhole().await.expect("re-bind blackhole");
