@@ -2036,17 +2036,33 @@ impl RealService {
         let socks = SocketAddr::from((bind_ip, settings.settings.socks_port));
         let http = SocketAddr::from((bind_ip, settings.settings.http_port));
 
-        // S9 stream bonding (D17) candidate — built now but NOT committed to
-        // the session until its end-to-end probe passes (see the probe/decide
-        // below; E76 Incident B). The raw links stay available for the
-        // per-connection fallback. E72: the persisted compression request
-        // rides the bond (default OFF = byte-identical legacy; negotiation
-        // still requires the server operator's permission).
+        // S9 stream bonding (D17) candidate — built after the link probe and
+        // NOT committed to the session until its end-to-end probe passes
+        // (see the probe/decide below; E76 Incident B, E105 X13 ordering).
+        // The raw links stay available for the per-connection fallback. E72:
+        // the persisted compression request rides the bond (default OFF =
+        // byte-identical legacy; negotiation still requires the server
+        // operator's permission).
         let stream_mode = settings.settings.bond_mode == "stream" && !raw_links.is_empty();
         let merge_target = TargetAddr {
             host: Host::Ip("127.0.0.1".parse().expect("loopback parses")),
             port: settings.settings.merge_port,
         };
+        // E105 X13 fix: probe every link (which verifies supervised engine
+        // generations) before building/ensuring the bond. With supervised
+        // admission ON the bond dial requires a verified generation; dialing
+        // first would fail with "link pending verification" and silently fall
+        // back to per-connection (bond=None). The verdicts are reused for the
+        // plan below, so there is no duplicate probe.
+        let verdicts = tokio::select! {
+            biased;
+            _ = self.core.wait_for_cancellation(generation) => {
+                fail("connection cancelled".into());
+                return;
+            }
+            verdicts = probe_links_verdicts(&raw_links, &probe_target, CONNECT_PROBE_BUDGET) => verdicts,
+        };
+        let health: Vec<bool> = verdicts.iter().map(|v| *v == LinkProbe::Healthy).collect();
         let bond_candidate: Option<Arc<BondOutbound>> = if stream_mode {
             let candidate = BondOutbound::with_policy_and_compression(
                 raw_links.clone(),
@@ -2111,30 +2127,6 @@ impl RealService {
         } else {
             None
         };
-        // E76 Incident B: probe EVERY link concurrently (bounded budget)
-        // BEFORE binding the local listeners, then decide the transport
-        // topology with the pure planner. The old code probed only
-        // links.first() and aborted the whole connect when that one link
-        // was dead — even with healthy adapters. Now: >=1 healthy link
-        // connects (stream bond when available and usable, else
-        // per-connection over the healthy subset); only when EVERY link
-        // fails do we abort — and because the probe runs before the
-        // server is built, that abort leaves no listeners bound
-        // (Incident C partial-init rollback). The old post-install
-        // first-link probe is redundant: this is the same engine-level
-        // probe, already covering every selected link.
-        let verdicts = tokio::select! {
-            biased;
-            _ = self.core.wait_for_cancellation(generation) => {
-                if let Some(candidate) = &bond_candidate {
-                    candidate.shutdown_and_join().await;
-                }
-                fail("connection cancelled".into());
-                return;
-            }
-            verdicts = probe_links_verdicts(&raw_links, &probe_target, CONNECT_PROBE_BUDGET) => verdicts,
-        };
-        let health: Vec<bool> = verdicts.iter().map(|v| *v == LinkProbe::Healthy).collect();
         let bond_ok = bond_candidate.is_some();
         let plan = plan_links(stream_mode, bond_ok, &health);
         let (links, bond): (Vec<Arc<dyn Outbound>>, Option<Arc<BondOutbound>>) = match plan {
