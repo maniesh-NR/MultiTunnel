@@ -346,6 +346,18 @@ impl BondOutbound {
         rows
     }
 
+    /// E103 (L3): per-carrier recovery hints, idx-aligned with
+    /// `carrier_snapshot` (carrier idx == link idx, per the ensure_carriers
+    /// contract). Delegates to each link (ManagedEngine) `recovery_hint()`,
+    /// which reads the engine's authoritative `state.hint`. Previously the
+    /// bonded status path hardcoded `hint: None` (E102 L3).
+    pub fn recovery_hints(&self) -> Vec<Option<String>> {
+        self.links
+            .iter()
+            .map(|l| l.recovery_hint().map(str::to_string))
+            .collect()
+    }
+
     /// Open sessions right now.
     pub fn session_count(&self) -> usize {
         self.endpoint.session_count()

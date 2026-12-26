@@ -3079,7 +3079,12 @@ async fn handle_proxy_event(core: &Core, ev: ProxyEvent) {
             core.emit(ServiceEvent::LogLine(format!(
                 "done {link}: +{up}B -{down}B in {dur_ms}ms"
             )));
-            core.emit(ServiceEvent::LinkUpdated(link_status_of(core, &link, None)));
+            core.emit(ServiceEvent::LinkUpdated(link_status_of(
+                core,
+                &link,
+                None,
+                current_link_hint(core, &link),
+            )));
         }
         ProxyEvent::LinkHealth { link, health } => {
             lock(&core.last_health).insert(link.clone(), health.clone());
@@ -3087,6 +3092,7 @@ async fn handle_proxy_event(core: &Core, ev: ProxyEvent) {
                 core,
                 &link,
                 Some(&health),
+                current_link_hint(core, &link),
             )));
         }
         ProxyEvent::Tick { up_bps, down_bps } => {
@@ -3095,7 +3101,34 @@ async fn handle_proxy_event(core: &Core, ev: ProxyEvent) {
     }
 }
 
-fn link_status_of(core: &Core, link: &str, health: Option<&mt_net::LinkHealth>) -> LinkStatus {
+/// E103 (L3): authoritative recovery hint for ONE link from the current
+/// session's live outbounds (bond carriers when bonded, else the proxy
+/// aggregator). Used by the incremental `LinkUpdated` event path; the status
+/// path passes its freshly-read snapshot directly.
+fn current_link_hint(core: &Core, link: &str) -> Option<String> {
+    let sess = lock(&core.session);
+    let s = sess.as_ref()?;
+    if let Some(bond) = &s.bond {
+        let hints = bond.recovery_hints();
+        let cars = bond.carrier_snapshot();
+        cars.iter()
+            .position(|c| c.name == link)
+            .and_then(|i| hints.get(i).cloned().flatten())
+    } else {
+        s.server
+            .recovery_hints()
+            .into_iter()
+            .find(|(n, _)| n == link)
+            .and_then(|(_, h)| h)
+    }
+}
+
+fn link_status_of(
+    core: &Core,
+    link: &str,
+    health: Option<&mt_net::LinkHealth>,
+    hint: Option<String>,
+) -> LinkStatus {
     let (up, down) = core.bytes_of(link);
     let (ok, latency_ms, ewma_ms, quarantined) = match health {
         Some(h) => (
@@ -3129,7 +3162,7 @@ fn link_status_of(core: &Core, link: &str, health: Option<&mt_net::LinkHealth>) 
         quarantined,
         bytes_up: up,
         bytes_down: down,
-        hint: None,
+        hint,
     }
 }
 
@@ -3389,9 +3422,11 @@ impl MtService for RealService {
                 .map(|a| a.name)
                 .collect();
         let mut links = if let Some(bond) = bond {
+            let hints = bond.recovery_hints();
             bond.carrier_snapshot()
                 .into_iter()
-                .map(|c| LinkStatus {
+                .enumerate()
+                .map(|(i, c)| LinkStatus {
                     adapter_name: adapter_of_link_name(&c.name),
                     name: c.name,
                     ok: c.alive,
@@ -3400,17 +3435,24 @@ impl MtService for RealService {
                     quarantined: !c.alive,
                     bytes_up: c.bytes_up,
                     bytes_down: c.bytes_down,
-                    hint: None,
+                    hint: hints.get(i).cloned().flatten(),
                 })
                 .collect()
         } else {
             match server {
-                Some(server) => server
-                    .health_snapshot()
-                    .await
-                    .iter()
-                    .map(|(name, h)| link_status_of(&self.core, name, Some(h)))
-                    .collect(),
+                Some(server) => {
+                    let hints: HashMap<String, Option<String>> =
+                        server.recovery_hints().into_iter().collect();
+                    server
+                        .health_snapshot()
+                        .await
+                        .iter()
+                        .map(|(name, h)| {
+                            let hint = hints.get(name).cloned().flatten();
+                            link_status_of(&self.core, name, Some(h), hint)
+                        })
+                        .collect()
+                }
                 None => Vec::new(),
             }
         };
@@ -4864,6 +4906,67 @@ mod tests {
         }
     }
 
+    /// E103 (L3) regression fake: a working link that carries a fixed,
+    /// non-sensitive recovery hint via the Outbound trait, so the status
+    /// hint-mapping can be asserted deterministically (baseline returned None).
+    struct HintedLink {
+        name: String,
+        echo: SocketAddr,
+        hint: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl Outbound for HintedLink {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn recovery_hint(&self) -> Option<&'static str> {
+            Some(self.hint)
+        }
+        async fn connect(&self, _target: &TargetAddr) -> anyhow::Result<mt_net::ProxyStream> {
+            let s = tokio::net::TcpStream::connect(self.echo).await?;
+            Ok(Box::new(s))
+        }
+        async fn probe(&self, _target: &TargetAddr) -> anyhow::Result<Duration> {
+            let started = Instant::now();
+            tokio::net::TcpStream::connect(self.echo).await?;
+            Ok(started.elapsed())
+        }
+    }
+
+    struct HintedFactory {
+        echo: SocketAddr,
+        hint: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl LinkFactory for HintedFactory {
+        async fn build(
+            &self,
+            _profile: &Profile,
+            bonded: &[BondedAdapter],
+        ) -> anyhow::Result<Vec<Arc<dyn Outbound>>> {
+            if bonded.is_empty() {
+                return Ok(vec![Arc::new(HintedLink {
+                    name: "hint-link".to_string(),
+                    echo: self.echo,
+                    hint: self.hint,
+                })]);
+            }
+            Ok(bonded
+                .iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    Arc::new(HintedLink {
+                        name: format!("hint-link-{i}-[{}]", a.name),
+                        echo: self.echo,
+                        hint: self.hint,
+                    }) as Arc<dyn Outbound>
+                })
+                .collect())
+        }
+    }
+
     struct RecoveryFactory {
         online: Arc<AtomicBool>,
         calls: Mutex<Vec<tokio::time::Instant>>,
@@ -5678,6 +5781,96 @@ mod tests {
         assert!(!info.via_temp_tunnel, "active profile + live session");
         assert!((info.mbytes - 1.0).abs() < 0.05, "1 MiB body: {info:?}");
         svc.disconnect().await;
+    }
+
+    /// E103 (L3) REGRESSION (non-bonded path): a link whose outbound carries a
+    /// recovery hint must surface it in status().links[].hint from authoritative
+    /// engine state. On the E102 baseline this FAILED (link_status_of hardcoded
+    /// hint: None and recovery_hint was never called); passes with the L3 fix.
+    #[tokio::test]
+    async fn l3_status_surfaces_engine_hint_non_bonded() {
+        const HINT: &str = "L3_TEST_HINT_NONBONDED";
+        let echo = spawn_echo().await;
+        let paths = scratch("l3-nonbonded");
+        write_settings(&paths, echo.port(), false);
+        let svc = RealService::with(paths, Arc::new(HintedFactory { echo, hint: HINT }));
+        let view = svc.import_link(VLESS_REALITY).await.expect("import");
+        svc.set_active_profile(&view.tag).await.expect("set active");
+        svc.connect().await;
+        let st = svc.status().await;
+        assert_eq!(st.state, ServiceState::Connected, "expected connected");
+        let link = st
+            .links
+            .iter()
+            .find(|l| l.name == "hint-link")
+            .expect("hint-link present in non-bonded status");
+        assert_eq!(
+            link.hint.as_deref(),
+            Some(HINT),
+            "non-bonded status must surface the engine recovery hint, got {:?}",
+            link.hint
+        );
+        svc.disconnect().await;
+    }
+
+    /// E103 (L3) REGRESSION (bonded path): bond carriers surface engine hints.
+    /// Skips when fewer than two usable adapters are present (portable guard).
+    #[tokio::test]
+    async fn l3_status_surfaces_engine_hint_bonded() {
+        const HINT: &str = "L3_TEST_HINT_BONDED";
+        let enumeration = current_enumeration();
+        let adapters: Vec<_> = enumeration
+            .iter()
+            .filter(|a| a.bind_ip().is_some())
+            .collect();
+        if adapters.len() < 2 {
+            eprintln!(
+                "skip l3 bonded regression: need >=2 bonded adapters, found {}",
+                adapters.len()
+            );
+            return;
+        }
+        let echo = spawn_echo().await;
+        let paths = scratch("l3-bonded");
+        write_settings(&paths, echo.port(), false);
+        let ids: Vec<String> = adapters.iter().take(2).map(|a| a.id.clone()).collect();
+        let svc = RealService::with(paths, Arc::new(HintedFactory { echo, hint: HINT }));
+        svc.set_bonded_adapters(ids).await.expect("set bonded adapters");
+        let view = svc.import_link(VLESS_REALITY).await.expect("import");
+        svc.set_active_profile(&view.tag).await.expect("set active");
+        svc.connect().await;
+        let st = svc.status().await;
+        assert_eq!(st.state, ServiceState::Connected, "expected connected bonded");
+        assert!(
+            st.links.iter().all(|l| l.hint.as_deref() == Some(HINT)),
+            "bonded carriers must surface engine hints: {:?}",
+            st.links
+                .iter()
+                .map(|l| (l.name.clone(), l.hint.clone()))
+                .collect::<Vec<_>>()
+        );
+        svc.disconnect().await;
+    }
+
+    /// E103 (L3) accessor coverage: BondOutbound::recovery_hints is idx-aligned
+    /// with carriers and reads each link's authoritative hint (bonded path).
+    #[test]
+    fn l3_bond_recovery_hints_idx_aligned() {
+        let echo: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let bond = mt_bond::BondOutbound::new(
+            vec![
+                Arc::new(HintedLink { name: "a".into(), echo, hint: "B0" }),
+                Arc::new(HintedLink { name: "b".into(), echo, hint: "B1" }),
+            ],
+            mt_net::TargetAddr {
+                host: mt_net::Host::Ip("127.0.0.1".parse().unwrap()),
+                port: 1,
+            },
+        );
+        assert_eq!(
+            bond.recovery_hints(),
+            vec![Some("B0".to_string()), Some("B1".to_string())]
+        );
     }
 
     #[tokio::test]

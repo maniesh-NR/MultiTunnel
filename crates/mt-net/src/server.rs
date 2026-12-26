@@ -430,6 +430,13 @@ impl ProxyServer {
         self.aggregator.snapshot().await
     }
 
+    /// E103 (L3): authoritative per-link recovery hints keyed by link name,
+    /// delegated to the aggregator's outbounds' `recovery_hint()`. Fixes
+    /// `LinkStatus.hint` being permanently `None` (E102 L3).
+    pub fn recovery_hints(&self) -> Vec<(String, Option<String>)> {
+        self.aggregator.recovery_hints()
+    }
+
     fn emit(&self, ev: ProxyEvent) {
         // Zero subscribers is normal; sending must never fail the server.
         let _ = self.events.send(ev);

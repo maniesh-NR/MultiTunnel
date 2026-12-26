@@ -431,6 +431,17 @@ impl Aggregator {
         self.links.get(idx).cloned()
     }
 
+    /// E103 (L3): authoritative per-link recovery hints keyed by link name,
+    /// derived from each outbound's own `recovery_hint()` (managed engine
+    /// `state.hint`). Previously `LinkStatus.hint` was hardcoded `None` and
+    /// `recovery_hint` was never called; this exposes the authoritative text.
+    pub fn recovery_hints(&self) -> Vec<(String, Option<String>)> {
+        self.links
+            .iter()
+            .map(|l| (l.name().to_string(), l.recovery_hint().map(str::to_string)))
+            .collect()
+    }
+
     /// S11: the cumulative byte counter of link `idx` (up+down). The
     /// tunnel pumps `fetch_add` on it as bytes flow; [`Self::tick_loads`]
     /// derives the deltas. `None` when `idx` is out of range.
