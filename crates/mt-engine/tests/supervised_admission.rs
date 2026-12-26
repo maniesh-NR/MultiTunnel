@@ -180,6 +180,33 @@ async fn spawn_echo() -> SocketAddr {
     addr
 }
 
+/// M03/M06: echo that delays before replying, to exercise slow verification
+/// and cancellation mid-verification without touching the fake engine.
+async fn spawn_slow_echo(delay: Duration) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut s = stream;
+                let mut buf = [0u8; 1024];
+                loop {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            sleep(delay).await;
+                            if s.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
 async fn kill_via_exit_file(sandbox: &Sandbox, tag: &str, socks: SocketAddr) {
     let exit_file = PathBuf::from(format!("{}.exit", sandbox.config_path(tag).display()));
     std::fs::write(&exit_file, b"exit").unwrap();
@@ -332,6 +359,152 @@ async fn m14_repeated_dials_stable_generation() {
         assert_eq!(engine.traffic_generation(), Some(gen), "M14 dial {i} changed generation");
         assert_eq!(engine.ensure_alive().await.expect("M14 socks"), addr, "M14 dial {i} respawned");
     }
+}
+
+// M03: slow verification — a slow-but-successful payload probe completes
+// bounded and the engine is then admitted (no hang, no false degradation).
+#[tokio::test]
+async fn m03_slow_verification_completes_and_admits() {
+    if !have_python3() {
+        eprintln!("python3 unavailable; skipping M03");
+        return;
+    }
+    let sandbox = Sandbox::new("m03");
+    let engine = sandbox.supervised("m03", tiny_policy());
+    let slow = spawn_slow_echo(Duration::from_secs(1_500)).await;
+    let target = TargetAddr { host: Host::Ip(slow.ip()), port: slow.port() };
+    let t0 = Instant::now();
+    engine.probe(&target).await.expect("M03 slow verification completes");
+    assert!(
+        t0.elapsed() >= Duration::from_secs(1),
+        "M03 probe should have taken the slow path, took {:?}",
+        t0.elapsed()
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(20),
+        "M03 slow verification must be bounded, took {:?}",
+        t0.elapsed()
+    );
+    engine.connect(&target).await.expect("M03 slow verified engine admitted");
+    roundtrip(&engine, &target).await;
+}
+
+// M06: cancelled verification — abandoning a slow verification must not admit;
+// a later clean verification re-admits (no leak, no stale verified).
+#[tokio::test]
+async fn m06_cancelled_verification_leaves_no_admission_and_recovers() {
+    if !have_python3() {
+        eprintln!("python3 unavailable; skipping M06");
+        return;
+    }
+    let sandbox = Sandbox::new("m06");
+    let engine = sandbox.supervised("m06", tiny_policy());
+    let slow = spawn_slow_echo(Duration::from_secs(8)).await;
+    let slow_target = TargetAddr { host: Host::Ip(slow.ip()), port: slow.port() };
+    let fast = spawn_echo().await;
+    let fast_target = TargetAddr { host: Host::Ip(fast.ip()), port: fast.port() };
+
+    let cancelled = tokio::time::timeout(Duration::from_secs(1), engine.probe(&slow_target)).await;
+    assert!(cancelled.is_err(), "M06 verification should be cancelled mid-flight");
+
+    // The cancelled verification must not leave the engine verified/admitted.
+    assert!(
+        engine.connect(&slow_target).await.is_err(),
+        "M06 cancelled verification must not admit"
+    );
+
+    // Recovery: a fresh clean verification completes and admission resumes.
+    engine.probe(&fast_target).await.expect("M06 recovery verification");
+    engine.connect(&fast_target).await.expect("M06 recovery admission");
+    roundtrip(&engine, &fast_target).await;
+}
+
+// M15: concurrent dials during startup — pre-verification dials must not
+// forward on an unverified generation; post-verification concurrent dials
+// succeed on the same generation.
+#[tokio::test]
+async fn m15_concurrent_dials_during_startup_are_gated() {
+    if !have_python3() {
+        eprintln!("python3 unavailable; skipping M15");
+        return;
+    }
+    let sandbox = Sandbox::new("m15");
+    let engine = sandbox.supervised("m15", tiny_policy());
+    let echo = spawn_echo().await;
+    let target = TargetAddr { host: Host::Ip(echo.ip()), port: echo.port() };
+
+    // Five concurrent dials before any verification: all must be refused
+    // (unverified), none may establish an unverified forward.
+    let pre = tokio::join!(
+        engine.connect(&target),
+        engine.connect(&target),
+        engine.connect(&target),
+        engine.connect(&target),
+        engine.connect(&target),
+    );
+    let (p0, p1, p2, p3, p4) = pre;
+    for r in [p0, p1, p2, p3, p4] {
+        assert!(
+            r.is_err(),
+            "M15 pre-verification concurrent dial must not admit"
+        );
+    }
+
+    // After verification, concurrent dials succeed on the same generation.
+    engine.probe(&target).await.expect("M15 verify");
+    let gen = engine.traffic_generation().expect("M15 verified generation");
+    let post = tokio::join!(
+        engine.connect(&target),
+        engine.connect(&target),
+        engine.connect(&target),
+    );
+    let (q0, q1, q2) = post;
+    for r in [q0, q1, q2] {
+        r.expect("M15 post-verification concurrent dial");
+    }
+    assert_eq!(engine.traffic_generation(), Some(gen), "M15 post-verify generation changed");
+    roundtrip(&engine, &target).await;
+}
+
+// M20: per-connection engine admission — normal verify->dial and
+// auto-recovery (failure -> re-verify -> dial) must never forward on an
+// unverified generation, and recovery must use a new generation.
+#[tokio::test]
+async fn m20_per_connection_admission_normal_and_auto_recovery() {
+    if !have_python3() {
+        eprintln!("python3 unavailable; skipping M20");
+        return;
+    }
+    let sandbox = Sandbox::new("m20");
+    let engine = sandbox.supervised("m20", tiny_policy());
+    let echo = spawn_echo().await;
+    let target = TargetAddr { host: Host::Ip(echo.ip()), port: echo.port() };
+
+    // Normal per-connection path: verify, then dial (no bond).
+    engine.probe(&target).await.expect("M20 normal verify");
+    let gen = engine.traffic_generation().expect("M20 normal verified gen");
+    roundtrip(&engine, &target).await;
+    assert_eq!(engine.traffic_generation(), Some(gen), "M20 normal dial changed generation");
+
+    // Failure + auto-recovery: replacement must re-verify; no unverified
+    // forward in either phase, and recovery uses a new generation.
+    let socks = engine.ensure_alive().await.expect("M20 socks");
+    kill_via_exit_file(&sandbox, "m20", socks).await;
+    write_mute(&sandbox, "m20");
+    assert!(
+        engine.connect(&target).await.is_err(),
+        "M20 recovery must not forward unverified"
+    );
+    assert!(
+        engine.probe(&target).await.is_err(),
+        "M20 replacement re-verify must fail while muted"
+    );
+    clear_mute(&sandbox, "m20");
+    engine.probe(&target).await.expect("M20 auto-recovery re-verify");
+    let gen2 = engine.traffic_generation().expect("M20 recovery verified gen");
+    assert_ne!(gen, gen2, "M20 recovery should be a new generation");
+    roundtrip(&engine, &target).await;
+    assert_eq!(engine.traffic_generation(), Some(gen2), "M20 recovery dial changed generation");
 }
 
 // M17: single-threaded runtime.
