@@ -2720,7 +2720,6 @@ async fn engage_protection(core: &Core) {
     if !kill_switch {
         return;
     }
-    core.proxy_blocked.store(true, Ordering::SeqCst);
     let override_list = crate::config::default_proxy_override();
     if let Some((listener, addr)) = listener.and_then(|l| l.local_addr().ok().map(|a| (l, a))) {
         match core
@@ -2728,6 +2727,9 @@ async fn engage_protection(core: &Core) {
             .set(&addr.to_string(), &override_list, &core.paths.state_dir)
         {
             Ok(()) => {
+                // L8 (E103): claim blocked only AFTER the owned blackhole is
+                // installed in the registry (was set before proxy.set).
+                core.proxy_blocked.store(true, Ordering::SeqCst);
                 drop(engage_blackhole(core, listener));
                 core.emit(ServiceEvent::LogLine(
                     "KILL SWITCH engaged: traffic protected while recovering the existing session"
@@ -3001,7 +3003,6 @@ async fn give_up(core: &Core, shutdown: &tokio::sync::watch::Sender<bool>) {
             let settings = SettingsFile::load(&core.paths.settings_file());
             let kill_switch = !settings.proxy_policy_known || settings.settings.kill_switch;
             if kill_switch {
-                core.proxy_blocked.store(true, Ordering::SeqCst);
                 // Keep sysproxy_set TRUE: we still own the proxy state (the
                 // black hole IS ours); the next explicit disconnect or
                 // connect self-heal restores it.
@@ -3014,6 +3015,9 @@ async fn give_up(core: &Core, shutdown: &tokio::sync::watch::Sender<bool>) {
                         .set(&addr.to_string(), &override_list, &core.paths.state_dir)
                     {
                         Ok(()) => {
+                            // L8 (E103): claim blocked only after the owned
+                            // blackhole is installed in the registry.
+                            core.proxy_blocked.store(true, Ordering::SeqCst);
                             // Review fix: OWN the port so a local process
                             // cannot pre-bind it and turn the black hole
                             // into a proxy of its own (the accept loop

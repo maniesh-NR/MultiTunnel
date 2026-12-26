@@ -239,7 +239,15 @@ pub(crate) fn install_id(state_dir: &Path) -> String {
             .unwrap_or(0)
     );
     let _ = std::fs::create_dir_all(state_dir);
-    let _ = crate::fsutil::write_private_atomic(&path, &id);
+    if let Err(e) = crate::fsutil::write_private_atomic(&path, &id) {
+        // I1 (E103): surface the previously-ignored write error. The in-memory
+        // id is still returned, but if it is not persisted the next process
+        // regenerates it and ownership checks fail closed (conservative).
+        tracing::error!(
+            "install-id write failed for {:?}: {e}; ownership will fail closed until re-persisted",
+            path
+        );
+    }
     id
 }
 
