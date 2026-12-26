@@ -1659,13 +1659,16 @@ fn sanitize_tag(tag: &str) -> String {
 /// respawn then dialed the wrong server, exhausted its respawn budget
 /// and went permanently DEGRADED while the GUI kept showing Connected.
 ///
-/// The stem therefore appends a deterministic FNV-1a hash of the REMOTE
+/// The stem therefore appends a deterministic FNV-1a hash of the FULL
 /// endpoint identity (address, port, uuid, sni, public key, short id,
-/// fingerprint, spiderX): the same profile across reconnects keeps reusing
-/// the same file (no proliferation), while two different profiles that share
-/// a tag never collide again. The LOCAL bind (send_through) is excluded (L7,
-/// E103) so a bind/address change does not orphan the credential-bearing
-/// config/log file.
+/// fingerprint, spiderX, sendThrough): the same profile across
+/// reconnects keeps reusing the same file (no proliferation), while two
+/// different profiles that share a tag never collide again.
+/// NOTE (L7 re-dispositioned E103): sendThrough (local bind) is intentionally
+/// INCLUDED so concurrent engines on the same remote endpoint but different
+/// local binds (e.g. X01 Ethernet+Wi-Fi) get distinct config/log stems;
+/// excluding it would collide them. Orphan-on-bind-change hygiene needs a
+/// separate active-stem cleanup design (see FINDINGS-REGISTER L7).
 pub fn engine_file_stem(spec: &EngineSpec) -> String {
     // FNV-1a 64-bit, hand-rolled (zero-dependency rule) and fed through
     // the public lib re-export. Separate every field with \0 so
@@ -1690,10 +1693,14 @@ pub fn engine_file_stem(spec: &EngineSpec) -> String {
         spec.endpoint.spider_x.as_deref().unwrap_or("").as_bytes(),
         &mut hash,
     );
-    // L7 (E103): the LOCAL bind (send_through) is intentionally excluded from
-    // the stem so a source-address/bind change does not orphan the
-    // credential-bearing config/log file; the stem reflects the REMOTE endpoint
-    // identity (address/port/uuid/sni/key/short-id/fingerprint/spiderX).
+    feed(
+        spec.endpoint.spider_x.as_deref().unwrap_or("").as_bytes(),
+        &mut hash,
+    );
+    feed(
+        spec.send_through.as_deref().unwrap_or("").as_bytes(),
+        &mut hash,
+    );
     format!(
         "engine-{}-{:08x}",
         sanitize_tag(&spec.tag),
@@ -2003,21 +2010,14 @@ mod tests {
     }
 
     #[test]
-    fn engine_stem_excludes_send_through_bind_l7() {
-        // L7 (E103): the LOCAL bind (send_through) must NOT be part of the
-        // stem, or a source-address/bind change orphans the credential-bearing
-        // config/log file. Two specs identical in REMOTE endpoint but differing
-        // in bind must share a stem. The remote endpoint still differentiates
-        // (see engine_stem_separates_same_tag_different_endpoints).
+    fn engine_stem_send_through_is_part_of_the_identity() {
+        // The local bind (send_through) IS part of the stem: concurrent engines
+        // on the same remote endpoint but different local binds (e.g. X01
+        // Ethernet+Wi-Fi) must get distinct config/log stems (see L7 note).
         let mut a = stem_spec("node", "203.0.113.10", 443, STEM_UUID);
-        let mut b = stem_spec("node", "203.0.113.10", 443, STEM_UUID);
+        let b = stem_spec("node", "203.0.113.10", 443, STEM_UUID);
         a.send_through = Some("192.168.1.10".into());
-        b.send_through = Some("192.168.1.11".into());
-        assert_eq!(
-            engine_file_stem(&a),
-            engine_file_stem(&b),
-            "L7: bind (send_through) must not affect the stem"
-        );
+        assert_ne!(engine_file_stem(&a), engine_file_stem(&b));
     }
 
     #[test]
