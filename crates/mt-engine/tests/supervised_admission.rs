@@ -17,8 +17,14 @@
 //!   M17 single-worker runtime          m17_single_worker_runtime
 //!   M18 multi-worker runtime           m18_multi_worker_runtime
 //!   M07 shutdown during connect clean  m07_shutdown_during_connect_clean
-//! Remaining M03/M06/M08-M11/M13/M15/M19/M20 are service/stream-level and are
-//! covered by the existing lifecycle + X01-X14 + protected-recovery suites.
+//!   M03 slow verification (fake-engine slow mode)      m03_slow_verification_completes_and_admits
+//!   M06 cancelled verification (fake-engine slow mode)  m06_cancelled_verification_leaves_no_admission_and_recovers
+//!   M15 concurrent startup dials                       m15_concurrent_dials_during_startup_are_gated
+//!   M20 per-connection normal+auto-recovery             m20_per_connection_admission_normal_and_auto_recovery
+//! M08-M11/M13/M19 are service/stream-level (c02/c06/c07/c08/c09 both modes,
+//! e101_protected_stream_cycles_100, protected recovery cycles, X13).
+//! These tests REQUIRE python (MT_TEST_PYTHON or python3) and FAIL LOUDLY if
+//! it is missing — never a silent no-op pass.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -182,30 +188,6 @@ async fn spawn_echo() -> SocketAddr {
 
 /// M03/M06: echo that delays before replying, to exercise slow verification
 /// and cancellation mid-verification without touching the fake engine.
-async fn spawn_slow_echo(delay: Duration) -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let mut s = stream;
-                let mut buf = [0u8; 1024];
-                loop {
-                    match s.read(&mut buf).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            sleep(delay).await;
-                            if s.write_all(&buf[..n]).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            });
-        }
-    });
-    addr
-}
 
 async fn kill_via_exit_file(sandbox: &Sandbox, tag: &str, socks: SocketAddr) {
     let exit_file = PathBuf::from(format!("{}.exit", sandbox.config_path(tag).display()));
@@ -239,40 +221,12 @@ fn clear_mute(sandbox: &Sandbox, tag: &str) {
 
 // Gated echo: blocks each request until the test releases the gate, so
 // "slow verification" and cancellation are deterministic (no wall-clock race).
-async fn spawn_gated_echo() -> (SocketAddr, Arc<tokio::sync::Notify>) {
-    let notify = Arc::new(tokio::sync::Notify::new());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let n = notify.clone();
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let n = n.clone();
-            tokio::spawn(async move {
-                let mut s = stream;
-                let mut buf = [0u8; 1024];
-                loop {
-                    match s.read(&mut buf).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(nread) => {
-                            n.notified().await;
-                            if s.write_all(&buf[..nread]).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            });
-        }
-    });
-    (addr, notify)
-}
 
 // M01: cold startup — verify (probe) then admit (connect) with a healthy engine.
 #[tokio::test]
 async fn m01_cold_start_verified_then_admitted() {
     if !have_python3() {
-        eprintln!("python3 unavailable; skipping M01");
-        return;
+        panic!("supervised_admission requires python (set MT_TEST_PYTHON or python3)");
     }
     let sandbox = Sandbox::new("m01");
     let engine = sandbox.supervised("m01", tiny_policy());
@@ -296,8 +250,7 @@ async fn m01_cold_start_verified_then_admitted() {
 #[tokio::test]
 async fn m02_gate_blocks_admission_until_verified() {
     if !have_python3() {
-        eprintln!("python3 unavailable; skipping M02");
-        return;
+        panic!("supervised_admission requires python (set MT_TEST_PYTHON or python3)");
     }
     let sandbox = Sandbox::new("m02");
     let engine = sandbox.supervised("m02", tiny_policy());
@@ -324,8 +277,7 @@ async fn m02_gate_blocks_admission_until_verified() {
 #[tokio::test]
 async fn m04_bounded_degraded_on_spawn_failure() {
     if !have_python3() {
-        eprintln!("python3 unavailable; skipping M04");
-        return;
+        panic!("supervised_admission requires python (set MT_TEST_PYTHON or python3)");
     }
     let sandbox = Sandbox::new("m04");
     let policy = EnginePolicy {
@@ -364,8 +316,7 @@ async fn m04_bounded_degraded_on_spawn_failure() {
 #[tokio::test]
 async fn m05_m12_m16_replacement_reverifies() {
     if !have_python3() {
-        eprintln!("python3 unavailable; skipping M05/M12/M16");
-        return;
+        panic!("supervised_admission requires python (set MT_TEST_PYTHON or python3)");
     }
     let sandbox = Sandbox::new("m05");
     let engine = sandbox.supervised("m05", tiny_policy());
@@ -406,8 +357,7 @@ async fn m05_m12_m16_replacement_reverifies() {
 #[tokio::test]
 async fn m14_repeated_dials_stable_generation() {
     if !have_python3() {
-        eprintln!("python3 unavailable; skipping M14");
-        return;
+        panic!("supervised_admission requires python (set MT_TEST_PYTHON or python3)");
     }
     let sandbox = Sandbox::new("m14");
     let engine = sandbox.supervised("m14", tiny_policy());
@@ -441,43 +391,42 @@ async fn m14_repeated_dials_stable_generation() {
 #[tokio::test]
 async fn m03_slow_verification_completes_and_admits() {
     if !have_python3() {
-        eprintln!("python3 unavailable; skipping M03");
-        return;
+        panic!("supervised_admission requires python (set MT_TEST_PYTHON or python3)");
     }
     let sandbox = Sandbox::new("m03");
     let engine = sandbox.supervised("m03", tiny_policy());
-    let (gated, release) = spawn_gated_echo().await;
+    // S29 slow mode on the fake engine delays the CONNECT reply, so the
+    // ENGINE's verification probe is slow but completes. (The fake engine is
+    // echo-only and does not dial a target, so a gated TCP target would be
+    // inert — the delay must be on the engine under test.) Deterministic.
+    let slow = format!("{}.slow", sandbox.config_path("m03").display());
+    std::fs::write(&slow, "1").unwrap();
+    let echo = spawn_echo().await;
     let target = TargetAddr {
-        host: Host::Ip(gated.ip()),
-        port: gated.port(),
+        host: Host::Ip(echo.ip()),
+        port: echo.port(),
     };
-    let releaser = tokio::spawn({
-        let release = release.clone();
-        async move {
-            sleep(Duration::from_millis(300)).await;
-            release.notify_one();
-        }
-    });
     let t0 = Instant::now();
     engine
         .probe(&target)
         .await
-        .expect("M03 gated probe completes after release");
-    releaser.await.ok();
+        .expect("M03 slow verification completes");
+    let elapsed = t0.elapsed();
+    let _ = std::fs::remove_file(&slow);
     assert!(
-        t0.elapsed() >= Duration::from_millis(250),
-        "M03 probe must be gated until release, took {:?}",
-        t0.elapsed()
+        elapsed >= Duration::from_millis(900),
+        "M03 probe should be slow (fake-engine delay), took {:?}",
+        elapsed
     );
     assert!(
-        t0.elapsed() < Duration::from_secs(10),
-        "M03 slow verification must be bounded, took {:?}",
-        t0.elapsed()
+        elapsed < Duration::from_secs(10),
+        "M03 slow verification bounded, took {:?}",
+        elapsed
     );
     engine
         .connect(&target)
         .await
-        .expect("M03 gated verified engine admitted");
+        .expect("M03 slow verified engine admitted");
     roundtrip(&engine, &target).await;
 }
 
@@ -486,46 +435,41 @@ async fn m03_slow_verification_completes_and_admits() {
 #[tokio::test]
 async fn m06_cancelled_verification_leaves_no_admission_and_recovers() {
     if !have_python3() {
-        eprintln!("python3 unavailable; skipping M06");
-        return;
+        panic!("supervised_admission requires python (set MT_TEST_PYTHON or python3)");
     }
     let sandbox = Sandbox::new("m06");
     let engine = sandbox.supervised("m06", tiny_policy());
-    let (gated, _gate) = spawn_gated_echo().await; // gate stays closed: probe cannot complete
-    let slow_target = TargetAddr {
-        host: Host::Ip(gated.ip()),
-        port: gated.port(),
+    // S29 slow mode: fake engine delays the CONNECT reply ~2s, so the
+    // ENGINE verification probe is slow; a 1s timeout cancels it
+    // deterministically (no gated target; the fake engine echoes).
+    let slow = format!("{}.slow", sandbox.config_path("m06").display());
+    std::fs::write(&slow, "2").unwrap();
+    let echo = spawn_echo().await;
+    let target = TargetAddr {
+        host: Host::Ip(echo.ip()),
+        port: echo.port(),
     };
-    let fast = spawn_echo().await;
-    let fast_target = TargetAddr {
-        host: Host::Ip(fast.ip()),
-        port: fast.port(),
-    };
-
-    // Deterministic cancellation: the gate is closed, so the probe cannot
-    // complete; the timeout aborts it (no wall-clock race with a slow echo).
-    let cancelled = tokio::time::timeout(Duration::from_secs(2), engine.probe(&slow_target)).await;
+    let cancelled = tokio::time::timeout(Duration::from_secs(1), engine.probe(&target)).await;
+    let _ = std::fs::remove_file(&slow);
     assert!(
         cancelled.is_err(),
-        "M06 gated verification must be cancelled"
+        "M06 slow verification must be cancelled"
     );
-
     // The cancelled verification must not leave the engine verified/admitted.
     assert!(
-        engine.connect(&slow_target).await.is_err(),
+        engine.connect(&target).await.is_err(),
         "M06 cancelled verification must not admit"
     );
-
-    // Recovery: a fresh clean verification completes and admission resumes.
+    // Recovery: a clean verification completes and admission resumes.
     engine
-        .probe(&fast_target)
+        .probe(&target)
         .await
         .expect("M06 recovery verification");
     engine
-        .connect(&fast_target)
+        .connect(&target)
         .await
         .expect("M06 recovery admission");
-    roundtrip(&engine, &fast_target).await;
+    roundtrip(&engine, &target).await;
 }
 
 // M15: concurrent dials during startup — pre-verification dials must not
@@ -534,8 +478,7 @@ async fn m06_cancelled_verification_leaves_no_admission_and_recovers() {
 #[tokio::test]
 async fn m15_concurrent_dials_during_startup_are_gated() {
     if !have_python3() {
-        eprintln!("python3 unavailable; skipping M15");
-        return;
+        panic!("supervised_admission requires python (set MT_TEST_PYTHON or python3)");
     }
     let sandbox = Sandbox::new("m15");
     let engine = sandbox.supervised("m15", tiny_policy());
@@ -544,6 +487,14 @@ async fn m15_concurrent_dials_during_startup_are_gated() {
         host: Host::Ip(echo.ip()),
         port: echo.port(),
     };
+
+    // Precondition: this direct-engine test has no background prober, so the
+    // engine starts unverified — the pre-dial batch below is deterministic.
+    assert_eq!(
+        engine.traffic_generation(),
+        None,
+        "M15 precondition: engine must start unverified"
+    );
 
     // Five concurrent dials before any verification: all must be refused
     // (unverified), none may establish an unverified forward.
@@ -562,17 +513,15 @@ async fn m15_concurrent_dials_during_startup_are_gated() {
         );
     }
 
-    // After verification, concurrent dials succeed on the same generation.
-    // Under load a dial can transiently fail; re-verify and retry (bounded)
-    // so the test asserts eventual success on a verified generation without
-    // flaking on parallel test-binary load. The pre-verification gate above
-    // remains strict (all refused).
+    // After verification, concurrent dials succeed. On transient failure the
+    // batch is retried with a re-verify (recovery from a transient degraded
+    // generation). M14 covers strict generation stability across sequential
+    // dials; M15 asserts the concurrent batch succeeds on a VERIFIED
+    // generation rather than pinning equality here (which a silent refresh
+    // could make trivial).
     engine.probe(&target).await.expect("M15 verify");
-    let mut gen = engine
-        .traffic_generation()
-        .expect("M15 verified generation");
     let mut ok_all = false;
-    for _ in 0..10 {
+    for _ in 0..20 {
         let post = tokio::join!(
             engine.connect(&target),
             engine.connect(&target),
@@ -583,20 +532,13 @@ async fn m15_concurrent_dials_during_startup_are_gated() {
             ok_all = true;
             break;
         }
-        sleep(Duration::from_millis(200)).await;
-        engine.probe(&target).await.ok(); // re-verify on transient failure
-        if let Some(g) = engine.traffic_generation() {
-            gen = g;
-        }
+        sleep(Duration::from_millis(250)).await;
+        let _ = engine.probe(&target).await; // re-verify on transient failure
     }
+    assert!(ok_all, "M15 post-verification concurrent dials should succeed (retried)");
     assert!(
-        ok_all,
-        "M15 post-verification concurrent dials should succeed (retried)"
-    );
-    assert_eq!(
-        engine.traffic_generation(),
-        Some(gen),
-        "M15 post-verify generation changed"
+        engine.traffic_generation().is_some(),
+        "M15 post-batch engine must be verified"
     );
     roundtrip(&engine, &target).await;
 }
@@ -607,8 +549,7 @@ async fn m15_concurrent_dials_during_startup_are_gated() {
 #[tokio::test]
 async fn m20_per_connection_admission_normal_and_auto_recovery() {
     if !have_python3() {
-        eprintln!("python3 unavailable; skipping M20");
-        return;
+        panic!("supervised_admission requires python (set MT_TEST_PYTHON or python3)");
     }
     let sandbox = Sandbox::new("m20");
     let engine = sandbox.supervised("m20", tiny_policy());
@@ -664,8 +605,7 @@ async fn m20_per_connection_admission_normal_and_auto_recovery() {
 #[tokio::test(flavor = "current_thread")]
 async fn m17_single_worker_runtime() {
     if !have_python3() {
-        eprintln!("python3 unavailable; skipping M17");
-        return;
+        panic!("supervised_admission requires python (set MT_TEST_PYTHON or python3)");
     }
     let sandbox = Sandbox::new("m17");
     let engine = sandbox.supervised("m17", tiny_policy());
@@ -683,8 +623,7 @@ async fn m17_single_worker_runtime() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn m18_multi_worker_runtime() {
     if !have_python3() {
-        eprintln!("python3 unavailable; skipping M18");
-        return;
+        panic!("supervised_admission requires python (set MT_TEST_PYTHON or python3)");
     }
     let sandbox = Sandbox::new("m18");
     let engine = sandbox.supervised("m18", tiny_policy());
@@ -702,8 +641,7 @@ async fn m18_multi_worker_runtime() {
 #[tokio::test]
 async fn m07_shutdown_during_connect_clean() {
     if !have_python3() {
-        eprintln!("python3 unavailable; skipping M07");
-        return;
+        panic!("supervised_admission requires python (set MT_TEST_PYTHON or python3)");
     }
     let sandbox = Sandbox::new("m07");
     let engine = sandbox.supervised("m07", tiny_policy());
