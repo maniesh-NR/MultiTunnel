@@ -621,6 +621,14 @@ impl LinkFactory for EngineLinkFactory {
                     }
                 }
             }));
+            // E104 Phase F (M4): activate the existing generation-scoped supervised
+            // payload probe for every engine built by this factory. The prober
+            // is internal (the engine's own SOCKS payload round trip), so there
+            // is no circular dependency and no per-connection round trip; the
+            // gate admits application dials only after the current generation
+            // verifies, and resets/degrades boundedly otherwise. Production
+            // default remains as coded; this wires the previously inert path.
+            engine = engine.with_supervised_probes();
             // E69: engine-log rotation caps from settings (refreshed
             // into the shared cell at every connect).
             let (log_max_bytes, log_retained) = *wlock(&self.log_rotation);

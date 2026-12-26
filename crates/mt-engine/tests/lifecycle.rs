@@ -34,6 +34,7 @@ fn tiny_policy() -> EnginePolicy {
         port_wait: Duration::from_secs(5),
         log_max_bytes: 0,
         log_retained: 3,
+        allow_loopback_bind: false,
     }
 }
 
@@ -274,6 +275,7 @@ async fn lifecycle_spawn_connect_kill_respawn_budget() {
         port_wait: Duration::from_secs(3),
         log_max_bytes: 0,
         log_retained: 3,
+        allow_loopback_bind: false,
     });
     let err = broken
         .connect(&target)

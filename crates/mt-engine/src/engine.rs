@@ -127,13 +127,13 @@ const BIND_FAIL_MAX_RETAINED: usize = 64;
 const NO_ADDRESS: &str = "Selected adapter unavailable; waiting for a usable IPv4 address";
 const ADDRESS_CHANGED: &str = "Local address changed; verifying replacement link";
 
-fn usable_bind(source: &dyn SendThroughSource) -> Option<String> {
+fn usable_bind(source: &dyn SendThroughSource, allow_loopback: bool) -> Option<String> {
     let ip = source.current_bind()?.parse::<Ipv4Addr>().ok()?;
     (!ip.is_link_local()
         && !ip.is_unspecified()
         && !ip.is_multicast()
         && !ip.is_broadcast()
-        && !ip.is_loopback())
+        && (allow_loopback || !ip.is_loopback()))
     .then(|| ip.to_string())
 }
 /// Windows: CREATE_NO_WINDOW — the core runs headless, no console flash
@@ -341,6 +341,12 @@ pub struct EnginePolicy {
     /// E69: number of rotated backup logs retained per engine, in
     /// addition to the active log. Clamped to [`MAX_LOG_RETAINED`].
     pub log_retained: usize,
+    /// E104 test-only seam: permit loopback IPv4 as a `sendThrough` bind
+    /// source. Production defaults to `false`, so the production guard
+    /// (`usable_bind` rejects loopback sources) is unchanged. The isolated
+    /// Xray loopback topology (127.0.0.2/.3) sets this to `true` to exercise
+    /// per-adapter bonding deterministically without physical adapters.
+    pub allow_loopback_bind: bool,
 }
 
 impl Default for EnginePolicy {
@@ -352,6 +358,7 @@ impl Default for EnginePolicy {
             port_wait: Duration::from_secs(10),
             log_max_bytes: DEFAULT_LOG_MAX_BYTES,
             log_retained: DEFAULT_LOG_RETAINED,
+            allow_loopback_bind: false,
         }
     }
 }
@@ -964,7 +971,7 @@ impl EngineInner {
     }
     fn source_status(&self) -> Option<&'static str> {
         let src = self.bind_source.as_ref()?;
-        match usable_bind(src.as_ref()) {
+        match usable_bind(src.as_ref(), self.policy.allow_loopback_bind) {
             None => Some(NO_ADDRESS),
             Some(ip) if lock(&self.bind).as_ref() != Some(&ip) => Some(ADDRESS_CHANGED),
             _ => None,
@@ -979,7 +986,7 @@ impl EngineInner {
         let Some(source) = &self.bind_source else {
             return Ok(());
         };
-        let current = usable_bind(source.as_ref());
+        let current = usable_bind(source.as_ref(), self.policy.allow_loopback_bind);
         if current.is_none() {
             lock(&self.state).hint = Some(NO_ADDRESS);
             anyhow::bail!("{NO_ADDRESS}");
@@ -2461,6 +2468,7 @@ mod tests {
             port_wait: Duration::from_millis(100),
             log_max_bytes: 0,
             log_retained: 1,
+            allow_loopback_bind: false,
         }
     }
 

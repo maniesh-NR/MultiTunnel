@@ -2970,8 +2970,16 @@ impl XrayRig {
             None
         };
 
-        let ip_a = std::env::var("E101_XRAY_IP_A").unwrap_or_else(|_| "192.168.8.108".into());
-        let ip_b = std::env::var("E101_XRAY_IP_B").unwrap_or_else(|_| "192.168.8.126".into());
+        // E104 deterministic default: loopback aliases 127.0.0.2/.3 with a
+        // loopback-only server/dest, so the two-link scenario needs no physical
+        // adapter and no real routing. Production `usable_bind` rejects loopback
+        // sendThrough (engine.rs); the test-only EnginePolicy.allow_loopback_bind
+        // seam (default false, production unchanged) permits it here. The real
+        // 192.168.8.108/.126 pair remains available via env as the
+        // hardware-dependent diagnostic (.126 is intentionally unassigned on
+        // this host and demonstrates the original bind failure).
+        let ip_a = std::env::var("E101_XRAY_IP_A").unwrap_or_else(|_| "127.0.0.2".into());
+        let ip_b = std::env::var("E101_XRAY_IP_B").unwrap_or_else(|_| "127.0.0.3".into());
 
         write_settings(&paths, port_set.target, protected);
         let settings_path = paths.settings_file();
@@ -3010,6 +3018,8 @@ impl XrayRig {
             backoff_base: Duration::from_millis(150),
             backoff_cap: Duration::from_millis(800),
             port_wait: Duration::from_secs(8),
+            // Isolated loopback topology only; production default stays false.
+            allow_loopback_bind: true,
             ..Default::default()
         });
         crate::real_service::set_test_engine_events(events.clone());

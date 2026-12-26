@@ -206,50 +206,70 @@ fn git_output(args: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-/// Parse `git rev-list --objects -z` output into `(sha, path)` pairs,
-/// de-duplicated by sha (first path wins — identical blobs scan once).
-fn parse_object_entries(raw: &[u8]) -> Vec<(String, String)> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for entry in raw.split(|b| *b == 0) {
-        if entry.is_empty() {
-            continue;
-        }
-        let text = String::from_utf8_lossy(entry);
-        let (sha, path) = match text.split_once(' ') {
-            Some((sha, path)) => (sha.to_string(), path.to_string()),
-            None => (text.trim().to_string(), String::new()),
-        };
-        if seen.insert(sha.clone()) {
-            out.push((sha, path));
-        }
-    }
-    out
+/// Parse one `git ls-tree -r -z` entry: `<mode> <type> <sha>\t<path>`.
+/// The path is everything after the first tab and may contain spaces,
+/// Unicode, or newlines; only the first tab splits metadata from path.
+fn parse_ls_tree_entry(entry: &[u8]) -> Option<(String, String, String, String)> {
+    let text = std::str::from_utf8(entry).ok()?;
+    let (meta, path) = text.split_once('\t')?;
+    let mut it = meta.split_whitespace();
+    let mode = it.next()?.to_string();
+    let otype = it.next()?.to_string();
+    let sha = it.next()?.to_string();
+    Some((mode, otype, sha, path.to_string()))
 }
 
-/// Every blob in a rev-list object specification, read back from the
-/// object store. Covers the exact publication object set regardless of
-/// index/working-tree state.
+fn is_hex_sha(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Every blob reachable from `spec` (a commit or a range), enumerated per
+/// commit via `git ls-tree -r -z` (standard `<mode> <type> <sha>\t<path>`,
+/// NUL-safe). This avoids the malformed `rev-list --objects -z` `path=<path>`
+/// entries (no SHA) that the old parser mistook for object names. Blobs are
+/// read only by validated 40-hex SHA — never a path — and any git error,
+/// malformed entry, or missing object fails closed (tool failure), never a
+/// silent skip.
 fn git_blob_sources(spec: &str) -> Result<Vec<Source>> {
-    let raw = git_output(&[
-        "-c",
-        "core.quotePath=false",
-        "rev-list",
-        "--objects",
-        "-z",
-        spec,
-    ])?;
-    let mut sources = Vec::new();
-    for (sha, path) in parse_object_entries(&raw) {
-        let kind = git_output(&["cat-file", "-t", &sha])?;
-        if String::from_utf8_lossy(&kind).trim() != "blob" {
+    let revs_raw = git_output(&["rev-list", spec])?;
+    let mut blobs: Vec<(String, String)> = Vec::new(); // sha, path
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for rev in revs_raw.split(|b| *b == b'\n') {
+        let rev = std::str::from_utf8(rev)
+            .map_err(|_| anyhow::anyhow!("non-utf8 rev-list output"))?
+            .trim();
+        if rev.is_empty() {
             continue;
         }
-        let label = if path.is_empty() { sha.clone() } else { path };
+        if !is_hex_sha(rev) {
+            anyhow::bail!("rev-list returned non-sha rev: {rev}");
+        }
+        let raw = git_output(&["ls-tree", "-r", "-z", rev])?;
+        for entry in raw.split(|b| *b == 0) {
+            if entry.is_empty() {
+                continue;
+            }
+            let (_mode, otype, sha, path) = parse_ls_tree_entry(entry).ok_or_else(|| {
+                anyhow::anyhow!("malformed ls-tree -r -z entry in rev {rev}")
+            })?;
+            if otype != "blob" {
+                continue; // trees/submodule(commits) skipped
+            }
+            if !is_hex_sha(&sha) {
+                anyhow::bail!("non-hex blob sha in rev {rev}: {sha}");
+            }
+            if seen.insert(sha.clone()) {
+                blobs.push((sha, path));
+            }
+        }
+    }
+    let mut sources = Vec::new();
+    for (sha, path) in &blobs {
+        let label = if path.is_empty() { sha.clone() } else { path.clone() };
         if is_binary_label(&label) {
             continue;
         }
-        let bytes = git_output(&["cat-file", "blob", &sha])?;
+        let bytes = git_output(&["cat-file", "blob", sha])?;
         sources.push(Source { label, bytes });
     }
     Ok(sources)
@@ -405,20 +425,17 @@ mod tests {
     }
 
     #[test]
-    fn parse_object_entries_dedupes_and_keeps_first_path() {
-        let raw = b"aaa111commit\x00bbb222blob src/main.rs\x00bbb222blob other/path.rs\x00ccc333tree dir with spaces/file.txt\x00";
-        let entries = parse_object_entries(raw);
-        assert_eq!(
-            entries,
-            vec![
-                ("aaa111commit".to_string(), String::new()),
-                ("bbb222blob".to_string(), "src/main.rs".to_string()),
-                (
-                    "ccc333tree".to_string(),
-                    "dir with spaces/file.txt".to_string()
-                ),
-            ]
-        );
+    fn parse_ls_tree_entry_splits_tab_and_keeps_spaces() {
+        let entry = "100644 blob de127b17ddce9c4e971d5d5529ee8a297c16c8ea\t.dir with spaces/файл.txt".as_bytes();
+        let (mode, otype, sha, path) = parse_ls_tree_entry(entry).unwrap();
+        assert_eq!(mode, "100644");
+        assert_eq!(otype, "blob");
+        assert_eq!(sha, "de127b17ddce9c4e971d5d5529ee8a297c16c8ea");
+        assert_eq!(path, ".dir with spaces/файл.txt");
+        // submodule (gitlink) is a commit entry — caller skips non-blobs
+        let sub = b"160000 commit 1111111111111111111111111111111111111111\tsub";
+        let (_m, otype, _sha, _path) = parse_ls_tree_entry(sub).unwrap();
+        assert_eq!(otype, "commit");
     }
 
     #[test]
