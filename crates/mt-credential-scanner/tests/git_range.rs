@@ -30,7 +30,10 @@ fn make_repo() -> PathBuf {
     let root = std::env::temp_dir().join(format!("scanner-it-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     assert!(git_status(&root, &["init", "-q"]));
-    assert!(git_status(&root, &["config", "user.email", "t@example.com"]));
+    assert!(git_status(
+        &root,
+        &["config", "user.email", "t@example.com"]
+    ));
     assert!(git_status(&root, &["config", "user.name", "t"]));
     root
 }
@@ -58,7 +61,11 @@ fn commit(root: &Path, msg: &str) {
 }
 
 fn scan(args: &[&str], dir: &Path) -> std::process::Output {
-    Command::new(bin()).args(args).current_dir(dir).output().expect("scanner")
+    Command::new(bin())
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("scanner")
 }
 
 #[test]
@@ -68,8 +75,16 @@ fn git_range_and_objects_handle_dotfiles_spaces_unicode_and_redact() {
     commit(&root, "root");
     // second commit: dotfile, spaces + Unicode path, credential in a dotfile
     write(&root, ".github/workflows/ci.yml", "name: ci\non: [push]\n");
-    write(&root, ".github/secrets.txt", &format!("token = \"{CRED_URI}\"\n"));
-    write(&root, "dir with spaces/файл cred.txt", &format!("{CRED_URI}\n"));
+    write(
+        &root,
+        ".github/secrets.txt",
+        &format!("token = \"{CRED_URI}\"\n"),
+    );
+    write(
+        &root,
+        "dir with spaces/файл cred.txt",
+        &format!("{CRED_URI}\n"),
+    );
     std::fs::write(root.join("blob.bin"), [0x00u8, 0x01, 0x02]).unwrap();
     write(&root, "empty.txt", "");
     commit(&root, "dotfiles+spaces+unicode+binary+empty+cred");
@@ -128,12 +143,24 @@ fn clean_repo_exits_zero_for_range_and_objects() {
 fn git_range_handles_rename_repeat_empty_and_fails_closed_on_bad_rev() {
     let root = make_repo();
     // whitelisted UUID (aaaaaaaa-...) so the content itself is clean
-    write(&root, "old.txt", "vless://aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee@x.tld:443\n");
+    write(
+        &root,
+        "old.txt",
+        "vless://aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee@x.tld:443\n",
+    );
     commit(&root, "root");
     assert!(git_status(&root, &["mv", "old.txt", "new.txt"]));
     // repeated identical blob (dedupe by sha) + empty file
-    write(&root, "dup1.txt", "vless://aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee@x.tld:443\n");
-    write(&root, "dup2.txt", "vless://aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee@x.tld:443\n");
+    write(
+        &root,
+        "dup1.txt",
+        "vless://aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee@x.tld:443\n",
+    );
+    write(
+        &root,
+        "dup2.txt",
+        "vless://aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee@x.tld:443\n",
+    );
     write(&root, "empty.txt", "");
     commit(&root, "rename+repeat+empty");
     let r = scan(&["--git-range", "HEAD~1..HEAD"], &root);

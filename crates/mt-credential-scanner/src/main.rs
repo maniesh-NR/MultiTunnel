@@ -249,9 +249,8 @@ fn git_blob_sources(spec: &str) -> Result<Vec<Source>> {
             if entry.is_empty() {
                 continue;
             }
-            let (_mode, otype, sha, path) = parse_ls_tree_entry(entry).ok_or_else(|| {
-                anyhow::anyhow!("malformed ls-tree -r -z entry in rev {rev}")
-            })?;
+            let (_mode, otype, sha, path) = parse_ls_tree_entry(entry)
+                .ok_or_else(|| anyhow::anyhow!("malformed ls-tree -r -z entry in rev {rev}"))?;
             if otype != "blob" {
                 continue; // trees/submodule(commits) skipped
             }
@@ -265,7 +264,11 @@ fn git_blob_sources(spec: &str) -> Result<Vec<Source>> {
     }
     let mut sources = Vec::new();
     for (sha, path) in &blobs {
-        let label = if path.is_empty() { sha.clone() } else { path.clone() };
+        let label = if path.is_empty() {
+            sha.clone()
+        } else {
+            path.clone()
+        };
         if is_binary_label(&label) {
             continue;
         }
@@ -426,7 +429,9 @@ mod tests {
 
     #[test]
     fn parse_ls_tree_entry_splits_tab_and_keeps_spaces() {
-        let entry = "100644 blob de127b17ddce9c4e971d5d5529ee8a297c16c8ea\t.dir with spaces/файл.txt".as_bytes();
+        let entry =
+            "100644 blob de127b17ddce9c4e971d5d5529ee8a297c16c8ea\t.dir with spaces/файл.txt"
+                .as_bytes();
         let (mode, otype, sha, path) = parse_ls_tree_entry(entry).unwrap();
         assert_eq!(mode, "100644");
         assert_eq!(otype, "blob");
