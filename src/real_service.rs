@@ -1377,7 +1377,10 @@ impl Core {
             // the working-proxy handoff: a connect that fails before
             // publication keeps the snapshot intact and the previous
             // (fail-closed) endpoint in place.
-            if self.proxy.has_verified_owned_snapshot(&self.paths.state_dir) {
+            if self
+                .proxy
+                .has_verified_owned_snapshot(&self.paths.state_dir)
+            {
                 self.adopted_stale.store(true, Ordering::SeqCst);
                 self.emit(ServiceEvent::LogLine(
                     "proxy snapshot verified: adoption deferred to handoff".into(),
@@ -1518,9 +1521,7 @@ impl Core {
                     recovery.status.phase,
                     RecoveryPhase::Waiting | RecoveryPhase::Retrying
                 ));
-        if active
-            && expected.is_none_or(|generation| generation == recovery.generation)
-        {
+        if active && expected.is_none_or(|generation| generation == recovery.generation) {
             *recovery = Recovery {
                 generation: recovery.generation.wrapping_add(1),
                 ..Recovery::default()
@@ -2279,8 +2280,8 @@ impl RealService {
                         .proxy
                         .adopt_owned_snapshot(&self.core.paths.state_dir)
                 {
-                    break 'publication
-                        "verified snapshot adoption failed; keeping prior snapshot".to_string();
+                    break 'publication "verified snapshot adoption failed; keeping prior snapshot"
+                        .to_string();
                 }
                 if let Err(reason) = self.core.handoff_proxy(
                     &latest,
@@ -5839,12 +5840,18 @@ mod tests {
         write_settings(&paths, echo.port(), false);
         let ids: Vec<String> = adapters.iter().take(2).map(|a| a.id.clone()).collect();
         let svc = RealService::with(paths, Arc::new(HintedFactory { echo, hint: HINT }));
-        svc.set_bonded_adapters(ids).await.expect("set bonded adapters");
+        svc.set_bonded_adapters(ids)
+            .await
+            .expect("set bonded adapters");
         let view = svc.import_link(VLESS_REALITY).await.expect("import");
         svc.set_active_profile(&view.tag).await.expect("set active");
         svc.connect().await;
         let st = svc.status().await;
-        assert_eq!(st.state, ServiceState::Connected, "expected connected bonded");
+        assert_eq!(
+            st.state,
+            ServiceState::Connected,
+            "expected connected bonded"
+        );
         assert!(
             st.links.iter().all(|l| l.hint.as_deref() == Some(HINT)),
             "bonded carriers must surface engine hints: {:?}",
@@ -5863,8 +5870,16 @@ mod tests {
         let echo: SocketAddr = "127.0.0.1:9".parse().unwrap();
         let bond = mt_bond::BondOutbound::new(
             vec![
-                Arc::new(HintedLink { name: "a".into(), echo, hint: "B0" }),
-                Arc::new(HintedLink { name: "b".into(), echo, hint: "B1" }),
+                Arc::new(HintedLink {
+                    name: "a".into(),
+                    echo,
+                    hint: "B0",
+                }),
+                Arc::new(HintedLink {
+                    name: "b".into(),
+                    echo,
+                    hint: "B1",
+                }),
             ],
             mt_net::TargetAddr {
                 host: mt_net::Host::Ip("127.0.0.1".parse().unwrap()),
