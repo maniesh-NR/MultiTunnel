@@ -188,7 +188,6 @@ async fn spawn_echo() -> SocketAddr {
 
 /// M03/M06: echo that delays before replying, to exercise slow verification
 /// and cancellation mid-verification without touching the fake engine.
-
 async fn kill_via_exit_file(sandbox: &Sandbox, tag: &str, socks: SocketAddr) {
     let exit_file = PathBuf::from(format!("{}.exit", sandbox.config_path(tag).display()));
     std::fs::write(&exit_file, b"exit").unwrap();
