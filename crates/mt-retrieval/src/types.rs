@@ -59,21 +59,6 @@ impl BackendId {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The client settings pick-list (mt-service) must stay in sync with
-    /// the gateway catalog (this crate).
-    #[test]
-    fn companion_backend_list_matches_catalog() {
-        let tail = &mt_service::WEB_COMPANION_BACKENDS[1..];
-        let catalog: Vec<&str> = BackendId::ALL.iter().map(|b| b.as_str()).collect();
-        assert_eq!(tail, catalog.as_slice());
-        assert_eq!(mt_service::WEB_COMPANION_BACKENDS[0], "auto");
-    }
-}
-
 /// The retrieval operation selects the operation-specific ranking (§10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -309,5 +294,20 @@ impl Deadline {
     }
     pub fn is_exhausted(&self) -> bool {
         self.started.elapsed() >= self.budget
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The client settings pick-list (mt-service) must stay in sync with
+    /// the gateway catalog (this crate).
+    #[test]
+    fn companion_backend_list_matches_catalog() {
+        let tail = &mt_service::WEB_COMPANION_BACKENDS[1..];
+        let catalog: Vec<&str> = BackendId::ALL.iter().map(|b| b.as_str()).collect();
+        assert_eq!(tail, catalog.as_slice());
+        assert_eq!(mt_service::WEB_COMPANION_BACKENDS[0], "auto");
     }
 }
