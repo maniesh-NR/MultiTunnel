@@ -2460,26 +2460,25 @@ const E101_XRAY_ETH_ID: &str = "e101-xray-eth";
 const E101_XRAY_WIFI_ID: &str = "e101-xray-wifi";
 
 fn e101_xray_exe() -> PathBuf {
-    let p = std::env::var("E101_XRAY_EXE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(
-                "C:/Users/Maniesh/multitunnel-checkpoint-101-acceptance-closure/05-xray/assets/xray.exe",
-            )
-        });
+    let raw = std::env::var("E101_XRAY_EXE").unwrap_or_else(|_| {
+        panic!(
+            "E101_XRAY_EXE must name the pinned Xray 26.11.9 executable \
+             (provision one with scripts/provision_xray_fixture.py)"
+        )
+    });
+    let p = PathBuf::from(raw);
     assert!(p.is_file(), "Xray executable not found: {}", p.display());
     p
 }
 
 fn e101_xray_asset(name: &str) -> PathBuf {
-    let dir = std::env::var("E101_XRAY_ASSETS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(
-                "C:/Users/Maniesh/multitunnel-checkpoint-101-acceptance-closure/05-xray/assets",
-            )
-        });
-    let p = dir.join(name);
+    let raw = std::env::var("E101_XRAY_ASSETS_DIR").unwrap_or_else(|_| {
+        panic!(
+            "E101_XRAY_ASSETS_DIR must name the directory holding dest_cert.pem \
+             and dest_key.pem (provision with scripts/provision_xray_fixture.py)"
+        )
+    });
+    let p = PathBuf::from(raw).join(name);
     assert!(p.is_file(), "Xray asset not found: {}", p.display());
     p
 }
