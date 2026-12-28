@@ -535,7 +535,10 @@ async fn m15_concurrent_dials_during_startup_are_gated() {
         sleep(Duration::from_millis(250)).await;
         let _ = engine.probe(&target).await; // re-verify on transient failure
     }
-    assert!(ok_all, "M15 post-verification concurrent dials should succeed (retried)");
+    assert!(
+        ok_all,
+        "M15 post-verification concurrent dials should succeed (retried)"
+    );
     assert!(
         engine.traffic_generation().is_some(),
         "M15 post-batch engine must be verified"
