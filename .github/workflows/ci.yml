@@ -47,6 +47,20 @@ jobs:
           test -f "$p"
           echo "E101_MERGE_SERVER_EXE=$p" >> "$GITHUB_ENV"
       - run: cargo test --workspace
+      # E109: explicit real-Xray acceptance matrix X01-X14 plus 10x X13 on
+      # both platforms, using the portable pinned fixture provisioned above.
+      - name: Real-Xray acceptance matrix X01-X14 (portable fixture)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for sc in X01 X02 X03 X04 X05 X06 X07 X08 X09 X10 X11 X12 X13 X14; do
+            echo "=== E101_XRAY_SCENARIO=$sc ==="
+            E101_XRAY_SCENARIO="$sc" cargo test --locked -p multitunnel --lib -- --exact real_service::tests::acceptance::e101_xray_recovery_scenario --nocapture
+          done
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            echo "=== X13 repeat $i/10 ==="
+            E101_XRAY_SCENARIO=X13 cargo test --locked -p multitunnel --lib -- --exact real_service::tests::acceptance::e101_xray_recovery_scenario --nocapture
+          done
       # S10: regression tests living inside the vendored iced patches.
       - run: cargo test -p iced_graphics -p iced_tiny_skia --lib
       # S6-REV-B P2-5: the GUI headless smoke run (view construction, theme
