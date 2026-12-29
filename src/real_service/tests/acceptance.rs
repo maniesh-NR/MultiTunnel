@@ -2738,6 +2738,7 @@ fn e101_trace(msg: impl std::fmt::Display) {
     }
 }
 
+#[cfg(windows)]
 fn e101_kill_pid(pid: u32) {
     let output = std::process::Command::new("taskkill")
         .args(["/F", "/PID", &pid.to_string()])
@@ -2753,6 +2754,19 @@ fn e101_kill_pid(pid: u32) {
     }
 }
 
+#[cfg(not(windows))]
+fn e101_kill_pid(pid: u32) {
+    let output = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .output()
+        .expect("spawn kill for owned engine pid");
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        eprintln!("kill pid={pid} exit={:?} err={err}", output.status.code());
+    }
+}
+
+#[cfg(windows)]
 fn e101_pid_alive(pid: u32) -> bool {
     let Ok(output) = std::process::Command::new("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
@@ -2763,6 +2777,15 @@ fn e101_pid_alive(pid: u32) -> bool {
     let text = String::from_utf8_lossy(&output.stdout);
     let needle = format!("\"{pid}\"");
     text.lines().any(|l| l.contains(&needle))
+}
+
+#[cfg(not(windows))]
+fn e101_pid_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 struct XrayRig {
