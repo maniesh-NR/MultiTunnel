@@ -45,18 +45,54 @@ ASSETS = {
 }
 
 
+# Expected archive members of the pinned releases (all top-level files).
+ALLOWED_ENTRIES = {
+    "linux": {"xray", "geoip.dat", "geosite.dat", "LICENSE", "README.md"},
+    "win32": {
+        "xray.exe",
+        "geoip.dat",
+        "geosite.dat",
+        "LICENSE",
+        "LICENSE-Wintun",
+        "README.md",
+        "wintun.dll",
+        "xray_no_window.cmd",
+        "xray_no_window.ps1",
+        "xray_no_window.vbs",
+    },
+}
+
+MAX_ZIP_BYTES = 64 * 1024 * 1024
+
+
 def platform_key() -> str:
     if sys.platform.startswith("linux"):
-        return "linux"
-    if sys.platform == "win32":
-        return "win32"
-    raise SystemExit(f"unsupported platform for the pinned Xray fixture: {sys.platform}")
+        key = "linux"
+    elif sys.platform == "win32":
+        key = "win32"
+    else:
+        raise SystemExit(f"unsupported platform for the pinned Xray fixture: {sys.platform}")
+    machine = platform.machine().lower()
+    if machine not in ("x86_64", "amd64"):
+        raise SystemExit(f"unsupported architecture for the pinned Xray fixture: {machine}")
+    return key
 
 
 def download(url: str, dst: Path) -> None:
     req = urllib.request.Request(url, headers={"User-Agent": "multitunnel-ci-fixture"})
     with urllib.request.urlopen(req, timeout=120) as resp, open(dst, "wb") as fh:
-        shutil.copyfileobj(resp, fh)
+        length = resp.headers.get("Content-Length")
+        if length is not None and int(length) > MAX_ZIP_BYTES:
+            raise SystemExit(f"download exceeds bounded size: {length} bytes")
+        total = 0
+        while True:
+            chunk = resp.read(1 << 20)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_ZIP_BYTES:
+                raise SystemExit(f"download exceeded {MAX_ZIP_BYTES} bytes")
+            fh.write(chunk)
 
 
 def sha256_file(path: Path) -> str:
@@ -97,6 +133,10 @@ def main() -> int:
 
     with zipfile.ZipFile(zip_path) as zf:
         names = zf.namelist()
+        allowed = ALLOWED_ENTRIES[key]
+        for name in names:
+            if name not in allowed or "/" in name or "\\" in name or ".." in Path(name).parts:
+                raise SystemExit(f"unexpected archive entry in {asset['name']}: {name!r}")
         for wanted in (asset["exe"],):
             if wanted not in names:
                 raise SystemExit(f"{wanted} missing from {asset['name']}")
