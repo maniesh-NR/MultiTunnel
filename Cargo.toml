@@ -54,6 +54,9 @@ mt-platform = { path = "crates/mt-platform" }
 # root `mock-gui` feature re-enables the mock for development/testing.
 mt-app = { path = "crates/mt-app", default-features = false }
 
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
 [features]
 default = []
 # Dev/CI: build the `gui` command against mt-app's MockService instead of the
@@ -61,7 +64,7 @@ default = []
 mock-gui = ["mt-app/mock"]
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Networking_WinInet"] }
+windows-sys = { version = "0.61.2", features = ["Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Networking_WinInet"] }
 winreg = "0.56.0"
 
 [target.'cfg(unix)'.dependencies]

@@ -21,6 +21,7 @@
 //!    adapter is the single system-wide routing layer (no TUN inbound).
 //! 3. LAN/private traffic bypasses the tunnel.
 
+mod activity;
 pub mod config;
 pub mod core_proc;
 pub mod diagnostics;

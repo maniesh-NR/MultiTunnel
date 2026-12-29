@@ -6,8 +6,8 @@
 //!   bind(127.0.0.1:0)-then-drop (retry once with a fresh port if the
 //!   child fails to bind); config `state_dir/<stem>.json` 0600
 //!   (embeds the UUID); child `xray run -c <path>` with piped
-//!   stdout/stderr appended to `log_dir/<stem>.log` and forwarded
-//!   to tracing; kill-on-drop; unexpected-exit detection → respawn with
+//!   stdout/stderr appended to private `log_dir/<stem>.log` when available;
+//!   kill-on-drop; unexpected-exit detection → respawn with
 //!   backoff 1s→2s→…→30s, budget 5, then the outbound errors (fail-open
 //!   at the data plane is mt-net's job, not ours).
 //! - `#[async_trait] impl Outbound` — connects through the engine's
@@ -45,28 +45,25 @@
 //!   spawned) gets no delay on attempt 1; respawn attempt n waits
 //!   `backoff_base * 2^(n-1)` capped at `backoff_cap` (defaults 1 s → 2 s
 //!   → 4 s → 8 s → 16 s, cap 30 s, budget 5). Budget exhaustion marks the
-//!   engine DEGRADED permanently: every later connect/probe errors
-//!   immediately; drop the engine and build a new one to recover (the GUI
-//!   service layer can do that). Concurrent connects serialize on a spawn
+//!   standalone engine DEGRADED until rebuilt. A supervised link may start
+//!   another episode after a `backoff_cap` cooldown so an otherwise healthy
+//!   session need not be rebuilt. Concurrent connects serialize on a spawn
 //!   mutex and re-check liveness after it, so a respawn episode is shared,
 //!   never doubled.
 //! - LOG FORWARDING: ONE append-mode file handle per spawn cycle is
 //!   shared by the header writer and both pump threads (per-write mutex
-//!   exclusivity — `core_proc` S2-REV-C P2-4). stdout → `tracing::info`,
-//!   stderr → `tracing::warn`; everything is also appended to
-//!   `engine-<tag>.log`. A failed log write silently drops that chunk;
-//!   pumps never panic. The header carries tag + port only — never the
+//!   exclusivity — `core_proc` S2-REV-C P2-4). Raw output stays in the
+//!   private rotating log. A failed write drops that chunk; detection
+//!   continues. The header carries local instance, generation and port, never the
 //!   config path or its contents (contract test asserts absence).
 //! - LOG ROTATION (E69): the shared handle is a size-rotating writer
 //!   ([`EnginePolicy::log_max_bytes`] / [`EnginePolicy::log_retained`],
 //!   defaults 10 MiB / 3 backups). Rotation happens BEFORE a write that
 //!   would cross the threshold; only `<stem>.log[.n]` names are touched
 //!   and symlinks are never followed (see `RotatingLog`).
-//! - KILL-ON-DROP: `Drop` sets the manual-stop flag, then `kill()`s the
-//!   child through the slot handle (synchronous, runtime-independent);
-//!   the waiter thread reaps it. Abandoned spawns (failed port wait)
-//!   clean up the same way — manual flag first, so the kill is never
-//!   "unexpected".
+//! - KILL-ON-DROP: the owner takes, terminates and reaps its child before
+//!   returning. The same slot arbitrates waiter, cancellation and probe
+//!   cleanup. Only the caller taking the child records its terminal event.
 //! - TUNNEL-LEVEL FAILURES: if the SOCKS5 handshake fails while the child
 //!   is ALIVE, the error propagates untouched (mt-net failover decides);
 //!   exactly one transparent respawn+retry happens only when the child is
@@ -93,15 +90,14 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use mt_net::{Outbound, ProxyStream, Socks5Outbound, TargetAddr};
 use tokio::net::TcpStream;
 use tokio::time::sleep;
-use tracing::Level;
-
-use mt_net::{Host, Outbound, ProxyStream, Socks5Outbound, TargetAddr};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{generate_config, EngineLocator, EngineSpec, SendThroughSource};
 
@@ -114,14 +110,32 @@ const PORT_STEP_MS: u64 = 100;
 /// WSAEADDRNOTAVAIL). A stale `sendThrough` pin produces a stream of
 /// exactly this signature while the engine child stays alive.
 const BIND_FAIL_SIGNATURE: &str = "bind: The requested address is not valid";
-/// S24: consecutive signature lines in the child's output that trip the
-/// bind-broken flag (Xray retries emit several per failed connection, so
-/// one dead probe connection is usually enough; 3 keeps the margin).
+/// S24/E90: distinct signature failures within [`BIND_FAIL_WINDOW_SECS`] that
+/// trip the bind-broken flag. E90 replaced the pre-fix consecutive-line
+/// heuristic (reset by ANY nonmatching line) with this time-windowed
+/// accumulation: in the Dec 19 2026 Ethernet-4 incident, 307 bind errors
+/// arrived with a median of 13 ordinary Xray lines interleaved between
+/// them, so the longest consecutive streak was 2 and the old detector
+/// never tripped. Ordinary output (incl. local SOCKS `accepted` lines,
+/// which prove nothing about outbound health) must not erase evidence;
+/// failures instead expire out of the window.
 const BIND_FAIL_THRESHOLD: u32 = 3;
-/// S24 (issue #5): budget for the probe's payload roundtrip (the request
-/// write + first response byte). The merge-layer probe budget (5 s) and
-/// the connect-flow budgets wrap this whole probe.
-const PROBE_PAYLOAD_BUDGET: Duration = Duration::from_secs(4);
+/// S24/E90: sliding window for bind-failure accumulation (seconds).
+const BIND_FAIL_WINDOW_SECS: u64 = 30;
+/// S24/E90: hard cap on retained failure records (bounded memory).
+const BIND_FAIL_MAX_RETAINED: usize = 64;
+const NO_ADDRESS: &str = "Selected adapter unavailable; waiting for a usable IPv4 address";
+const ADDRESS_CHANGED: &str = "Local address changed; verifying replacement link";
+
+fn usable_bind(source: &dyn SendThroughSource, allow_loopback: bool) -> Option<String> {
+    let ip = source.current_bind()?.parse::<Ipv4Addr>().ok()?;
+    (!ip.is_link_local()
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !ip.is_broadcast()
+        && (allow_loopback || !ip.is_loopback()))
+    .then(|| ip.to_string())
+}
 /// Windows: CREATE_NO_WINDOW — the core runs headless, no console flash
 /// (`core_proc` discipline).
 #[cfg(windows)]
@@ -327,6 +341,12 @@ pub struct EnginePolicy {
     /// E69: number of rotated backup logs retained per engine, in
     /// addition to the active log. Clamped to [`MAX_LOG_RETAINED`].
     pub log_retained: usize,
+    /// E104 test-only seam: permit loopback IPv4 as a `sendThrough` bind
+    /// source. Production defaults to `false`, so the production guard
+    /// (`usable_bind` rejects loopback sources) is unchanged. The isolated
+    /// Xray loopback topology (127.0.0.2/.3) sets this to `true` to exercise
+    /// per-adapter bonding deterministically without physical adapters.
+    pub allow_loopback_bind: bool,
 }
 
 impl Default for EnginePolicy {
@@ -338,6 +358,7 @@ impl Default for EnginePolicy {
             port_wait: Duration::from_secs(10),
             log_max_bytes: DEFAULT_LOG_MAX_BYTES,
             log_retained: DEFAULT_LOG_RETAINED,
+            allow_loopback_bind: false,
         }
     }
 }
@@ -366,6 +387,103 @@ pub enum EngineError {
     NoBinary { tag: String },
 }
 
+/// Correlates events without exposing profile names, adapter IDs or addresses.
+/// IDs are process-local. A generation is reserved before each startup.
+#[derive(Clone, Debug)]
+pub struct EngineObservation {
+    pub instance: u64,
+    pub generation: u64,
+    pub event: EngineEvent,
+}
+
+static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Default)]
+struct Outbox {
+    events: std::collections::VecDeque<EngineObservation>,
+    dispatching: bool,
+    /// E96 (Phase G): thread currently draining the outbox. Lets a handler's
+    /// own re-entrant `dispatch()` return while making concurrent callers
+    /// wait until delivery completes, so a `Dispatch` guard's drop never
+    /// returns with its episode's events still queued in another thread.
+    dispatcher: Option<ThreadId>,
+}
+
+/// One observed lifecycle transition of a managed engine.
+#[derive(Debug, Clone)]
+pub enum EngineEvent {
+    /// `ensure_alive` began a spawn/respawn attempt.
+    StartRequested {
+        tag: String,
+        attempt: u32,
+        cold: bool,
+    },
+    /// E90: OS process creation succeeded (`Command::spawn` returned).
+    ProcessCreated { tag: String, pid: u32 },
+    /// E90 (Windows): child assigned to the kill-on-close job object.
+    JobAssigned { tag: String },
+    /// A spawn attempt finished without a live child.
+    StartFailed {
+        tag: String,
+        attempt: u32,
+        reason: StartFailReason,
+    },
+    /// Child spawned, port came up, child verified alive.
+    Started { tag: String, port: u16 },
+    /// The child process exited.
+    Stopped { tag: String, manual: bool },
+    /// Respawn budget exhausted; the engine is DEGRADED.
+    Degraded { tag: String, attempts: u32 },
+    /// S24 stale-bind flag tripped; a forced respawn will re-resolve.
+    BindBroken { tag: String },
+}
+
+/// Why a spawn attempt failed to produce a live engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartFailReason {
+    /// `Command::spawn` could not start the binary.
+    SpawnSyscall,
+    /// The SOCKS port never came up within the budget.
+    PortNotUp,
+    /// The child exited before the port came up.
+    ChildDiedBeforePort,
+    /// The child exited right after the port came up.
+    ChildDiedAfterPort,
+    /// No engine binary resolvable and no command override.
+    NoBinary,
+    /// Provisioning the binary failed before a process existed.
+    Provisioning,
+    /// The OS could not contain the new process.
+    JobSetup,
+    /// The requested output pipes were not available.
+    OutputPipe,
+    /// Port allocation, configuration, or local log setup failed.
+    LocalSetup,
+    /// The caller dropped a pending startup (including timeout).
+    Cancelled,
+}
+
+impl std::fmt::Display for StartFailReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+/// Classify by the operation that failed, never by text supplied by an OS,
+/// external binary, profile name or download service.
+fn classify_start_error(e: &anyhow::Error) -> StartFailReason {
+    if matches!(
+        e.downcast_ref::<EngineError>(),
+        Some(EngineError::NoBinary { .. })
+    ) {
+        StartFailReason::NoBinary
+    } else {
+        e.downcast_ref::<StartFailReason>()
+            .copied()
+            .unwrap_or(StartFailReason::LocalSetup)
+    }
+}
+
 /// Live child state. Guarded by one poison-tolerant `std::sync::Mutex`
 /// behind an `Arc` (waiter/pumps never keep the engine itself alive).
 #[derive(Default)]
@@ -377,31 +495,50 @@ struct LiveState {
     /// TerminateProcess / Ctrl+C / power loss, where Drop never runs) the
     /// kernel closes the handle and kills the engine. Replaced together
     /// with `child` on every respawn (dropping the old one is safe — the
-    /// old child is already dead in the respawn path, and `kill_current`
+    /// old child is already dead in the respawn path, and `retire`
     /// has already killed it in the abandon path).
     #[cfg(windows)]
     job: Option<JobObjectHandle>,
     /// Cycle token: waiters exit when a newer cycle owns the slot.
     generation: u64,
-    /// Set before a kill we caused (drop / abandoned spawn); a death
-    /// observed while this is set is NOT unexpected.
-    manual_stop: bool,
+    /// Only the payload probe for this generation can admit a supervised link.
+    verified: bool,
+    hint: Option<&'static str>,
     /// Set when the respawn budget is exhausted.
-    degraded: bool,
+    degraded_at: Option<tokio::time::Instant>,
+    /// Session probe deadlines must not reset a failed episode's budget.
+    attempts: u32,
+    retry_after: Option<tokio::time::Instant>,
     /// True once any spawn attempt has been made (cold-start detection).
     spawned_once: bool,
-    /// S24 (issue #4): consecutive outbound bind-failure signature lines
-    /// seen in the child's output (WSAEADDRNOTAVAIL class). Reset at every
-    /// spawn; trips `bind_broken` at [`BIND_FAIL_THRESHOLD`].
-    bind_fail_streak: u32,
-    /// S24: set when `bind_fail_streak` tripped — the pinned source
+    /// S24/E90 (issue #4): recent outbound bind-failure observations
+    /// (WSAEADDRNOTAVAIL class) as `(instant, connection id)` pairs.
+    /// Distinct connection ids within [`BIND_FAIL_WINDOW_SECS`] feed the
+    /// detector; the same logical connection repeating the signature
+    /// counts once. Cleared at every spawn; entries expire by time, NOT
+    /// by interleaved ordinary output.
+    bind_failures: std::collections::VecDeque<(Instant, String)>,
+    /// S24/E90: set when the windowed detector tripped — the pinned source
     /// address is stale (or the local routing is broken); the next
     /// `ensure_alive` forces a respawn so the bind source re-resolves.
     /// Cleared at every spawn.
     bind_broken: bool,
 }
 
+impl LiveState {
+    fn begin_generation(&mut self) -> u64 {
+        debug_assert!(self.child.is_none());
+        self.generation = self.generation.wrapping_add(1);
+        self.bind_failures.clear();
+        self.bind_broken = false;
+        self.verified = false;
+        self.spawned_once = true;
+        self.generation
+    }
+}
+
 struct EngineInner {
+    instance: u64,
     spec: EngineSpec,
     locator: Option<Arc<dyn EngineLocator>>,
     command: Option<EngineCommand>,
@@ -420,6 +557,63 @@ struct EngineInner {
     /// Serializes respawn episodes (tokio Mutex: sleeps happen inside).
     spawn_lock: tokio::sync::Mutex<()>,
     state: Arc<Mutex<LiveState>>,
+    /// Optional lifecycle event sink (Execution 89 Phase C). Production
+    /// wires this to tracing/logs; tests capture it deterministically.
+    on_event: Option<Arc<dyn Fn(EngineObservation) + Send + Sync>>,
+    outbox: Mutex<Outbox>,
+    /// Signalled when the active dispatcher finishes draining the outbox.
+    dispatch_done: Condvar,
+    reprobe: tokio::sync::Notify,
+    supervised: bool,
+    #[cfg(all(test, windows))]
+    reject_job: bool,
+}
+
+/// Declared before the episode guard so cancellation also delivers events
+/// only after releasing the async mutex.
+struct Dispatch<'a>(&'a EngineInner);
+
+impl Drop for Dispatch<'_> {
+    fn drop(&mut self) {
+        self.0.dispatch();
+    }
+}
+
+/// E97: releases the outbox dispatcher slot on scope exit, including unwind,
+/// so a panicking lifecycle handler cannot deadlock later dispatches.
+struct DispatchReset<'a>(&'a EngineInner);
+
+impl Drop for DispatchReset<'_> {
+    fn drop(&mut self) {
+        let mut out = lock(&self.0.outbox);
+        out.dispatching = false;
+        out.dispatcher = None;
+        self.0.dispatch_done.notify_all();
+    }
+}
+
+struct PendingStart<'a> {
+    owner: &'a EngineInner,
+    generation: u64,
+    attempt: u32,
+    completed: bool,
+}
+
+impl Drop for PendingStart<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            // E95 (Phase C) + E96 (Phase G): append the child's manual
+            // `Stopped` and the terminal `StartFailed` together (Stopped
+            // first, canonical order) so a shutdown/finish can never observe
+            // the child's stop without its paired terminal event.
+            self.owner.retire_failed_start(
+                self.generation,
+                self.attempt,
+                StartFailReason::Cancelled,
+                self.owner.tag().to_owned(),
+            );
+        }
+    }
 }
 
 /// A supervised Xray child bound to one link. Kill-on-drop; self-heals
@@ -438,6 +632,7 @@ impl ManagedEngine {
     ) -> Self {
         Self {
             inner: Arc::new(EngineInner {
+                instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
                 bind: Mutex::new(spec.send_through.clone()),
                 spec,
                 locator: Some(locator),
@@ -448,6 +643,13 @@ impl ManagedEngine {
                 bind_source: None,
                 spawn_lock: tokio::sync::Mutex::new(()),
                 state: Arc::new(Mutex::new(LiveState::default())),
+                on_event: None,
+                outbox: Mutex::default(),
+                dispatch_done: Condvar::new(),
+                reprobe: tokio::sync::Notify::new(),
+                supervised: false,
+                #[cfg(all(test, windows))]
+                reject_job: false,
             }),
         }
     }
@@ -495,6 +697,33 @@ impl ManagedEngine {
         self
     }
 
+    /// Execution 89 Phase C: attach a lifecycle event sink. Must be called
+    /// before the first connect (same `Arc::get_mut` discipline as the
+    /// other builders).
+    pub fn with_event_handler(self, handler: Arc<dyn Fn(EngineEvent) + Send + Sync>) -> Self {
+        self.with_lifecycle_handler(Arc::new(move |observation| handler(observation.event)))
+    }
+
+    /// Like `with_event_handler`, including instance and generation identity.
+    pub fn with_lifecycle_handler(
+        mut self,
+        handler: Arc<dyn Fn(EngineObservation) + Send + Sync>,
+    ) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.on_event = Some(handler);
+        }
+        self
+    }
+
+    /// Session-managed engines admit new dials only after a payload probe.
+    /// Standalone callers without a running prober retain lazy startup.
+    pub fn with_supervised_probes(mut self) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.supervised = true;
+        }
+        self
+    }
+
     /// The link tag (stable `Outbound` name).
     pub fn tag(&self) -> &str {
         &self.inner.spec.tag
@@ -503,45 +732,58 @@ impl ManagedEngine {
     /// Make sure a child is up and return its private loopback SOCKS
     /// address. This is the respawn-episode driver (see module docs).
     pub async fn ensure_alive(&self) -> anyhow::Result<SocketAddr> {
-        // S24 (issue #4): a tripped bind-broken flag forces the respawn
-        // episode even though the child process is technically alive —
-        // the pinned source address is stale (WSAEADDRNOTAVAIL stream in
-        // the child's output), so the config must be regenerated from the
-        // re-resolved bind. kill_and_clear reaps synchronously, so the
-        // episode below cannot hand back the stale slot.
-        if lock(&self.inner.state).bind_broken {
-            tracing::warn!(
-                tag = self.inner.tag(),
-                "stale bind detected (bind failures in engine output); forcing respawn to re-resolve the pinned address"
-            );
-            self.inner.kill_and_clear();
-        }
-        if let Some(addr) = self.inner.child_addr_if_alive() {
-            return Ok(addr);
-        }
+        Ok(self.ensure_slot().await?.0)
+    }
+
+    async fn ensure_slot(&self) -> anyhow::Result<(SocketAddr, u64)> {
+        let _dispatch = Dispatch(&self.inner);
         let _episode = self.inner.spawn_lock.lock().await;
-        // Re-check: a concurrent connect may have finished the respawn.
-        if let Some(addr) = self.inner.child_addr_if_alive() {
-            return Ok(addr);
+        // Polling is independent of child verbosity. A quiet child may never
+        // log an invalid-bind line after the selected adapter changes address.
+        let current = self.inner.source_status();
+        let (generation, broken) = self.inner.inspect_slot(current);
+        if broken || current.is_some() {
+            self.inner.retire(generation);
+        } else if let Some(addr) = self.inner.child_addr_if_alive(generation) {
+            return Ok((addr, generation));
         }
+        anyhow::ensure!(current != Some(NO_ADDRESS), "{NO_ADDRESS}");
         let tag = self.inner.spec.tag.clone();
-        {
-            let st = lock(&self.inner.state);
-            if st.degraded {
-                return Err(EngineError::Degraded {
-                    tag,
-                    attempts: self.inner.policy.max_respawns,
-                }
-                .into());
-            }
-        }
-        let cold = !lock(&self.inner.state).spawned_once;
         let policy = self.inner.policy;
-        let mut attempt: u32 = 0;
+        let mut attempt = {
+            let mut st = lock(&self.inner.state);
+            if let Some(at) = st.degraded_at {
+                // A session link gets another bounded episode after cooldown.
+                // Standalone engines retain their sticky degradation contract.
+                if self.inner.supervised && at.elapsed() >= policy.backoff_cap {
+                    st.attempts = 0;
+                    st.degraded_at = None;
+                } else {
+                    return Err(EngineError::Degraded {
+                        tag,
+                        attempts: self.inner.policy.max_respawns,
+                    }
+                    .into());
+                }
+            }
+            st.attempts
+        };
+        let cold = !lock(&self.inner.state).spawned_once;
         loop {
             if attempt >= policy.max_respawns {
-                lock(&self.inner.state).degraded = true;
-                tracing::warn!(tag, "respawn budget exhausted; engine degraded");
+                lock(&self.inner.state).degraded_at = Some(tokio::time::Instant::now());
+                let generation = lock(&self.inner.state).generation;
+                self.inner.record(
+                    generation,
+                    EngineEvent::Degraded {
+                        tag: tag.clone(),
+                        attempts: attempt,
+                    },
+                );
+                tracing::warn!(
+                    instance = self.inner.instance,
+                    "respawn budget exhausted; engine degraded"
+                );
                 return Err(EngineError::Degraded {
                     tag,
                     attempts: attempt,
@@ -550,19 +792,46 @@ impl ManagedEngine {
             }
             attempt += 1;
             // Cold start: attempt 1 is immediate. Respawns: 1s→2s→4s→…→cap.
+            // `cold` is true only for the very first spawn ever; once
+            // `spawned_once` is set, later attempts in this same episode
+            // are not cold (attempt 2+ of a failing cold start included).
+            let is_cold = cold && attempt == 1;
             if !cold || attempt > 1 {
                 let delay = policy.delay_before_attempt(attempt);
-                tracing::debug!(tag, "respawn attempt {attempt} after {delay:?}");
-                sleep(delay).await;
+                let deadline = *lock(&self.inner.state)
+                    .retry_after
+                    .get_or_insert_with(|| tokio::time::Instant::now() + delay);
+                tokio::time::sleep_until(deadline).await;
             }
-            match self.inner.spawn_cycle().await {
-                Ok(addr) => return Ok(addr),
-                Err(e) => {
-                    tracing::warn!(
-                        tag,
-                        "respawn attempt {attempt}/{} failed: {e}",
-                        policy.max_respawns
-                    );
+            // Retry a port race once. Both tries are part of one policy
+            // attempt, with distinct child generations and terminal events.
+            for port_try in 0..2 {
+                self.inner.refresh_bind()?;
+                {
+                    let mut st = lock(&self.inner.state);
+                    st.retry_after = None;
+                    if self.inner.supervised {
+                        st.attempts = attempt;
+                    }
+                }
+                match self
+                    .inner
+                    .start_one(attempt, is_cold && port_try == 0)
+                    .await
+                {
+                    Ok(slot) => return Ok(slot),
+                    Err(e) => {
+                        let reason = classify_start_error(&e);
+                        tracing::warn!(attempt, ?reason, "engine startup failed");
+                        if !matches!(
+                            reason,
+                            StartFailReason::PortNotUp
+                                | StartFailReason::ChildDiedBeforePort
+                                | StartFailReason::ChildDiedAfterPort
+                        ) {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -570,36 +839,164 @@ impl ManagedEngine {
 }
 
 impl EngineInner {
+    fn inspect_slot(&self, change: Option<&'static str>) -> (u64, bool) {
+        let mut st = lock(&self.state);
+        if let Some(reason) = change {
+            st.hint = Some(reason);
+            st.verified = false;
+        }
+        // The pumps can still be draining until the child is detached.
+        // Only begin_generation may clear the one-shot detector latch.
+        (st.generation, st.bind_broken)
+    }
+
     fn tag(&self) -> &str {
         &self.spec.tag
     }
 
-    /// S24 (issue #4): re-resolve the pinned bind address from the live
-    /// source (called once per spawn cycle, BEFORE the config is written).
-    /// `None` from the source = the adapter is gone / has no IPv4: the
-    /// engine dials UNPINNED with a warning — strictly better than dialing
-    /// from an address that is no longer assigned (the stale pin is what
-    /// produced the WSAEADDRNOTAVAIL blackhole in the first place).
-    fn refresh_bind(&self) {
-        let Some(source) = &self.bind_source else {
+    fn push_event(&self, out: &mut Outbox, generation: u64, event: EngineEvent) {
+        if self.on_event.is_none() {
+            return;
+        }
+        if out.events.len() == 128 {
+            out.events.pop_front();
+        }
+        out.events.push_back(EngineObservation {
+            instance: self.instance,
+            generation,
+            event,
+        });
+    }
+
+    fn record(&self, generation: u64, event: EngineEvent) {
+        if self.on_event.is_none() {
+            return;
+        }
+        let mut out = lock(&self.outbox);
+        self.push_event(&mut out, generation, event);
+    }
+
+    /// E96 (Phase G): retire a failed/cancelled spawn and append its terminal
+    /// `Stopped` (when a child exists) followed by `StartFailed` in ONE outbox
+    /// critical section. Preserves the canonical `Stopped -> StartFailed`
+    /// order while making an unpaired `Stopped` unobservable to a concurrent
+    /// dispatcher (restores E95 Phase C pairing without reversing the order).
+    fn retire_failed_start(
+        &self,
+        generation: u64,
+        attempt: u32,
+        reason: StartFailReason,
+        tag: String,
+    ) {
+        let mut st = lock(&self.state);
+        if st.generation == generation {
+            if let Some(mut child) = st.child.take() {
+                let _ = child.kill();
+                #[cfg(windows)]
+                {
+                    st.job = None;
+                }
+                let _ = child.wait();
+                st.socks_addr = None;
+                st.verified = false;
+                let mut out = lock(&self.outbox);
+                self.push_event(
+                    &mut out,
+                    generation,
+                    EngineEvent::Stopped {
+                        tag: self.tag().to_owned(),
+                        manual: true,
+                    },
+                );
+                self.push_event(
+                    &mut out,
+                    generation,
+                    EngineEvent::StartFailed {
+                        tag,
+                        attempt,
+                        reason,
+                    },
+                );
+                return;
+            }
+        }
+        let mut out = lock(&self.outbox);
+        self.push_event(
+            &mut out,
+            generation,
+            EngineEvent::StartFailed {
+                tag,
+                attempt,
+                reason,
+            },
+        );
+    }
+
+    fn dispatch(&self) {
+        let Some(handler) = &self.on_event else {
             return;
         };
-        let current = source.current_bind();
+        let me = std::thread::current().id();
+        let mut out = lock(&self.outbox);
+        loop {
+            if out.dispatching {
+                // A handler may call dispatch() re-entrantly; that call is a
+                // no-op because this thread drains the outbox in order.
+                if out.dispatcher == Some(me) {
+                    return;
+                }
+                // Another thread is delivering events. Wait for it to finish
+                // draining so our events are not left queued when a
+                // Dispatch guard drops (shutdown/cancellation observability).
+                out = self
+                    .dispatch_done
+                    .wait(out)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                continue;
+            }
+            out.dispatching = true;
+            out.dispatcher = Some(me);
+            break;
+        }
+        // E97: even if a handler panics, the dispatcher slot must be released
+        // or every later dispatch waits on `dispatch_done` forever.
+        let _reset = DispatchReset(self);
+        while let Some(event) = out.events.pop_front() {
+            drop(out);
+            handler(event);
+            out = lock(&self.outbox);
+        }
+        // Release the outbox guard BEFORE the reset guard re-locks it.
+        drop(out);
+    }
+    fn source_status(&self) -> Option<&'static str> {
+        let src = self.bind_source.as_ref()?;
+        match usable_bind(src.as_ref(), self.policy.allow_loopback_bind) {
+            None => Some(NO_ADDRESS),
+            Some(ip) if lock(&self.bind).as_ref() != Some(&ip) => Some(ADDRESS_CHANGED),
+            _ => None,
+        }
+    }
+
+    /// S24 (issue #4): re-resolve the pinned bind address from the live
+    /// source (called once per spawn cycle, BEFORE the config is written).
+    /// An unavailable source is a recoverable failure, not permission
+    /// to dial over a different interface.
+    fn refresh_bind(&self) -> anyhow::Result<()> {
+        let Some(source) = &self.bind_source else {
+            return Ok(());
+        };
+        let current = usable_bind(source.as_ref(), self.policy.allow_loopback_bind);
+        if current.is_none() {
+            lock(&self.state).hint = Some(NO_ADDRESS);
+            anyhow::bail!("{NO_ADDRESS}");
+        }
         let mut bind = lock(&self.bind);
-        if *bind == current {
-            return;
+        if *bind != current {
+            tracing::info!(instance = self.instance, "effective source bind changed");
+            *bind = current;
         }
-        match &current {
-            Some(ip) => tracing::info!(
-                tag = self.tag(),
-                "effective sendThrough moved -> {ip}; next config uses it"
-            ),
-            None => tracing::warn!(
-                tag = self.tag(),
-                "adapter for the pinned bind is gone or has no IPv4; dialing unpinned"
-            ),
-        }
-        *bind = current;
+        Ok(())
     }
 
     /// The spec AS EFFECTIVELY CONFIGURED: the frozen endpoint identity
@@ -625,101 +1022,109 @@ impl EngineInner {
     /// Liveness question to OUR child, independent of the 100 ms waiter
     /// poll (`core_proc::child_alive` discipline): a dead child is reaped
     /// on the spot and its address cleared.
-    fn child_addr_if_alive(&self) -> Option<SocketAddr> {
+    fn child_addr_if_alive(&self, generation: u64) -> Option<SocketAddr> {
         let mut st = lock(&self.state);
-        match st.child.as_mut() {
-            None => None,
-            Some(c) => match c.try_wait() {
-                // Alive: the recorded address is ours.
-                Ok(None) => st.socks_addr,
-                // Exited (reaped here) or broken handle: clear.
-                Ok(Some(_)) | Err(_) => {
-                    st.child = None;
-                    st.socks_addr = None;
-                    #[cfg(windows)]
-                    {
-                        st.job = None;
-                    }
-                    None
-                }
-            },
+        if st.generation != generation {
+            return None;
         }
+        let status = st.child.as_mut()?.try_wait();
+        if matches!(status, Ok(None)) {
+            return st.socks_addr;
+        }
+        self.finish_child(&mut st, false, status.is_err());
+        drop(st);
+        self.reprobe.notify_one();
+        None
     }
 
-    fn child_alive(&self) -> bool {
-        self.child_addr_if_alive().is_some()
-    }
-
-    /// Kill the current child (if any) as a MANUAL stop; the waiter (or
-    /// the next liveness check) reaps it. Used by Drop and abandoned
-    /// spawns.
-    fn kill_current(&self) {
-        let mut st = lock(&self.state);
-        st.manual_stop = true;
-        if let Some(c) = st.child.as_mut() {
-            let _ = c.kill();
+    /// Only the slot owner can report the terminal event. This covers
+    /// early exits, timeout, cancellation, concurrent waiters and Drop.
+    fn finish_child(&self, st: &mut LiveState, manual: bool, terminate: bool) {
+        let Some(mut child) = st.child.take() else {
+            return;
+        };
+        if terminate {
+            let _ = child.kill();
         }
-        // Drop the job handle first-hand too: closing it makes the kernel
-        // kill anything still inside the job (belt and suspenders with
-        // c.kill(); also covers grandchildren the engine may have forked).
         #[cfg(windows)]
         {
             st.job = None;
         }
-    }
-
-    /// Kill + SYNCHRONOUSLY REAP + clear the slot (forced-respawn path).
-    /// `kill_current` leaves the dying child in the slot for the waiter to
-    /// reap — but a just-killed child still answers `try_wait` with
-    /// "alive" for a moment, so an immediate `ensure_alive` would hand
-    /// back the same stale address. Reaping here closes that window
-    /// (bounded: the kill was already delivered). The address is cleared
-    /// too, so even a waiter race cannot resurrect it.
-    fn kill_and_clear(&self) {
-        let mut st = lock(&self.state);
-        st.manual_stop = true;
-        if let Some(mut c) = st.child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
+        let _ = child.wait();
         st.socks_addr = None;
-        #[cfg(windows)]
-        {
-            st.job = None;
+        st.verified = false;
+        if !manual {
+            st.hint = Some("Engine exited unexpectedly; reconnecting this link");
+        }
+        self.record(
+            st.generation,
+            EngineEvent::Stopped {
+                tag: self.tag().to_owned(),
+                manual,
+            },
+        );
+    }
+
+    fn retire(&self, generation: u64) {
+        let mut st = lock(&self.state);
+        if st.generation == generation {
+            self.finish_child(&mut st, true, true);
         }
     }
 
-    /// One respawn attempt: resolve the command, then try the full spawn
-    /// up to twice with a FRESH port each time (bind-race retry).
-    async fn spawn_cycle(&self) -> anyhow::Result<SocketAddr> {
-        // S24 (issue #4): refresh the pinned bind FIRST — every spawn
-        // regenerates the config from the CURRENT effective bind, so a
-        // tether re-address heals at the next respawn.
-        self.refresh_bind();
-        lock(&self.state).spawned_once = true;
-        let command = self.resolve_command().await?;
-        let tag = self.tag();
-        let mut last_err: Option<anyhow::Error> = None;
-        for try_no in 0..2u32 {
+    async fn start_one(
+        self: &Arc<Self>,
+        attempt: u32,
+        cold: bool,
+    ) -> anyhow::Result<(SocketAddr, u64)> {
+        let generation = lock(&self.state).begin_generation();
+        let tag = self.tag().to_owned();
+        self.record(
+            generation,
+            EngineEvent::StartRequested {
+                tag: tag.clone(),
+                attempt,
+                cold,
+            },
+        );
+        let mut pending = PendingStart {
+            owner: self,
+            generation,
+            attempt,
+            completed: false,
+        };
+        let result: anyhow::Result<SocketAddr> = async {
+            let command = self.resolve_command().await?;
             let addr = pick_free_port()?;
-            match self.spawn_once(&command, addr).await {
-                Ok(()) => return Ok(addr),
-                Err(e) => {
-                    tracing::warn!(
-                        tag,
-                        "spawn try {} failed ({e}); {}",
-                        try_no + 1,
-                        if try_no == 0 {
-                            "retrying with a fresh port"
-                        } else {
-                            "no tries left"
-                        }
-                    );
-                    last_err = Some(e);
-                }
+            self.spawn_once(&command, addr, generation).await?;
+            // Serialize the final transition with the waiter's terminal
+            // event. An exit between readiness and publication wins here.
+            let st = lock(&self.state);
+            if st.generation != generation || st.child.is_none() {
+                return Err(anyhow::Error::msg(StartFailReason::ChildDiedAfterPort));
+            }
+            self.record(
+                generation,
+                EngineEvent::Started {
+                    tag: tag.clone(),
+                    port: addr.port(),
+                },
+            );
+            Ok(addr)
+        }
+        .await;
+        pending.completed = true;
+        match result {
+            Ok(addr) => Ok((addr, generation)),
+            Err(error) => {
+                // E96 (Phase G): stop/reap the child (if any) and append
+                // `Stopped -> StartFailed` in one outbox critical section.
+                let reason = classify_start_error(&error);
+                self.retire_failed_start(generation, attempt, reason, tag);
+                lock(&self.state).hint = Some("Engine failed to launch; check engine diagnostics");
+                Err(error)
             }
         }
-        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("spawn failed without an error")))
     }
 
     /// Resolve the command for this spawn cycle: explicit override wins,
@@ -739,7 +1144,7 @@ impl EngineInner {
             None => locator
                 .ensure()
                 .await
-                .map_err(|e| anyhow::anyhow!("engine `{tag}`: binary download failed: {e}"))?,
+                .map_err(|e| e.context(StartFailReason::Provisioning))?,
         };
         Ok(EngineCommand {
             program: bin,
@@ -750,16 +1155,13 @@ impl EngineInner {
     /// One spawn try: write config 0600, open the shared log, spawn with
     /// CREATE_NO_WINDOW on Windows, pump output, publish the child, start
     /// the waiter, wait for the port, re-verify our child answered.
-    async fn spawn_once(&self, command: &EngineCommand, addr: SocketAddr) -> anyhow::Result<()> {
+    async fn spawn_once(
+        self: &Arc<Self>,
+        command: &EngineCommand,
+        addr: SocketAddr,
+        generation: u64,
+    ) -> anyhow::Result<()> {
         let tag = self.tag();
-        // Fresh cycle: a manual stop from a previous kill must not leak,
-        // and neither may a previous cycle's bind-failure state (S24).
-        {
-            let mut st = lock(&self.state);
-            st.manual_stop = false;
-            st.bind_fail_streak = 0;
-            st.bind_broken = false;
-        }
 
         // 1. Config (embeds the UUID → 0600, tmp + rename) from the
         //    EFFECTIVE spec (S24: the current bind, not the stale one).
@@ -769,22 +1171,29 @@ impl EngineInner {
 
         // 2. Log dir + shared append handle + header. The header NEVER
         //    names the config path or anything from inside it.
-        std::fs::create_dir_all(&self.log_dir)?;
         let (log_max_bytes, log_retained) =
             normalize_log_rotation(self.policy.log_max_bytes, self.policy.log_retained);
-        let log = open_shared_log(&self.log_path(), log_max_bytes, log_retained)?;
-        {
+        let log = std::fs::create_dir_all(&self.log_dir)
+            .ok()
+            .and_then(|()| open_shared_log(&self.log_path(), log_max_bytes, log_retained).ok());
+        if let Some(log) = &log {
             let ts = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let mut g = lock(&log);
+            let mut g = lock(log);
             let _ = writeln!(
                 &mut *g,
-                "[ts {ts}] spawn engine tag={tag} socks_port={}",
+                "[ts {ts}] spawn engine instance={} generation={generation} socks_port={}",
+                self.instance,
                 addr.port()
             );
             let _ = g.flush();
+        } else {
+            tracing::warn!(
+                instance = self.instance,
+                "engine log unavailable; continuing supervision"
+            );
         }
 
         // 3. Spawn.
@@ -801,7 +1210,16 @@ impl EngineInner {
         }
         let mut child = cmd
             .spawn()
-            .map_err(|e| anyhow::anyhow!("engine `{tag}`: spawn failed: {e}"))?;
+            .map_err(|e| anyhow::Error::new(e).context(StartFailReason::SpawnSyscall))?;
+        // E90: process creation succeeded — record pid before any later
+        // failure point (job assignment, port wait) can abandon the spawn.
+        self.record(
+            generation,
+            EngineEvent::ProcessCreated {
+                tag: tag.to_owned(),
+                pid: child.id(),
+            },
+        );
 
         // 3b. Windows: put the child in a kill-on-close job object
         //     (S6-REV-C P1-2). Assignment failures are fatal for this
@@ -809,66 +1227,63 @@ impl EngineInner {
         //     would orphan the engine.
         #[cfg(windows)]
         let job = {
-            let j = make_kill_on_close_job(&child).map_err(|e| {
+            let establish = || {
+                #[cfg(test)]
+                if self.reject_job {
+                    anyhow::bail!("injected job assignment failure");
+                }
+                make_kill_on_close_job(&child)
+            };
+            let j = establish().map_err(|e| {
                 // Never leave the child running outside a job.
                 let _ = child.kill();
                 let _ = child.wait();
-                anyhow::anyhow!("engine `{tag}`: job object setup failed: {e}")
+                // The child was created then stopped: close the lifecycle
+                // pair so ProcessCreated is not left dangling.
+                self.record(
+                    generation,
+                    EngineEvent::Stopped {
+                        tag: tag.to_owned(),
+                        manual: true,
+                    },
+                );
+                e.context(StartFailReason::JobSetup)
             })?;
+            // E90: kill-on-close containment established.
+            self.record(
+                generation,
+                EngineEvent::JobAssigned {
+                    tag: tag.to_owned(),
+                },
+            );
             Some(j)
         };
 
-        // 4. Pumps (stdout → info, stderr → warn; both to the log file).
-        let stdout = match child.stdout.take() {
-            Some(s) => s,
-            None => return Err(anyhow::anyhow!("engine `{tag}`: child without stdout pipe")),
-        };
-        let stderr = match child.stderr.take() {
-            Some(s) => s,
-            None => return Err(anyhow::anyhow!("engine `{tag}`: child without stderr pipe")),
-        };
-        pump_to_log(
-            stdout,
-            Level::INFO,
-            tag.to_owned(),
-            Arc::clone(&log),
-            Arc::clone(&self.state),
-        );
-        pump_to_log(
-            stderr,
-            Level::WARN,
-            tag.to_owned(),
-            log,
-            Arc::clone(&self.state),
-        );
-
-        // 5. Publish the child, then start the generation-tagged waiter.
-        let generation = {
+        // 4. Both output pipes feed the same per-generation detector.
+        let pipes = child.stdout.take().zip(child.stderr.take());
+        // Publish ownership before starting either pump. The episode mutex
+        // keeps the address private until the listener has passed its checks.
+        {
             let mut st = lock(&self.state);
-            st.generation += 1;
             st.socks_addr = Some(addr);
             #[cfg(windows)]
             {
                 st.job = job;
             }
             st.child = Some(child);
-            st.generation
-        };
-        spawn_waiter(Arc::clone(&self.state), generation, tag.to_owned());
+        }
+        let (stdout, stderr) =
+            pipes.ok_or_else(|| anyhow::Error::msg(StartFailReason::OutputPipe))?;
+        pump_to_log(stdout, log.clone(), Arc::downgrade(self), generation)?;
+        pump_to_log(stderr, log, Arc::downgrade(self), generation)?;
+        spawn_waiter(Arc::downgrade(self), generation);
 
         // 6. Wait for the port; bail early if the child dies first.
-        if let Err(e) = wait_port_up(addr, self.policy.port_wait, &self.state).await {
-            // Abandon: manual kill (never "unexpected"), then reap.
-            self.kill_current();
-            return Err(e);
-        }
+        wait_port_up(addr, self.policy.port_wait, self, generation).await?;
         // REV-C#1 lesson: prove OUR child, not a foreign listener, took
         // the port.
-        if !self.child_alive() {
-            self.kill_current();
-            return Err(anyhow::anyhow!(
-                "engine `{tag}`: child died right after the port came up"
-            ));
+        if self.child_addr_if_alive(generation).is_none() {
+            return Err(anyhow::Error::msg(StartFailReason::ChildDiedAfterPort));
         }
         Ok(())
     }
@@ -974,135 +1389,187 @@ fn make_kill_on_close_job(child: &Child) -> anyhow::Result<JobObjectHandle> {
 async fn wait_port_up(
     addr: SocketAddr,
     budget: Duration,
-    state: &Arc<Mutex<LiveState>>,
+    owner: &EngineInner,
+    generation: u64,
 ) -> anyhow::Result<()> {
-    let deadline = Instant::now() + budget;
-    loop {
-        if Instant::now() >= deadline {
-            return Err(anyhow::anyhow!(
-                "socks port {addr} did not come up within {} ms",
-                budget.as_millis()
-            ));
-        }
-        {
-            let mut st = lock(state);
-            match st.child.as_mut() {
-                None => {
-                    return Err(anyhow::anyhow!(
-                        "child exited before socks port {addr} came up"
-                    ));
-                }
-                Some(c) => {
-                    if c.try_wait().is_ok_and(|r| r.is_some()) {
-                        st.child = None;
-                        st.socks_addr = None;
-                        return Err(anyhow::anyhow!(
-                            "child exited before socks port {addr} came up"
-                        ));
-                    }
-                }
+    tokio::time::timeout(budget, async {
+        let step = Duration::from_millis(PORT_STEP_MS);
+        loop {
+            if owner.child_addr_if_alive(generation).is_none() {
+                return Err(anyhow::Error::msg(StartFailReason::ChildDiedBeforePort));
+            }
+            match tokio::time::timeout(step, TcpStream::connect(addr)).await {
+                Ok(Ok(_)) => return Ok(()),
+                Ok(Err(_)) => sleep(step).await,
+                Err(_) => continue,
             }
         }
-        match TcpStream::connect(addr).await {
-            // Probe connection only: drop it; the inbound sees an empty
-            // connection and closes it.
-            Ok(s) => {
-                drop(s);
-                return Ok(());
-            }
-            Err(_) => sleep(Duration::from_millis(PORT_STEP_MS)).await,
-        }
-    }
+    })
+    .await
+    .map_err(|_| anyhow::Error::msg(StartFailReason::PortNotUp))?
 }
 
 /// Waiter thread body (`core_proc` discipline + generation token): reap
 /// the child when it dies, clear the slot, log unexpected exits. Exits
 /// when the slot is empty, the child died, or a newer cycle owns it.
-fn waiter_loop(state: Arc<Mutex<LiveState>>, generation: u64, tag: String) {
-    let mut died = false;
-    loop {
-        let mut done = false;
-        {
-            let mut st = lock(&state);
-            if st.generation != generation {
-                // A newer cycle owns the slot; this watcher is stale.
-                return;
-            }
-            match st.child.as_mut() {
-                // Slot empty: someone else owns cleanup.
-                None => done = true,
-                Some(c) => match c.try_wait() {
-                    Ok(Some(_)) | Err(_) => {
-                        st.child = None;
-                        st.socks_addr = None;
-                        died = true;
-                        done = true;
-                    }
-                    Ok(None) => {}
-                },
-            }
-        }
-        if done {
+fn waiter_loop(owner: Weak<EngineInner>, generation: u64) {
+    while let Some(inner) = owner.upgrade() {
+        if inner.child_addr_if_alive(generation).is_none() {
+            inner.dispatch();
             break;
         }
+        drop(inner);
         std::thread::sleep(Duration::from_millis(WAITER_POLL_MS));
-    }
-    if died {
-        let st = lock(&state);
-        if st.manual_stop {
-            tracing::debug!(tag, "engine child stopped manually");
-        } else {
-            tracing::warn!(
-                tag,
-                "engine child exited unexpectedly; next connect respawns"
-            );
-        }
     }
 }
 
 /// Detached waiter thread; failure to spawn one is degraded, not fatal
 /// (liveness checks still work; only backstop reaping is lost).
-fn spawn_waiter(state: Arc<Mutex<LiveState>>, generation: u64, tag: String) {
+fn spawn_waiter(owner: Weak<EngineInner>, generation: u64) {
     let spawned = std::thread::Builder::new()
-        .name(format!("mt-engine-waiter-{tag}"))
-        .spawn(move || waiter_loop(state, generation, tag));
+        .name(format!("mt-engine-waiter-{generation}"))
+        .spawn(move || waiter_loop(owner, generation));
     if let Err(e) = spawned {
         tracing::warn!("mt-engine: waiter thread spawn failed: {e}");
     }
 }
 
-/// S24 (issue #4): inspect one complete child output line for the stale-
-/// bind error signature (Windows WSAEADDRNOTAVAIL class). Consecutive
-/// signature lines feed `bind_fail_streak`; a non-signature line resets it
-/// (Xray retries emit several per failed connection, so one dead probe
-/// connection trips the flag at [`BIND_FAIL_THRESHOLD`] while ordinary
-/// log chatter cannot). At the threshold, `bind_broken` is set — the next
-/// `ensure_alive` forces a respawn that re-resolves the pinned address.
+/// S24/E90 (issue #4): inspect one complete child output line for the stale-
+/// bind error signature (Windows WSAEADDRNOTAVAIL class).
+///
+/// E90 CORRECTION of the pre-fix heuristic: the original detector counted
+/// CONSECUTIVE signature lines and reset the counter on ANY nonmatching
+/// line. Historical replay of the Dec 19 2026 extended Ethernet-4 log
+/// (307 bind errors, median 13 ordinary lines interleaved between them,
+/// longest consecutive matching run = 2) proved the old detector could
+/// never trip during a prolonged genuine bind failure — ordinary Xray
+/// output, including local SOCKS `accepted` lines (which say nothing
+/// about outbound health), erased the evidence.
+///
+/// Corrected policy: record each DISTINCT connection's signature failure
+/// with its observation instant; trip `bind_broken` at
+/// [`BIND_FAIL_THRESHOLD`] distinct connections within the sliding
+/// [`BIND_FAIL_WINDOW_SECS`] window. Nonmatching lines never reset the
+/// accumulator — failures expire by time alone. Repeated fragments from
+/// the same logical connection (same bracketed numeric id in the Xray
+/// line) count once. All of this is per-engine state, so one adapter's
+/// failures cannot affect another engine's recovery.
+#[cfg(test)]
 fn note_child_line(state: &Arc<Mutex<LiveState>>, line: &str) {
-    let mut st = lock(state);
-    if line.contains(BIND_FAIL_SIGNATURE) {
-        st.bind_fail_streak += 1;
-        if st.bind_fail_streak >= BIND_FAIL_THRESHOLD && !st.bind_broken {
-            st.bind_broken = true;
-            tracing::warn!(
-                "engine output shows repeated stale-bind failures ({}x); bind-broken flag set",
-                st.bind_fail_streak
-            );
-        }
-    } else {
-        st.bind_fail_streak = 0;
+    note_child_line_at(state, line, Instant::now());
+}
+
+#[cfg(test)]
+fn note_child_line_at(state: &Arc<Mutex<LiveState>>, line: &str, now: Instant) {
+    if let Some(id) = failure_id(line) {
+        let mut st = lock(state);
+        let generation = st.generation;
+        record_failure(&mut st, generation, id, now);
     }
 }
 
-/// Pump body (synchronous, `core_proc` discipline): append every chunk to
-/// the SHARED log handle and forward complete lines to tracing until pipe
-/// EOF. A failed log write drops that chunk; the pump never panics.
+fn failure_id(line: &str) -> Option<String> {
+    let (prefix, _) = line.split_once(BIND_FAIL_SIGNATURE)?;
+    parse_conn_id(prefix)
+}
+
+/// The two pipe threads may acquire the mutex in a different order than
+/// they sampled time. Retain by age across the entire bounded queue.
+fn record_failure(st: &mut LiveState, generation: u64, id: String, now: Instant) -> bool {
+    if st.generation != generation {
+        return false;
+    }
+    st.bind_failures.retain(|(time, _)| {
+        now.saturating_duration_since(*time) <= Duration::from_secs(BIND_FAIL_WINDOW_SECS)
+    });
+    if st.bind_failures.iter().any(|(_, c)| c == &id) {
+        return false;
+    }
+    st.bind_failures.push_back((now, id));
+    while st.bind_failures.len() > BIND_FAIL_MAX_RETAINED {
+        let _ = st.bind_failures.pop_front();
+    }
+    let distinct = st.bind_failures.len() as u32;
+    if distinct >= BIND_FAIL_THRESHOLD && !st.bind_broken {
+        st.bind_broken = true;
+        st.verified = false;
+        st.hint = Some("Source bind failed; checking the selected adapter");
+        return true;
+    }
+    false
+}
+
+/// Require a complete bracketed decimal ID in the log header. Anonymous
+/// fragments cannot establish three *distinct* failures. Independently,
+/// probes also compare the live source with the configured address.
+fn parse_conn_id(line: &str) -> Option<String> {
+    let mut header = line.split_ascii_whitespace();
+    let mut first = header.next()?;
+    if !first.starts_with('[') {
+        // Xray: YYYY/MM/DD HH:MM:SS[.fraction] [level] [id]. Never
+        // search an arbitrary message body for unrelated numeric brackets.
+        let time = header.next()?;
+        let numeric = |s: &str, sep: char, widths: [usize; 3]| {
+            let mut parts = s.split(sep);
+            widths.into_iter().all(|n| {
+                parts
+                    .next()
+                    .is_some_and(|v| v.len() == n && v.bytes().all(|b| b.is_ascii_digit()))
+            }) && parts.next().is_none()
+        };
+        let hms = match time.split_once('.') {
+            Some((hms, fraction))
+                if !fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                hms
+            }
+            Some(_) => return None,
+            None => time,
+        };
+        if !numeric(first, '/', [4, 2, 2]) || !numeric(hms, ':', [2, 2, 2]) {
+            return None;
+        }
+        first = header.next()?;
+    }
+    let token = match first {
+        "[Info]" | "[Debug]" | "[Warning]" | "[Warn]" | "[Error]" => header.next()?,
+        _ => first,
+    };
+    let digits = token.strip_prefix('[')?.strip_suffix(']')?;
+    if digits.is_empty() || digits.len() > 20 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok().map(|n| n.to_string())
+}
+
+fn observe_output(owner: &Weak<EngineInner>, generation: u64, line: &[u8]) {
+    let Some(inner) = owner.upgrade() else { return };
+    let text = String::from_utf8_lossy(line);
+    if let Some(id) = failure_id(&text) {
+        let mut st = lock(&inner.state);
+        if st.child.is_some() && record_failure(&mut st, generation, id, Instant::now()) {
+            inner.record(
+                generation,
+                EngineEvent::BindBroken {
+                    tag: inner.tag().to_owned(),
+                },
+            );
+            drop(st);
+            // One stored permit per engine. Recovery never depends on a
+            // subscriber being present or keeping up.
+            inner.reprobe.notify_one();
+            inner.dispatch();
+        }
+    }
+}
+
+/// Child output is sensitive. Keep it in the private rotating log only;
+/// support tracing receives typed lifecycle observations.
 fn pump_pipe_to_log<R: std::io::Read>(
     mut pipe: R,
-    level: Level,
-    tag: String,
-    log: &SharedLog,
-    state: &Arc<Mutex<LiveState>>,
+    log: Option<SharedLog>,
+    owner: Weak<EngineInner>,
+    generation: u64,
 ) {
     let mut buf = [0u8; 4096];
     let mut carry: Vec<u8> = Vec::new();
@@ -1110,54 +1577,40 @@ fn pump_pipe_to_log<R: std::io::Read>(
         match pipe.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                {
+                if let Some(log) = &log {
                     let mut g = lock(log);
                     let _ = g.write_all(&buf[..n]);
                 }
                 carry.extend_from_slice(&buf[..n]);
                 while let Some(pos) = carry.iter().position(|&b| b == b'\n') {
                     let line: Vec<u8> = carry.drain(..=pos).collect();
-                    note_child_line(state, &String::from_utf8_lossy(&line[..line.len() - 1]));
-                    forward_line(&line[..line.len() - 1], level, &tag);
+                    observe_output(&owner, generation, &line[..line.len() - 1]);
                 }
                 if carry.len() > 8192 {
-                    // Pathological no-newline stream: flush to tracing.
-                    note_child_line(state, &String::from_utf8_lossy(&carry));
-                    forward_line(&carry, level, &tag);
+                    // Cap carry even when a child never emits a newline.
+                    observe_output(&owner, generation, &carry);
                     carry.clear();
                 }
             }
         }
     }
     if !carry.is_empty() {
-        note_child_line(state, &String::from_utf8_lossy(&carry));
-        forward_line(&carry, level, &tag);
-    }
-}
-
-fn forward_line(bytes: &[u8], level: Level, tag: &str) {
-    let line = String::from_utf8_lossy(bytes);
-    match level {
-        Level::INFO => tracing::info!(target: "mt_engine::child", tag, "{line}"),
-        Level::WARN => tracing::warn!(target: "mt_engine::child", tag, "{line}"),
-        _ => tracing::debug!(target: "mt_engine::child", tag, "{line}"),
+        observe_output(&owner, generation, &carry);
     }
 }
 
 /// Detached pump thread for one child pipe.
 fn pump_to_log<R: std::io::Read + Send + 'static>(
     pipe: R,
-    level: Level,
-    tag: String,
-    log: SharedLog,
-    state: Arc<Mutex<LiveState>>,
-) {
-    let spawned = std::thread::Builder::new()
-        .name(format!("mt-engine-pump-{tag}"))
-        .spawn(move || pump_pipe_to_log(pipe, level, tag, &log, &state));
-    if let Err(e) = spawned {
-        tracing::warn!("mt-engine: pump thread spawn failed: {e}");
-    }
+    log: Option<SharedLog>,
+    owner: Weak<EngineInner>,
+    generation: u64,
+) -> anyhow::Result<()> {
+    std::thread::Builder::new()
+        .name(format!("mt-engine-pump-{generation}"))
+        .spawn(move || pump_pipe_to_log(pipe, log, owner, generation))
+        .map_err(|e| anyhow::Error::new(e).context(StartFailReason::OutputPipe))?;
+    Ok(())
 }
 
 /// Open the engine log in append mode, wrapped as the cycle-wide shared
@@ -1218,6 +1671,11 @@ fn sanitize_tag(tag: &str) -> String {
 /// fingerprint, spiderX, sendThrough): the same profile across
 /// reconnects keeps reusing the same file (no proliferation), while two
 /// different profiles that share a tag never collide again.
+/// NOTE (L7 re-dispositioned E103): sendThrough (local bind) is intentionally
+/// INCLUDED so concurrent engines on the same remote endpoint but different
+/// local binds (e.g. X01 Ethernet+Wi-Fi) get distinct config/log stems;
+/// excluding it would collide them. Orphan-on-bind-change hygiene needs a
+/// separate active-stem cleanup design (see FINDINGS-REGISTER L7).
 pub fn engine_file_stem(spec: &EngineSpec) -> String {
     // FNV-1a 64-bit, hand-rolled (zero-dependency rule) and fed through
     // the public lib re-export. Separate every field with \0 so
@@ -1238,6 +1696,10 @@ pub fn engine_file_stem(spec: &EngineSpec) -> String {
     feed(spec.endpoint.public_key.as_bytes(), &mut hash);
     feed(spec.endpoint.short_id.as_bytes(), &mut hash);
     feed(spec.endpoint.fingerprint.as_bytes(), &mut hash);
+    feed(
+        spec.endpoint.spider_x.as_deref().unwrap_or("").as_bytes(),
+        &mut hash,
+    );
     feed(
         spec.endpoint.spider_x.as_deref().unwrap_or("").as_bytes(),
         &mut hash,
@@ -1290,10 +1752,70 @@ impl Outbound for ManagedEngine {
         self.inner.tag()
     }
 
+    fn traffic_generation(&self) -> Option<u64> {
+        if !self.inner.supervised {
+            return Some(0);
+        }
+        let st = lock(&self.inner.state);
+        (st.verified && !st.bind_broken && st.child.is_some()).then_some(st.generation)
+    }
+
+    fn recovery_hint(&self) -> Option<&'static str> {
+        lock(&self.inner.state).hint
+    }
+
+    fn request_reverify(&self) {
+        // E96 (Phase B/C): controlled re-verification of the SAME engine
+        // instance: retire the current child so the next probe's ensure_slot
+        // spawns a fresh child on this instance. A degraded engine stays
+        // degraded (the recovery falls back to a full-session rebuild).
+        let generation = lock(&self.inner.state).generation;
+        self.inner.retire(generation);
+    }
+
+    async fn wait_for_reprobe(&self) {
+        self.inner.reprobe.notified().await;
+    }
+
     async fn connect(&self, target: &TargetAddr) -> anyhow::Result<ProxyStream> {
-        let addr = self.ensure_alive().await?;
+        let _dispatch = Dispatch(&self.inner);
+        let (addr, generation) = if self.inner.supervised {
+            // The prober is the single owner of session engine replacement.
+            // Do not hold a new application request behind respawn backoff.
+            let generation = {
+                let st = lock(&self.inner.state);
+                anyhow::ensure!(st.verified && !st.bind_broken, "link awaiting verification");
+                st.generation
+            };
+            if let Some(reason) = self.inner.source_status() {
+                let mut st = lock(&self.inner.state);
+                if st.generation == generation && st.verified {
+                    st.verified = false;
+                    st.hint = Some(reason);
+                    self.inner.reprobe.notify_one();
+                }
+                anyhow::bail!("{reason}");
+            }
+            let addr = self
+                .inner
+                .child_addr_if_alive(generation)
+                .ok_or_else(|| anyhow::anyhow!("engine exited before dial"))?;
+            (addr, generation)
+        } else {
+            self.ensure_slot().await?
+        };
         match Socks5Outbound::new(addr).connect(target).await {
-            Ok(s) => Ok(s),
+            Ok(s) => {
+                let st = lock(&self.inner.state);
+                anyhow::ensure!(
+                    st.generation == generation
+                        && !st.bind_broken
+                        && st.child.is_some()
+                        && (!self.inner.supervised || st.verified),
+                    "engine retired during dial"
+                );
+                Ok(s)
+            }
             Err(e) => {
                 // Tunnel failure with a live child propagates untouched; a
                 // dead child gets exactly one transparent respawn+retry.
@@ -1307,14 +1829,18 @@ impl Outbound for ManagedEngine {
                 let port_dead = e
                     .downcast_ref::<mt_net::NetError>()
                     .is_some_and(|ne| matches!(ne, mt_net::NetError::ProxyUnreachable(_, _)));
-                if !port_dead && self.inner.child_alive() {
+                if !port_dead && self.inner.child_addr_if_alive(generation).is_some() {
                     return Err(e);
                 }
                 tracing::warn!(
-                    tag = self.inner.tag(),
+                    instance = self.inner.instance,
                     "engine port unreachable; forcing respawn"
                 );
-                self.inner.kill_and_clear();
+                self.inner.retire(generation);
+                if self.inner.supervised {
+                    self.inner.reprobe.notify_one();
+                    return Err(e);
+                }
                 let addr = self.ensure_alive().await?;
                 Socks5Outbound::new(addr).connect(target).await
             }
@@ -1322,25 +1848,44 @@ impl Outbound for ManagedEngine {
     }
 
     async fn probe(&self, target: &TargetAddr) -> anyhow::Result<Duration> {
-        let addr = self.ensure_alive().await?;
-        match payload_probe(addr, target).await {
-            Ok(d) => Ok(d),
-            Err(e) => {
+        let _dispatch = Dispatch(&self.inner);
+        for retry in [false, true] {
+            let (addr, generation) = self.ensure_slot().await?;
+            let result = payload_probe(addr, target).await;
+            if let Err(e) = &result {
                 let port_dead = e
                     .downcast_ref::<mt_net::NetError>()
                     .is_some_and(|ne| matches!(ne, mt_net::NetError::ProxyUnreachable(_, _)));
-                if !port_dead && self.inner.child_alive() {
-                    return Err(e);
+                if port_dead || self.inner.child_addr_if_alive(generation).is_none() {
+                    self.inner.retire(generation);
+                    if !retry {
+                        continue;
+                    }
+                    return result;
                 }
-                tracing::warn!(
-                    tag = self.inner.tag(),
-                    "engine port unreachable (probe); forcing respawn"
-                );
-                self.inner.kill_and_clear();
-                let addr = self.ensure_alive().await?;
-                payload_probe(addr, target).await
             }
+            let change = self.inner.source_status();
+            let mut st = lock(&self.inner.state);
+            anyhow::ensure!(
+                st.generation == generation && !st.bind_broken && st.child.is_some(),
+                "probe result belongs to a retired or invalid engine"
+            );
+            if let Some(reason) = change {
+                st.verified = false;
+                st.hint = Some(reason);
+                self.inner.reprobe.notify_one();
+                anyhow::bail!("{reason}");
+            }
+            st.verified = result.is_ok();
+            if st.verified {
+                st.attempts = 0;
+            }
+            st.hint = result
+                .is_err()
+                .then_some("Connection verification failed; checking remote endpoint");
+            return result;
         }
+        unreachable!("at most one transparent probe retry")
     }
 }
 
@@ -1351,50 +1896,26 @@ impl Outbound for ManagedEngine {
 /// as healthy, and the merge layer keeps spreading connections into a
 /// blackhole. The probe therefore requires PAYLOAD bytes through the
 /// tunnel: an HTTP HEAD request is written and at least one response byte
-/// must come back within [`PROBE_PAYLOAD_BUDGET`]. The merge-layer probe
+/// must come back within the payload deadline. The merge-layer probe
 /// budget (5 s) and the connect-flow budgets wrap this whole probe.
 async fn payload_probe(addr: SocketAddr, target: &TargetAddr) -> anyhow::Result<Duration> {
     let started = Instant::now();
     // Full SOCKS5 CONNECT (handshake included) → the stream to `target`.
-    let mut s = Socks5Outbound::new(addr).connect(target).await?;
-    let host = match &target.host {
-        Host::Domain(d) => d.clone(),
-        Host::Ip(ip) => ip.to_string(),
-    };
-    let host_header = if target.port == 80 {
-        host
-    } else {
-        format!("{host}:{}", target.port)
-    };
-    let request = format!("HEAD / HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n\r\n");
-    tokio::time::timeout(PROBE_PAYLOAD_BUDGET, async {
-        s.write_all(request.as_bytes())
-            .await
-            .map_err(|e| anyhow::anyhow!("payload probe write failed: {e}"))?;
-        let mut first = [0u8; 1];
-        let n = s
-            .read(&mut first)
-            .await
-            .map_err(|e| anyhow::anyhow!("payload probe read failed: {e}"))?;
-        anyhow::ensure!(
-            n > 0,
-            "payload probe: tunnel closed without a single response byte (handshake-only engine)"
-        );
-        Ok::<(), anyhow::Error>(())
-    })
-    .await
-    .map_err(|_| anyhow::anyhow!("payload probe budget expired ({PROBE_PAYLOAD_BUDGET:?})"))??;
+    let stream = Socks5Outbound::new(addr).connect(target).await?;
+    mt_net::verify_payload(stream, target).await?;
     Ok(started.elapsed())
 }
 
 impl Drop for ManagedEngine {
     fn drop(&mut self) {
-        // Manual flag FIRST: the death we cause is never "unexpected".
-        // kill() is synchronous (no runtime needed); the waiter thread
-        // reaps afterwards.
-        self.inner.kill_current();
+        let generation = lock(&self.inner.state).generation;
+        self.inner.retire(generation);
+        self.inner.dispatch();
     }
 }
+
+#[cfg(test)]
+mod replay;
 
 #[cfg(test)]
 mod tests {
@@ -1497,6 +2018,9 @@ mod tests {
 
     #[test]
     fn engine_stem_send_through_is_part_of_the_identity() {
+        // The local bind (send_through) IS part of the stem: concurrent engines
+        // on the same remote endpoint but different local binds (e.g. X01
+        // Ethernet+Wi-Fi) must get distinct config/log stems (see L7 note).
         let mut a = stem_spec("node", "203.0.113.10", 443, STEM_UUID);
         let b = stem_spec("node", "203.0.113.10", 443, STEM_UUID);
         a.send_through = Some("192.168.1.10".into());
@@ -1512,15 +2036,29 @@ mod tests {
         assert!(stem.starts_with("engine-eu-west-1-"));
     }
 
-    // --- S24 (issue #4): note_child_line trips bind_broken on the
-    // stale-bind signature and resets on ordinary chatter ---
+    // --- S24/E90 (issue #4): time-windowed bind-failure detector ---
+    // E90 historical replay (Dec 19 2026 extended Ethernet-4 log): 307
+    // bind errors, longest consecutive run = 2, median 13 interleaved
+    // ordinary lines. The pre-fix consecutive-reset detector NEVER trips
+    // on that ordering; the windowed detector trips at the 3rd distinct
+    // connection inside 30 s. Tests D01–D08 below pin both behaviors.
 
     const SIG: &str = "failed to dial: bind: The requested address is not valid in its context.";
 
+    /// Signature line carrying Xray's bracketed connection id.
+    fn sig_with_id(id: u64) -> String {
+        format!("2026/12/19 18:13:25.692982 [Info] [{id}] app/proxyman/outbound: failed to process outbound traffic > proxy/vless/outbound: failed to find an available destination > common/retry: [transport/internet/tcp: failed to dial to dest > dial tcp 192.168.0.2:0->203.0.113.1:443: bind: The requested address is not valid in its context.] > common/retry: all retry attempts failed")
+    }
+
+    const ACCEPTED: &str =
+        "2026/12/19 18:13:26.000000 [Info] [999] proxy/socks: connection accepted from 127.0.0.1";
+    const INFO_CHATTER: &str = "2026/12/19 18:13:26.100000 [Info] [998] proxy/socks: disconnect";
+
     /// One complete child line per call (the pump splits on newline).
     fn note_sig(state: &Arc<Mutex<LiveState>>, times: usize) {
-        for _ in 0..times {
-            note_child_line(state, SIG);
+        let first = lock(state).bind_failures.len();
+        for id in first..first + times {
+            note_child_line(state, &format!("[Info] [{id}] {SIG}"));
         }
     }
 
@@ -1531,19 +2069,115 @@ mod tests {
         assert!(!lock(&state).bind_broken, "below threshold");
         note_sig(&state, 1);
         let st = lock(&state);
-        assert!(st.bind_broken, "third consecutive signature trips");
-        assert_eq!(st.bind_fail_streak, BIND_FAIL_THRESHOLD);
+        assert!(st.bind_broken, "third distinct signature trips");
+        assert_eq!(st.bind_failures.len() as u32, BIND_FAIL_THRESHOLD);
     }
 
+    /// D02/D03 (E90 corrected semantics): ordinary output — including
+    /// local SOCKS `accepted` lines, which prove nothing about outbound
+    /// health — must NOT erase bind-failure evidence. (Pre-fix behavior
+    /// reset the streak here; that is the defect under repair.)
     #[test]
-    fn s24_ordinary_chatter_resets_the_streak() {
+    fn s24_ordinary_chatter_does_not_reset_evidence() {
         let state = Arc::new(Mutex::new(LiveState::default()));
         note_sig(&state, 2);
         note_child_line(&state, "connection accepted from 127.0.0.1");
+        note_child_line(&state, INFO_CHATTER);
         note_sig(&state, 1);
         let st = lock(&state);
-        assert!(!st.bind_broken, "interleaved chatter must reset the streak");
-        assert_eq!(st.bind_fail_streak, 1);
+        assert!(
+            st.bind_broken,
+            "interleaved chatter must not reset the accumulator"
+        );
+        assert_eq!(st.bind_failures.len() as u32, BIND_FAIL_THRESHOLD);
+    }
+
+    /// D05: historical ordering miniature — bind,bind,13x ordinary,
+    /// bind (longest consecutive run = 2, as in the real 307-error log).
+    /// Pre-fix detector: never trips. Corrected: trips on the 3rd
+    /// distinct connection within the window.
+    #[test]
+    fn e90_d05_historical_ordering_trips_windowed_detector() {
+        let state = Arc::new(Mutex::new(LiveState::default()));
+        let t0 = Instant::now();
+        note_child_line_at(&state, &sig_with_id(111), t0);
+        note_child_line_at(&state, &sig_with_id(222), t0 + Duration::from_secs(1));
+        for _ in 0..13 {
+            note_child_line_at(&state, ACCEPTED, t0 + Duration::from_secs(2));
+        }
+        assert!(
+            !lock(&state).bind_broken,
+            "two distinct failures: below threshold"
+        );
+        note_child_line_at(&state, &sig_with_id(333), t0 + Duration::from_secs(10));
+        assert!(
+            lock(&state).bind_broken,
+            "third distinct failure in window trips"
+        );
+    }
+
+    /// D07: repeated fragments of ONE logical connection count once.
+    #[test]
+    fn e90_d07_same_connection_counts_once() {
+        let state = Arc::new(Mutex::new(LiveState::default()));
+        let t0 = Instant::now();
+        for _ in 0..5 {
+            note_child_line_at(&state, &sig_with_id(424242), t0);
+        }
+        let st = lock(&state);
+        assert!(
+            !st.bind_broken,
+            "one connection must not trip recovery alone"
+        );
+        assert_eq!(st.bind_failures.len(), 1);
+    }
+
+    /// D08/window expiry: a lone historic failure followed by a long
+    /// healthy period decays away; it cannot combine with much later
+    /// failures to trip the detector.
+    #[test]
+    fn e90_d08_failures_expire_outside_window() {
+        let state = Arc::new(Mutex::new(LiveState::default()));
+        let t0 = Instant::now();
+        note_child_line_at(&state, &sig_with_id(1), t0);
+        let later = t0 + Duration::from_secs(BIND_FAIL_WINDOW_SECS + 10);
+        note_child_line_at(&state, &sig_with_id(2), later);
+        note_child_line_at(&state, &sig_with_id(3), later + Duration::from_secs(1));
+        assert!(
+            !lock(&state).bind_broken,
+            "expired failure must not count toward a later pair"
+        );
+        note_child_line_at(&state, &sig_with_id(4), later + Duration::from_secs(2));
+        assert!(
+            lock(&state).bind_broken,
+            "three fresh distinct failures trip"
+        );
+    }
+
+    /// D09/E90 review: retention is hard-capped at BIND_FAIL_MAX_RETAINED;
+    /// once full, the OLDEST distinct failure is evicted first (bounded
+    /// memory, newest evidence preserved).
+    #[test]
+    fn e90_d09_retention_cap_evicts_oldest() {
+        let state = Arc::new(Mutex::new(LiveState::default()));
+        let t0 = Instant::now();
+        let overflow = BIND_FAIL_MAX_RETAINED as u64 + 16;
+        for i in 0..overflow {
+            note_child_line_at(&state, &sig_with_id(7000 + i), t0);
+        }
+        let st = lock(&state);
+        assert!(st.bind_broken);
+        assert_eq!(st.bind_failures.len(), BIND_FAIL_MAX_RETAINED);
+        assert!(
+            st.bind_failures.iter().all(|(_, id)| id != "7000"),
+            "oldest distinct failure must be evicted first"
+        );
+        assert!(
+            st.bind_failures
+                .iter()
+                .any(|(_, id)| id == &format!("{}", 7000 + overflow - 1)),
+            "newest failure must be retained"
+        );
     }
 
     #[test]
@@ -1551,10 +2185,9 @@ mod tests {
         let state = Arc::new(Mutex::new(LiveState::default()));
         note_sig(&state, BIND_FAIL_THRESHOLD as usize);
         assert!(lock(&state).bind_broken);
-        // spawn_once resets both fields for the fresh cycle.
-        lock(&state).bind_fail_streak = 0;
-        lock(&state).bind_broken = false;
+        lock(&state).begin_generation();
         assert!(!lock(&state).bind_broken);
+        assert!(lock(&state).bind_failures.is_empty());
     }
 
     // --- E69 log rotation ---
@@ -1783,5 +2416,659 @@ mod tests {
         // The listener was dropped; the port must be bindable again.
         let s = std::net::TcpListener::bind(addr).unwrap();
         drop(s);
+    }
+
+    // --- Execution 89 Phase C: lifecycle event emission / failure
+    // classification (deterministic; no real xray, no interpreter needed) ---
+
+    use std::sync::Mutex;
+
+    use crate::EngineLocator;
+
+    const EV_UUID: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const EV_PBK: &str = "0123456789_-ABCDEFGHIJKLMNOPQRSTUVWXYZabcde";
+
+    fn ev_spec(tag: &str) -> EngineSpec {
+        EngineSpec {
+            tag: tag.into(),
+            endpoint: VlessRealityEndpoint {
+                address: "203.0.113.10".into(),
+                port: 443,
+                uuid: EV_UUID.into(),
+                sni: "tunnel.example.org".into(),
+                public_key: EV_PBK.into(),
+                short_id: "0123abcd".into(),
+                fingerprint: "chrome".into(),
+                spider_x: None,
+            },
+            send_through: None,
+            log_level: None,
+        }
+    }
+
+    /// Locator that resolves nothing; `with_command` overrides it.
+    struct NeverLocator;
+
+    #[async_trait::async_trait]
+    impl EngineLocator for NeverLocator {
+        fn locate(&self) -> Option<PathBuf> {
+            None
+        }
+        async fn ensure(&self) -> anyhow::Result<PathBuf> {
+            Err(anyhow::anyhow!("no engine available (test locator)"))
+        }
+    }
+
+    /// Tiny policy so the failing-spawn path reaches degradation fast.
+    fn ev_policy() -> EnginePolicy {
+        EnginePolicy {
+            max_respawns: 1,
+            backoff_base: Duration::from_millis(10),
+            backoff_cap: Duration::from_millis(50),
+            port_wait: Duration::from_millis(100),
+            log_max_bytes: 0,
+            log_retained: 1,
+            allow_loopback_bind: false,
+        }
+    }
+
+    fn ev_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "mt-engine-ev-{}-{}-{nanos}",
+            name,
+            std::process::id()
+        ));
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        dir
+    }
+
+    fn ev_engine(tag: &str, state: PathBuf, logs: PathBuf) -> ManagedEngine {
+        ManagedEngine::new(ev_spec(tag), Arc::new(NeverLocator), state, logs)
+            .with_command(EngineCommand {
+                program: "no-such-mt-engine-binary".into(),
+                args: vec![],
+            })
+            .with_policy(ev_policy())
+    }
+
+    type EventSink = Arc<dyn Fn(EngineEvent) + Send + Sync>;
+    type EventLog = Arc<Mutex<Vec<EngineEvent>>>;
+
+    /// Sink that records every lifecycle event into a shared vec.
+    fn capture() -> (EventSink, EventLog) {
+        let events: EventLog = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let handler: EventSink = Arc::new(move |e| sink.lock().unwrap().push(e));
+        (handler, events)
+    }
+
+    /// E90/Phase F: mock adapter-bind provider (simulated re-address).
+    struct MockBind(Arc<Mutex<Option<String>>>);
+
+    impl SendThroughSource for MockBind {
+        fn current_bind(&self) -> Option<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    /// E90/Phase F+H2: the adapter bind is re-resolved at EVERY spawn
+    /// cycle, so a tether/hotspot re-address heals at the next respawn
+    /// instead of blackholing a stale pin. An adapter that is gone or has
+    /// no IPv4 must DEFER the spawn (error) rather than dial unpinned.
+    #[tokio::test]
+    async fn e90_f2_bind_source_re_resolves_per_spawn_and_defers_when_absent() {
+        let d = ev_dir("bindrefresh");
+        let cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let (handler, events) = capture();
+        let engine = ManagedEngine::new(
+            ev_spec("t4"),
+            Arc::new(NeverLocator),
+            d.join("state"),
+            d.join("logs"),
+        )
+        .with_command(EngineCommand {
+            program: "no-such-mt-engine-binary".into(),
+            args: vec![],
+        })
+        .with_policy(ev_policy())
+        .with_bind_source(Arc::new(MockBind(cell.clone())))
+        .with_event_handler(handler);
+
+        // Adapter present with IPv4: refresh pins it.
+        *cell.lock().unwrap() = Some("192.168.0.2".into());
+        engine.inner.refresh_bind().expect("refresh with address");
+        assert_eq!(
+            engine.inner.effective_spec().send_through.as_deref(),
+            Some("192.168.0.2")
+        );
+
+        // Re-address (hotspot switch): the next spawn cycle re-resolves.
+        *cell.lock().unwrap() = Some("192.168.0.9".into());
+        engine
+            .inner
+            .refresh_bind()
+            .expect("refresh after re-address");
+        assert_eq!(
+            engine.inner.effective_spec().send_through.as_deref(),
+            Some("192.168.0.9"),
+            "stale pin must not survive a re-address"
+        );
+
+        // Adapter vanished / IPv4-less: spawn is DEFERRED, never unpinned.
+        *cell.lock().unwrap() = None;
+        let res = engine.ensure_alive().await;
+        assert!(res.is_err(), "missing adapter must defer the spawn");
+        let ev = events.lock().unwrap().clone();
+        assert!(
+            !ev.iter()
+                .any(|e| matches!(e, EngineEvent::ProcessCreated { .. })),
+            "no child may be spawned while the adapter is unusable: {ev:?}"
+        );
+        assert!(
+            !ev.iter()
+                .any(|e| matches!(e, EngineEvent::StartRequested { .. })),
+            "a deferred spawn must not log an unpaired StartRequested: {ev:?}"
+        );
+        assert_eq!(
+            engine.inner.effective_spec().send_through.as_deref(),
+            Some("192.168.0.9"),
+            "deferred spawn keeps the last known bind (no unpinned dial)"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn start_failed_is_classified_as_spawn_syscall() {
+        let d = ev_dir("syscall");
+        let (handler, events) = capture();
+        let engine = ev_engine("t1", d.join("state"), d.join("logs")).with_event_handler(handler);
+        let res = engine.ensure_alive().await;
+        assert!(res.is_err(), "spawn of missing binary must fail");
+        let ev = events.lock().unwrap().clone();
+        let requested: Vec<_> = ev
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::StartRequested { .. }))
+            .collect();
+        let failed: Vec<_> = ev
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    EngineEvent::StartFailed {
+                        reason: StartFailReason::SpawnSyscall,
+                        ..
+                    }
+                )
+            })
+            .collect();
+        let started: Vec<_> = ev
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::Started { .. }))
+            .collect();
+        assert_eq!(requested.len(), 1, "exactly one start request");
+        assert_eq!(failed.len(), 1, "exactly one spawn-syscall failure");
+        assert_eq!(started.len(), 0, "no started event for a failed spawn");
+    }
+
+    #[tokio::test]
+    async fn budget_exhaustion_emits_degraded_then_stops_requesting() {
+        let d = ev_dir("degraded");
+        let (handler, events) = capture();
+        let engine = ev_engine("t2", d.join("state"), d.join("logs")).with_event_handler(handler);
+        // max_respawns = 1: one failing attempt, then Degraded.
+        let res = engine.ensure_alive().await;
+        assert!(res.is_err());
+        let ev = events.lock().unwrap().clone();
+        let degraded: Vec<_> = ev
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::Degraded { attempts: 1, .. }))
+            .collect();
+        assert_eq!(
+            degraded.len(),
+            1,
+            "exactly one Degraded event with 1 attempt"
+        );
+        // A second call must hit the early degraded return and emit nothing new.
+        let before = events.lock().unwrap().len();
+        let res2 = engine.ensure_alive().await;
+        assert!(res2.is_err());
+        let after = events.lock().unwrap().len();
+        assert_eq!(before, after, "degraded engine must not request new starts");
+        let requested_total: usize = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::StartRequested { .. }))
+            .count();
+        assert_eq!(
+            requested_total, 1,
+            "only one StartRequested across both calls"
+        );
+    }
+
+    /// H1 (E90): immediate-exit child fixture — the test binary itself as
+    /// a harmless disposable child exits before any port comes up; the
+    /// failure must classify as ChildDiedBeforePort (not SpawnSyscall).
+    #[tokio::test]
+    async fn immediate_exit_child_classified_child_died_before_port() {
+        let d = ev_dir("imexit");
+        let (handler, events) = capture();
+        let engine = ManagedEngine::new(
+            ev_spec("t3"),
+            Arc::new(NeverLocator),
+            d.join("state"),
+            d.join("logs"),
+        )
+        .with_command(EngineCommand {
+            program: std::env::current_exe().unwrap_or_else(|_| "no-such".into()),
+            args: vec!["--e90-child-nonexistent-filter".into()],
+        })
+        // Realistic port budget: the disposable child's own startup takes
+        // longer than the 100ms failing-spawn policy; with a production-
+        // scale budget its exit is observed before the deadline.
+        .with_policy(EnginePolicy {
+            port_wait: Duration::from_secs(10),
+            ..ev_policy()
+        })
+        .with_event_handler(handler);
+        let res = engine.ensure_alive().await;
+        assert!(res.is_err(), "immediate-exit child must fail to start");
+        let ev = events.lock().unwrap().clone();
+        let created = ev
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::ProcessCreated { .. }))
+            .count();
+        let died_before = ev
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    EngineEvent::StartFailed {
+                        reason: StartFailReason::ChildDiedBeforePort,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert!(
+            created >= 1,
+            "process creation must be observed, got {created}"
+        );
+        assert_eq!(
+            created,
+            ev.iter()
+                .filter(|e| matches!(e, EngineEvent::Stopped { manual: false, .. }))
+                .count()
+        );
+        assert_eq!(
+            created,
+            ev.iter()
+                .filter(|e| matches!(e, EngineEvent::StartFailed { .. }))
+                .count()
+        );
+        assert!(
+            died_before >= 1,
+            "immediate exit must classify ChildDiedBeforePort, events: {ev:?}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn injected_job_failure_is_typed_and_reaped_once() {
+        let d = ev_dir("job");
+        let (handler, events) = capture();
+        let mut engine = ev_engine("job", d.join("state"), d.join("logs"))
+            .with_command(EngineCommand {
+                program: std::env::current_exe().unwrap(),
+                args: vec!["--unknown-fixture-flag".into()],
+            })
+            .with_event_handler(handler);
+        Arc::get_mut(&mut engine.inner).unwrap().reject_job = true;
+        engine.ensure_alive().await.unwrap_err();
+        drop(engine);
+        assert!(matches!(
+            lock(&events).as_slice(),
+            [
+                EngineEvent::StartRequested { .. },
+                EngineEvent::ProcessCreated { .. },
+                EngineEvent::Stopped { manual: true, .. },
+                EngineEvent::StartFailed {
+                    reason: StartFailReason::JobSetup,
+                    ..
+                },
+                EngineEvent::Degraded { .. },
+            ]
+        ));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Harmless process for tests that deliberately delay readiness.
+    #[test]
+    fn waiting_child() {
+        if std::env::args_os()
+            .last()
+            .is_some_and(|arg| Path::new(&arg).extension().is_some_and(|e| e == "json"))
+        {
+            std::thread::park_timeout(Duration::from_secs(20));
+        }
+    }
+
+    fn waiting_command() -> EngineCommand {
+        EngineCommand {
+            program: std::env::current_exe().unwrap(),
+            args: vec![
+                "--exact".into(),
+                "engine::tests::waiting_child".into(),
+                "--".into(),
+            ],
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_during_port_wait_stops_and_reaps_created_child_once() {
+        let d = ev_dir("port-cancel");
+        let (handler, events) = capture();
+        let engine = ev_engine("cancel", d.join("state"), d.join("logs"))
+            .with_command(waiting_command())
+            .with_policy(EnginePolicy::default())
+            .with_event_handler(handler);
+        {
+            let start = engine.ensure_alive();
+            tokio::pin!(start);
+            tokio::select! {
+                result = &mut start => panic!("pending child unexpectedly finished: {result:?}"),
+                _ = tokio::time::sleep(Duration::from_millis(150)) => {}
+            }
+            assert!(lock(&engine.inner.state).child.is_some());
+        }
+        assert!(lock(&engine.inner.state).child.is_none());
+        drop(engine);
+        let ev = lock(&events);
+        assert_eq!(
+            ev.iter()
+                .filter(|e| matches!(e, EngineEvent::Stopped { manual: true, .. }))
+                .count(),
+            1
+        );
+        assert!(matches!(
+            ev.last(),
+            Some(EngineEvent::StartFailed {
+                reason: StartFailReason::Cancelled,
+                ..
+            })
+        ));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn observation_between_inspection_and_retirement_does_not_rearm() {
+        let d = ev_dir("overlap");
+        let (handler, events) = capture();
+        let engine = ev_engine("overlap", d.join("s"), d.join("l")).with_event_handler(handler);
+        let inner = &engine.inner;
+        let weak = Arc::downgrade(inner);
+        let publish = || {
+            let cmd = waiting_command();
+            let child = Command::new(cmd.program)
+                .args(cmd.args)
+                .arg("synthetic.json")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut st = lock(&inner.state);
+            let generation = st.begin_generation();
+            st.child = Some(child);
+            st.socks_addr = Some("127.0.0.1:0".parse().unwrap());
+            generation
+        };
+        let old = publish();
+        for _ in 0..5 {
+            observe_output(&weak, old, SIG.as_bytes());
+            observe_output(&weak, old, sig_with_id(1).as_bytes());
+        }
+        assert_eq!(inner.inspect_slot(None), (old, false));
+        for n in [2, 3] {
+            observe_output(&weak, old, sig_with_id(n).as_bytes());
+        }
+        assert_eq!(inner.inspect_slot(None), (old, true));
+        observe_output(&weak, old, sig_with_id(4).as_bytes());
+        inner.retire(old);
+        let current = publish();
+        waiter_loop(weak.clone(), old);
+        inner.retire(old);
+        for n in 5..10 {
+            observe_output(&weak, old, sig_with_id(n).as_bytes());
+        }
+        assert_eq!(inner.inspect_slot(None), (current, false));
+        assert!(inner.child_addr_if_alive(current).is_some());
+        assert!(lock(&inner.state).bind_failures.is_empty());
+        inner.dispatch();
+        assert!(matches!(
+            lock(&events).as_slice(),
+            [
+                EngineEvent::BindBroken { .. },
+                EngineEvent::Stopped { manual: true, .. }
+            ]
+        ));
+        drop(engine);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test]
+    async fn cancelled_provisioning_delivers_one_terminal_event_outside_locks() {
+        struct Offline;
+        #[async_trait::async_trait]
+        impl EngineLocator for Offline {
+            fn locate(&self) -> Option<PathBuf> {
+                None
+            }
+            async fn ensure(&self) -> anyhow::Result<PathBuf> {
+                std::future::pending().await
+            }
+        }
+        let d = ev_dir("cancel");
+        let owner = Arc::new(Mutex::new(Weak::<EngineInner>::new()));
+        let reference = owner.clone();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let engine = ManagedEngine::new(
+            ev_spec("cancel"),
+            Arc::new(Offline),
+            d.join("s"),
+            d.join("l"),
+        )
+        .with_lifecycle_handler(Arc::new(move |obs| {
+            let inner = lock(&reference).upgrade().unwrap();
+            assert!(inner.state.try_lock().is_ok());
+            assert!(inner.spawn_lock.try_lock().is_ok());
+            inner.dispatch();
+            lock(&seen).push(obs);
+        }));
+        *lock(&owner) = Arc::downgrade(&engine.inner);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), engine.ensure_alive())
+                .await
+                .is_err()
+        );
+        let events = lock(&events);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].instance, events[1].instance);
+        assert_eq!(events[0].generation, events[1].generation);
+        assert!(matches!(
+            events[0].event,
+            EngineEvent::StartRequested { .. }
+        ));
+        assert!(matches!(
+            events[1].event,
+            EngineEvent::StartFailed {
+                reason: StartFailReason::Cancelled,
+                ..
+            }
+        ));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// E97: a panicking lifecycle handler must not poison the outbox.
+    /// E96 review hardening observation: `dispatch` left `dispatching`
+    /// set on unwind, so every later dispatch blocked forever.
+    #[test]
+    fn panicking_handler_does_not_poison_dispatch() {
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+        let d = ev_dir("dispatch-panic");
+        let first = Arc::new(AtomicBool::new(true));
+        let flag = first.clone();
+        let engine = ManagedEngine::new(
+            ev_spec("dispatch-panic"),
+            Arc::new(NeverLocator),
+            d.join("s"),
+            d.join("l"),
+        )
+        .with_lifecycle_handler(Arc::new(move |_obs| {
+            if flag.swap(false, AtomicOrdering::SeqCst) {
+                panic!("injected handler panic");
+            }
+        }));
+        let inner = Arc::clone(&engine.inner);
+        inner.record(
+            1,
+            EngineEvent::Started {
+                tag: "t".into(),
+                port: 1,
+            },
+        );
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.dispatch()));
+        assert!(panicked.is_err(), "the injected panic must propagate");
+        let waiter = Arc::clone(&engine.inner);
+        let handle = std::thread::spawn(move || waiter.dispatch());
+        std::thread::sleep(Duration::from_millis(500));
+        let stuck = !handle.is_finished();
+        if stuck {
+            // Release the waiter so the test can finish; without a fix this
+            // is the reproduced deadlock.
+            let mut out = lock(&engine.inner.outbox);
+            out.dispatching = false;
+            out.dispatcher = None;
+            engine.inner.dispatch_done.notify_all();
+        }
+        handle.join().unwrap();
+        let _ = std::fs::remove_dir_all(d);
+        assert!(
+            !stuck,
+            "a second dispatch blocked forever after a handler panic"
+        );
+    }
+
+    /// E98: the E97 `DispatchReset` must release ALL drain waiters, not one.
+    #[test]
+    fn panicking_handler_releases_all_waiters() {
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+        let d = ev_dir("dispatch-panic-waiters");
+        let first = Arc::new(AtomicBool::new(true));
+        let flag = first.clone();
+        let engine = ManagedEngine::new(
+            ev_spec("dispatch-panic-waiters"),
+            Arc::new(NeverLocator),
+            d.join("s"),
+            d.join("l"),
+        )
+        .with_lifecycle_handler(Arc::new(move |_obs| {
+            if flag.swap(false, AtomicOrdering::SeqCst) {
+                panic!("injected handler panic");
+            }
+        }));
+        let inner = Arc::clone(&engine.inner);
+        inner.record(
+            1,
+            EngineEvent::Started {
+                tag: "t".into(),
+                port: 1,
+            },
+        );
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.dispatch()));
+        assert!(panicked.is_err(), "the injected panic must propagate");
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let waiter = Arc::clone(&engine.inner);
+            handles.push(std::thread::spawn(move || waiter.dispatch()));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let stuck = handles.iter().any(|h| !h.is_finished());
+        if stuck {
+            let mut out = lock(&engine.inner.outbox);
+            out.dispatching = false;
+            out.dispatcher = None;
+            engine.inner.dispatch_done.notify_all();
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(d);
+        assert!(
+            !stuck,
+            "all waiting dispatchers must be released after a handler panic"
+        );
+    }
+
+    #[test]
+    fn operation_context_distinguishes_start_failures_from_untrusted_text() {
+        for reason in [
+            StartFailReason::Provisioning,
+            StartFailReason::OutputPipe,
+            StartFailReason::JobSetup,
+            StartFailReason::PortNotUp,
+        ] {
+            let error = anyhow::anyhow!("spawn failed").context(reason);
+            assert_eq!(classify_start_error(&error), reason);
+        }
+        assert_eq!(
+            classify_start_error(&anyhow::anyhow!("spawn failed")),
+            StartFailReason::LocalSetup
+        );
+    }
+
+    /// H4 (E90): 100 deterministic detector recovery cycles. Each cycle:
+    /// the same state is reset with the production generation transition,
+    /// three distinct bind failures interleaved with ordinary accepted
+    /// output trip `bind_broken`, then spawn-reset clears it. Asserts no
+    /// unbounded accumulation and no cross-cycle leakage. (Mocked/engine-
+    /// level verification — NOT real Windows system-proxy verification;
+    /// proxy protection itself is covered by real_service mock-backend
+    /// tests, see E90 checkpoint inventory.)
+    #[test]
+    fn e90_h4_hundred_detector_cycles() {
+        let state = Arc::new(Mutex::new(LiveState::default()));
+        for cycle in 0..100u64 {
+            let t0 = Instant::now();
+            let base = cycle * 10;
+            note_child_line_at(&state, &sig_with_id(base + 1), t0);
+            note_child_line_at(&state, ACCEPTED, t0);
+            note_child_line_at(&state, &sig_with_id(base + 2), t0 + Duration::from_secs(5));
+            note_child_line_at(&state, INFO_CHATTER, t0 + Duration::from_secs(5));
+            assert!(
+                !lock(&state).bind_broken,
+                "cycle {cycle}: two distinct failures must not trip"
+            );
+            note_child_line_at(&state, &sig_with_id(base + 3), t0 + Duration::from_secs(9));
+            {
+                let st = lock(&state);
+                assert!(
+                    st.bind_broken,
+                    "cycle {cycle}: third distinct failure trips"
+                );
+                assert!(st.bind_failures.len() <= BIND_FAIL_MAX_RETAINED);
+            }
+            assert_eq!(lock(&state).begin_generation(), cycle + 1);
+            assert!(
+                !lock(&state).bind_broken,
+                "cycle {cycle}: reset between cycles"
+            );
+        }
     }
 }

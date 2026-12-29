@@ -27,6 +27,39 @@ use crate::theme::{
 use crate::util;
 use crate::Element;
 
+#[test]
+fn traffic_roles_follow_the_seed() {
+    for seed in [0xff227766, 0xff881133] {
+        for dark in [true, false] {
+            let scheme = mt_m3::M3Palette::from_seed(seed).scheme(dark);
+            assert_eq!(traffic(scheme).down, scheme.primary);
+            assert_eq!(traffic(scheme).up, scheme.tertiary);
+        }
+    }
+}
+struct TrafficColors {
+    down: mt_m3::M3Color,
+    up: mt_m3::M3Color,
+}
+fn traffic(s: mt_m3::M3Scheme) -> TrafficColors {
+    TrafficColors {
+        down: s.primary,
+        up: s.tertiary,
+    }
+}
+fn compact(app: &App) -> bool {
+    app.window_size
+        .is_some_and(|z| z.width < 1000.0 || z.height < 680.0)
+}
+fn gutter(app: &App) -> u16 {
+    match app.window_size.map_or(1080, |z| z.width as u32) {
+        0..=999 => 12,
+        1000..=1499 => 24,
+        1500..=1999 => 36,
+        _ => 48,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // UI-07: Empty states
 // ---------------------------------------------------------------------------
@@ -113,40 +146,40 @@ pub mod empty_states {
 
     /// No adapters configured (Status screen - compact version).
     pub fn no_adapters_status() -> EmptyStateConfig {
-        EmptyStateConfig::no_items("🔌", "No adapters configured")
+        EmptyStateConfig::no_items("○", "No adapters configured")
             .with_hint("Add an adapter in the Adapters screen to begin tunneling")
     }
 
     /// No adapters configured (Adapters screen - full version).
     pub fn no_adapters() -> EmptyStateConfig {
-        EmptyStateConfig::no_items("🔌", "No adapters configured")
+        EmptyStateConfig::no_items("○", "No adapters configured")
             .with_hint("Add an adapter to start routing traffic through tunnels")
             .with_action("Add adapter", Message::Screen(Screen::Adapters))
     }
 
     /// No servers configured (Servers screen).
     pub fn no_servers() -> EmptyStateConfig {
-        EmptyStateConfig::no_items("🌐", "No servers yet")
+        EmptyStateConfig::no_items("○", "No servers yet")
             .with_hint("Paste a share link or import a config to add a server")
             .with_action("Add server", Message::Screen(Screen::Servers))
     }
 
     /// No routing rules configured (Routing screen).
     pub fn no_rules() -> EmptyStateConfig {
-        EmptyStateConfig::no_items("📋", "No routing rules")
+        EmptyStateConfig::no_items("○", "No routing rules")
             .with_hint("All traffic falls through to the default action")
             .with_action("Add rule", Message::Screen(Screen::Routing))
     }
 
     /// No log events (Logs screen).
     pub fn no_logs() -> EmptyStateConfig {
-        EmptyStateConfig::no_items("📝", "Waiting for events")
+        EmptyStateConfig::no_items("○", "Waiting for events")
             .with_hint("Log entries will appear here as tunnels connect and traffic flows")
     }
 
     /// No log events matching filter (Logs screen).
     pub fn no_logs_filtered() -> EmptyStateConfig {
-        EmptyStateConfig::no_items("🔍", "No matching log lines")
+        EmptyStateConfig::no_items("○", "No matching log lines")
             .with_hint("Adjust the log level filter to see more entries")
     }
 }
@@ -174,7 +207,14 @@ pub fn titlebar(app: &App) -> Element<'_> {
         .color(s.on_surface_variant);
     // S17: the release version rides next to the name — the same number
     // the release zip carries (workspace-inherited CARGO_PKG_VERSION).
-    let version = metadata_text(app, format!("v{}", crate::app::app_version()));
+    let version = metadata_text(
+        app,
+        if compact(app) {
+            String::new()
+        } else {
+            format!("v{}", crate::app::app_version())
+        },
+    );
     let identity = row![logo, title]
         .spacing(10)
         .align_y(iced::Alignment::Center);
@@ -183,25 +223,53 @@ pub fn titlebar(app: &App) -> Element<'_> {
         .align_y(iced::Alignment::Center);
     // S17: live global rates on the strip's right, just before the window
     // controls — the same 1 s throughput sample the tray tooltip reports
-    // (down in tertiary, up in primary; zeros before the first sample).
+    // (down in primary, up in tertiary; zeros before the first sample).
     let (up_bps, down_bps) = app.throughput.unwrap_or((0, 0));
     let speeds = row![
         text(format!("↓ {}", util::fmt_bps(down_bps)))
             .size(ts.label_m.size)
-            .color(s.tertiary),
+            .color(traffic(s).down),
         text(format!("↑ {}", util::fmt_bps(up_bps)))
             .size(ts.label_m.size)
-            .color(s.primary),
+            .color(traffic(s).up),
     ]
-    .spacing(10)
+    .spacing(if compact(app) { 6.0 } else { 10.0 })
     .align_y(iced::Alignment::Center);
+    // E85: ONE row (identity · spacer · speeds · controls) inside the
+    // drag area. The previous two-row structure (a Fill-width drag area
+    // beside a fixed controls row) measured the Fill segment at full
+    // window width and pushed the controls — and, via the root column,
+    // every screen beneath — off the right edge. Buttons still capture
+    // their own presses first (child-before-parent, as the title menu
+    // overlay relies on), so control clicks never start a drag.
+    let ctl_pad = if compact(app) { 10.0 } else { 14.0 };
+    let make_ctl = |label: &str, msg: Message| {
+        button(text(label.to_string()).size(ts.headline_s.size))
+            .style(t3::text_button(s))
+            .padding(Padding::new(0.0).left(ctl_pad).right(ctl_pad))
+            .height(Length::Fill)
+            .on_press(msg)
+    };
+    let max_glyph = if app.window_maximized { "▣" } else { "□" };
+    let controls = row![
+        make_ctl("—", Message::TitleMinimize),
+        make_ctl(max_glyph, Message::TitleMaximize),
+        make_ctl("×", Message::TitleClose),
+    ]
+    .height(Length::Fill);
     // The whole strip (minus the buttons — inner widgets capture first)
     // drags the window; a fast second press maximizes; a RIGHT press
     // opens the window menu (S16). The speeds cluster is plain text —
     // it drags like the rest of the strip.
-    let strip = row![identity, horizontal_space().width(Length::Fill), speeds,]
-        .align_y(iced::Alignment::Center)
-        .width(Length::Fill);
+    let strip = row![
+        identity,
+        horizontal_space().width(Length::Fill),
+        speeds,
+        controls,
+    ]
+    .align_y(iced::Alignment::Center)
+    .width(Length::Fill)
+    .height(Length::Fill);
     let drag = mouse_area(
         container(strip)
             .width(Length::Fill)
@@ -214,21 +282,7 @@ pub fn titlebar(app: &App) -> Element<'_> {
     )
     .on_press(Message::TitleDrag)
     .on_right_press(Message::TitleContext);
-    let make_ctl = |label: &str, msg: Message| {
-        button(text(label.to_string()).size(ts.headline_s.size))
-            .style(t3::text_button(s))
-            .padding(Padding::new(0.0).left(14.0).right(14.0))
-            .height(Length::Fill)
-            .on_press(msg)
-    };
-    let max_glyph = if app.window_maximized { "▣" } else { "□" };
-    let controls = row![
-        make_ctl("—", Message::TitleMinimize),
-        make_ctl(max_glyph, Message::TitleMaximize),
-        make_ctl("×", Message::TitleClose),
-    ]
-    .height(Length::Fill);
-    container(row![drag, controls].height(Length::Fill))
+    container(drag)
         .height(Length::Fixed(40.0))
         .width(Length::Fill)
         .into()
@@ -349,14 +403,14 @@ pub fn nav_rail(app: &App) -> Element<'_> {
         let active = app.screen == scr;
         let btn = button(text(scr.label()).size(ts.label_m.size))
             .style(t3::rail_button(active, s))
-            .padding(Padding::new(10.0).left(18.0).right(18.0))
-            .width(Length::Fixed(96.0))
+            .padding(Padding::new(10.0).left(8.0).right(8.0))
+            .width(Length::Fixed(if compact(app) { 82.0 } else { 96.0 }))
             .on_press(Message::Screen(scr));
         rail = rail.push(btn);
     }
     container(rail)
         .style(t3::card(s, s.surface_container_low))
-        .width(Length::Fixed(120.0))
+        .width(Length::Fixed(if compact(app) { 104.0 } else { 120.0 }))
         .height(Length::Fill)
         .into()
 }
@@ -371,14 +425,12 @@ fn scaffold_fixed<'a>(app: &'a App, title: &'a str, body: Element<'a>) -> Elemen
         .width(Length::Fill)
         .height(Length::Fill);
     let content = container(inner)
-        .padding(24)
+        .padding(gutter(app))
         .width(Length::Fill)
-        .height(Length::Fill)
-        .max_width(980);
+        .height(Length::Fill);
     container(content)
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_x(iced::Alignment::Center)
         .into()
 }
 
@@ -387,17 +439,10 @@ fn scaffold<'a>(app: &'a App, title: &'a str, body: Element<'a>) -> Element<'a> 
     let inner = column![screen_title(app, title), body,]
         .spacing(16)
         .width(Length::Fill);
-    let content = container(inner)
-        .padding(24)
+    let content = container(inner).padding(gutter(app)).width(Length::Fill);
+    let viewport = scrollable(container(content).width(Length::Fill))
         .width(Length::Fill)
-        .max_width(980);
-    let viewport = scrollable(
-        container(content)
-            .width(Length::Fill)
-            .align_x(iced::Alignment::Center),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill);
+        .height(Length::Fill);
     #[cfg(feature = "mock")]
     let viewport = if app.flags.mock_diagnostics && app.screen == Screen::Settings {
         viewport.on_scroll(|view| Message::MockSettingsScrolled(view.absolute_offset().y))
@@ -476,7 +521,7 @@ pub(crate) fn status_empty_state(
             status.state == ServiceState::Disconnected && status.links.is_empty()
         }))
     .then(|| {
-        EmptyStateConfig::no_items("⊘", "No network adapters available")
+        EmptyStateConfig::no_items("○", "No network adapters available")
             .with_hint("Connect a network adapter, then open Adapters to refresh the list.")
             .with_action("Open Adapters", Message::Screen(Screen::Adapters))
     })
@@ -562,7 +607,11 @@ fn compression_direction_column<'a>(
         100.0 * saved as f64 / d.original_bytes as f64
     };
     column![
-        metadata_text(app, title),
+        metadata_text(app, title).color(if title == "Upload" {
+            traffic(app.theme.scheme).up
+        } else {
+            traffic(app.theme.scheme).down
+        }),
         secondary_text(
             app,
             format!(
@@ -607,8 +656,13 @@ fn compression_direction_column<'a>(
 /// frame (S13: the old inner-scrollable bottom card capped the visible
 /// adapter rows at the space left after three stacked cards).
 pub fn status(app: &App) -> Element<'_> {
+    use mt_service::RecoveryPhase;
+
     let s = app.theme.scheme;
-    if let Some(config) = status_empty_state(app, app.status.as_ref()) {
+    let recovery = app.status.as_ref().map(|snapshot| &snapshot.recovery);
+    if let Some(config) = status_empty_state(app, app.status.as_ref())
+        .filter(|_| recovery.is_none_or(|view| view.phase == RecoveryPhase::Idle))
+    {
         let card = container(empty_state(app, config))
             .style(t3::card(s, s.surface_container_low))
             .width(Length::Fill)
@@ -622,6 +676,25 @@ pub fn status(app: &App) -> Element<'_> {
     let ts = app.theme.ts;
 
     let (state, state_bg, state_fg) = match app.status.as_ref().map(|x| x.state) {
+        Some(ServiceState::Connected)
+            if app.status.as_ref().is_some_and(|view| {
+                !view.links.is_empty() && view.links.iter().all(|link| !link.ok)
+            }) =>
+        {
+            (
+                "Recovering links",
+                s.secondary_container,
+                s.on_secondary_container,
+            )
+        }
+        Some(ServiceState::Connected)
+            if app
+                .status
+                .as_ref()
+                .is_some_and(|view| view.links.iter().any(|link| !link.ok)) =>
+        {
+            ("Degraded", s.secondary_container, s.on_secondary_container)
+        }
         Some(ServiceState::Connected) => ("Connected", s.primary_container, s.on_primary_container),
         Some(ServiceState::Connecting) => (
             "Connecting…",
@@ -681,6 +754,18 @@ pub fn status(app: &App) -> Element<'_> {
         Some(ServiceState::Connecting) => "cancel connection",
         _ => "connect",
     };
+    // E85 responsive frame: below 1100 logical px the graph stacks under
+    // the controls instead of squeezing beside them. Widths stay
+    // layout-driven (Fill) so this adapts to the real layout viewport at
+    // any DPI/scale factor; the parent chain (root row, scaffolds, head
+    // column) is all explicitly Fill-bounded.
+    let win_w = app.window_size.map_or(1080.0, |z| z.width);
+    let narrow_frame = win_w < 1100.0;
+    let left_w = if narrow_frame {
+        Length::Fill
+    } else {
+        Length::Fixed(STATUS_FRAME_LEFT_WIDTH)
+    };
     let mut left_col = column![
         metadata_text(app, "Tunnel state"),
         text(state).size(ts.headline_m.size).color(state_fg),
@@ -694,7 +779,7 @@ pub fn status(app: &App) -> Element<'_> {
             .style(t3::switch(s)),
     ]
     .spacing(6)
-    .width(Length::Fixed(STATUS_FRAME_LEFT_WIDTH));
+    .width(left_w);
     if !picker_label.is_empty() {
         left_col = left_col.push(secondary_text(app, picker_label.as_str()));
     }
@@ -704,10 +789,10 @@ pub fn status(app: &App) -> Element<'_> {
     let graph = RateGraph {
         samples: app.rate_history.iter().copied().collect(),
         style: RateGraphStyle {
-            down_stroke: t3::col(s.primary),
-            down_fill: translucent(t3::col(s.primary), 0.30),
-            up_stroke: t3::col(s.tertiary),
-            up_fill: translucent(t3::col(s.tertiary), 0.30),
+            down_stroke: t3::col(traffic(s).down),
+            down_fill: translucent(t3::col(traffic(s).down), 0.30),
+            up_stroke: t3::col(traffic(s).up),
+            up_fill: translucent(t3::col(traffic(s).up), 0.30),
             grid: translucent(t3::col(s.on_surface_variant), 0.35),
             label: t3::col(s.on_surface_variant),
         },
@@ -738,7 +823,11 @@ pub fn status(app: &App) -> Element<'_> {
         .padding(8)
         .style(t3::card(s, s.surface_container_lowest))
         .width(Length::Fill)
-        .height(Length::Fixed(STATUS_GRAPH_HEIGHT));
+        .height(Length::Fixed(
+            app.window_size.map_or(STATUS_GRAPH_HEIGHT, |z| {
+                (z.height / 3.0).clamp(170.0, 420.0)
+            }),
+        ));
     let _ = util::fmt_bps; // rate labels live in graph.rs; kept for chips/tests
 
     // --- merged exit & speed panel (S21 ask p; S22 two-column split) ---------
@@ -907,9 +996,9 @@ pub fn status(app: &App) -> Element<'_> {
                 speed_out = speed_out
                     .push(
                         row![
-                            text(format!("{:.1} Mbps", info.mbps))
+                            text(format!("↓ {:.1} Mbps", info.mbps))
                                 .size(ts.headline_s.size)
-                                .color(s.on_surface),
+                                .color(traffic(s).down),
                             horizontal_space().width(Length::Fill),
                             route,
                         ]
@@ -983,7 +1072,7 @@ pub fn status(app: &App) -> Element<'_> {
                             row![
                                 text(format!("↑ {:.1} Mbps", info.mbps))
                                     .size(ts.headline_s.size)
-                                    .color(s.on_surface),
+                                    .color(traffic(s).up),
                                 horizontal_space().width(Length::Fill),
                                 route,
                             ]
@@ -1121,6 +1210,20 @@ pub fn status(app: &App) -> Element<'_> {
                         s.on_error_container,
                     ));
                 }
+                // E91 Phase H: a down link explains itself (typed engine
+                // hint) instead of failing silently; healthy links and
+                // the aggregate Degraded state stay unchanged.
+                if !l.ok {
+                    let explanation = l
+                        .hint
+                        .as_deref()
+                        .unwrap_or("Link down — automatic recovery in progress");
+                    link_details = link_details.push(
+                        text(explanation.to_string())
+                            .size(ts.body_s.size)
+                            .color(s.error),
+                    );
+                }
                 link_details = link_details.push(measurements).push(traffic);
                 let link_card = container(link_details)
                     .padding(14)
@@ -1193,24 +1296,80 @@ pub fn status(app: &App) -> Element<'_> {
     let _ = RATE_HISTORY_LEN; // (documented window; the App enforces it)
 
     // --- the connection frame: left column + graph side by side -------
-    let frame = container(row![left_col, graph_panel].spacing(12))
+    // (stacked under the controls on narrow windows — see narrow_frame)
+    let frame_content: Element<'_> = if narrow_frame {
+        column![left_col, graph_panel]
+            .spacing(12)
+            .width(Length::Fill)
+            .into()
+    } else {
+        row![left_col, graph_panel]
+            .spacing(12)
+            .width(Length::Fill)
+            .into()
+    };
+    let frame = container(frame_content)
         .style(t3::card(s, state_bg))
         .padding(20)
         .width(Length::Fill);
 
     // --- ONE page scrollable below the frame (S13) ---------------------
     let mut below = column![].spacing(12).width(Length::Fill);
+    if let Some(view) = recovery.filter(|view| view.phase != RecoveryPhase::Idle) {
+        let headline = match view.phase {
+            RecoveryPhase::Waiting => format!(
+                "Waiting to retry · next attempt in {} s",
+                view.retry_in_seconds.unwrap_or(0)
+            ),
+            RecoveryPhase::Retrying => "Reconnecting".into(),
+            RecoveryPhase::Exhausted => "Automatic reconnection limit reached".into(),
+            RecoveryPhase::InvalidConfiguration => {
+                "Automatic reconnection stopped: invalid configuration".into()
+            }
+            RecoveryPhase::Idle => String::new(),
+        };
+        let attempt = match view.limit {
+            Some(limit) => format!("Attempts started: {} of {limit}", view.attempts),
+            None => format!("Attempts started: {} (unlimited)", view.attempts),
+        };
+        let mut card = column![section_heading(app, headline), text(attempt)].spacing(8);
+        if let Some(reason) = &view.last_failure {
+            card = card.push(text(reason));
+        }
+        if matches!(view.phase, RecoveryPhase::Waiting | RecoveryPhase::Retrying) {
+            card = card.push(
+                row![
+                    m3_button(
+                        "Retry now",
+                        view.phase == RecoveryPhase::Waiting,
+                        ButtonKind::Tonal,
+                        Message::RetryNow(view.generation),
+                        app
+                    ),
+                    m3_button(
+                        "Cancel automatic reconnection",
+                        true,
+                        ButtonKind::Outlined,
+                        Message::CancelRecovery(view.generation),
+                        app
+                    ),
+                ]
+                .spacing(8),
+            );
+        }
+        below = below.push(
+            container(card)
+                .padding(12)
+                .style(t3::card(s, s.surface_container_low)),
+        );
+    }
     // S19 (review fix): a KILL SWITCH banner when the tunnel FAILED with
     // the switch armed — the state give_up() leaves the machine in.
-    if crate::app::kill_switch_banner_visible(
-        snap.as_ref()
-            .map_or(ServiceState::Disconnected, |s| s.state),
-        app.settings.kill_switch,
-    ) {
+    if recovery.is_some_and(|view| view.system_proxy_blocked) {
         below = below.push(
             container(
                 column![
-                    text("KILL SWITCH ACTIVE — traffic is blocked")
+                    text("KILL SWITCH ACTIVE - system-proxy traffic is blocked")
                         .size(ts.title_s.size)
                         .color(s.on_error_container),
                     text(
@@ -1227,13 +1386,34 @@ pub fn status(app: &App) -> Element<'_> {
         );
     }
     below = below.push(diag_card);
-    below = below.push(compression_card);
+    if comp_status.state == CompressionState::Off {
+        below = below.push(row![
+            secondary_text(app, format!("Compression: {comp_state_line}")).width(Length::Fill),
+            m3_button(
+                if app.compression_details {
+                    "Hide details"
+                } else {
+                    "Details"
+                },
+                true,
+                ButtonKind::Text,
+                Message::CompressionDetails,
+                app
+            )
+        ]);
+    }
+    if comp_status.state != CompressionState::Off || app.compression_details {
+        below = below.push(compression_card);
+    }
     below = below.push(bottom_card);
     let page_scroll = scrollable(container(below).width(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill);
 
-    let head = column![frame, page_scroll].spacing(12).height(Length::Fill);
+    let head = column![frame, page_scroll]
+        .spacing(12)
+        .width(Length::Fill)
+        .height(Length::Fill);
     scaffold_fixed(app, "Status", head.into())
 }
 
@@ -1257,7 +1437,7 @@ fn status_adapter_row<'a>(app: &'a App, r: &'a crate::app::AdapterRow) -> Elemen
 
     // The pressable name: arrow + name in one text button (no icon font
     // in the zero-dep build — plain glyphs, same as the Adapters tab).
-    let arrow = if r.expanded { "▾" } else { "▸" };
+    let arrow = if r.expanded { "-" } else { "+" };
     let mut line = row![button(
         row![
             text(arrow.to_string())
@@ -1317,13 +1497,13 @@ fn status_adapter_row<'a>(app: &'a App, r: &'a crate::app::AdapterRow) -> Elemen
                     format!("↑ {}", crate::graph::format_rate(u as f64)),
                     app,
                     s.surface_container_high,
-                    s.on_surface_variant,
+                    traffic(s).up,
                 ),
                 chip(
                     format!("↓ {}", crate::graph::format_rate(d as f64)),
                     app,
                     s.surface_container_high,
-                    s.on_surface_variant,
+                    traffic(s).down,
                 ),
             ]
             .spacing(8)
@@ -1341,10 +1521,10 @@ fn status_adapter_row<'a>(app: &'a App, r: &'a crate::app::AdapterRow) -> Elemen
         let mini = RateGraph {
             samples,
             style: RateGraphStyle {
-                down_stroke: t3::col(s.primary),
-                down_fill: translucent(t3::col(s.primary), 0.25),
-                up_stroke: t3::col(s.tertiary),
-                up_fill: translucent(t3::col(s.tertiary), 0.25),
+                down_stroke: t3::col(traffic(s).down),
+                down_fill: translucent(t3::col(traffic(s).down), 0.25),
+                up_stroke: t3::col(traffic(s).up),
+                up_fill: translucent(t3::col(traffic(s).up), 0.25),
                 grid: translucent(t3::col(s.on_surface_variant), 0.30),
                 label: t3::col(s.on_surface_variant),
             },
@@ -1484,9 +1664,14 @@ pub fn servers(app: &App) -> Element<'_> {
     // --- export stub (Service trait gap, wave 3) --------------------------
     col = col.push(
         row![
-            m3_button("Export link", false, ButtonKind::Outlined, Message::PasteClear, app),
-            metadata_text(app, "disabled: MtService has no export_link (ProfileView carries no link material) — wave 3")
-                .width(Length::Fill),
+            m3_button(
+                "Export link",
+                false,
+                ButtonKind::Outlined,
+                Message::PasteClear,
+                app
+            ),
+            metadata_text(app, "Sharing server credentials is unavailable.").width(Length::Fill),
         ]
         .spacing(10)
         .align_y(iced::Alignment::Center),
@@ -1892,7 +2077,13 @@ pub fn routing(app: &App) -> Element<'_> {
 
 fn rule_row<'a>(app: &'a App, i: usize, r: &'a RuleRow) -> Element<'a> {
     let s = app.theme.scheme;
-    let kind = pick_list(RULE_KINDS, Some(r.kind.as_str()), move |k| {
+    let labels = ["Domain suffix", "Domain keyword", "IP range (CIDR)", "Any"];
+    let current = RULE_KINDS
+        .iter()
+        .position(|k| *k == r.kind)
+        .map(|i| labels[i]);
+    let kind = pick_list(labels, current, move |label| {
+        let k = RULE_KINDS[labels.iter().position(|l| *l == label).expect("known rule")];
         Message::RuleKind(i, k.to_string())
     })
     .width(Length::Fixed(170.0))
@@ -1915,23 +2106,27 @@ fn rule_row<'a>(app: &'a App, i: usize, r: &'a RuleRow) -> Element<'a> {
     .menu_style(t3::menu_style(s));
 
     container(
-        row![
-            text(format!("{}. ", i + 1))
-                .size(app.theme.ts.label_l.size)
-                .color(s.on_surface_variant),
-            kind,
-            value,
-            action,
-            m3_button(
-                "Remove",
-                true,
-                ButtonKind::ErrorText,
-                Message::RuleRemoved(i),
-                app
-            ),
+        column![
+            row![
+                text(format!("{}. ", i + 1))
+                    .size(app.theme.ts.label_l.size)
+                    .color(s.on_surface_variant),
+                kind,
+                horizontal_space(),
+                action,
+                m3_button(
+                    "Remove",
+                    true,
+                    ButtonKind::ErrorText,
+                    Message::RuleRemoved(i),
+                    app
+                ),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+            value
         ]
-        .spacing(8)
-        .align_y(iced::Alignment::Center),
+        .spacing(6),
     )
     .into()
 }
@@ -2073,11 +2268,18 @@ pub fn adapters(app: &App) -> Element<'_> {
     ]
     .spacing(8)
     .align_y(iced::Alignment::Center);
-    let controls = column![search_sort, group_actions].spacing(8);
+    let controls = column![
+        search_sort,
+        group_actions,
+        checkbox("Selected first", app.settings.selected_first)
+            .on_toggle(Message::SelectedFirst)
+            .style(t3::checkbox(s))
+    ]
+    .spacing(8);
 
     let adapter_status = app.adapters_status.clone().unwrap_or_else(|| {
         format!(
-            "{selected} bonded — order below = adapter priority{}",
+            "{selected} selected · Numbers show bonding priority{}",
             if priority_mode {
                 " (priority policy: fills #1 until saturated, then #2…)"
             } else {
@@ -2086,28 +2288,47 @@ pub fn adapters(app: &App) -> Element<'_> {
         )
     });
 
-    let explainer = column![
-        section_heading(app, "Bonded adapters"),
-        text(
-            "Check the network adapters the tunnel should bond across — each \
+    let mut explainer = column![row![
+        secondary_text(
+            app,
+            "Select adapters, then Apply. With none selected, Windows chooses the route."
+        )
+        .width(Length::Fill),
+        m3_button(
+            if app.adapter_help {
+                "Hide help"
+            } else {
+                "How bonding works"
+            },
+            true,
+            ButtonKind::Text,
+            Message::AdapterHelp,
+            app
+        )
+    ]]
+    .spacing(6);
+    if app.adapter_help {
+        explainer = explainer.push(
+            text(
+                "Check the network adapters the tunnel should bond across — each \
              checked adapter gets its own engine bound to that NIC \
              (sendThrough). The ORDER of the checked rows is the ADAPTER \
              PRIORITY: with the \"priority\" merge policy (Settings) traffic \
              fills adapter #1 until its bandwidth is saturated, then the \
-             overflow goes to #2, then #3 — reorder with ↑/↓. Other policies \
+             overflow goes to #2, then #3 — reorder with Up and Down. Other policies \
              ignore the order. Bonding mode \"stream\" (Settings → Advanced) \
              additionally needs mt-merge-server on the tunnel server plus an \
              Xray finalRules allow for the merge port (re-run \
-             server/setup-xray-reality.sh on the VM). Expand a row (▸, or \
+             server/setup-xray-reality.sh on the VM). Expand a row (+, or \
              press the adapter's name on the Status tab) for that adapter's \
              live traffic graph. No selection = a single link and Windows \
              picks the route.",
-        )
-        .size(ts.body_s.size)
-        .color(s.on_surface_variant)
-        .width(Length::Fill),
-    ]
-    .spacing(6);
+            )
+            .size(ts.body_s.size)
+            .color(s.on_surface_variant)
+            .width(Length::Fill),
+        );
+    }
 
     let groups = app.adapter_groups();
     let total_rows: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
@@ -2147,7 +2368,7 @@ pub fn adapters(app: &App) -> Element<'_> {
             let selected_total = app.adapters.iter().filter(|r| r.selected).count();
             for r in group_rows {
                 let v = &r.view;
-                let arrow = if r.expanded { "▾" } else { "▸" };
+                let arrow = if r.expanded { "-" } else { "+" };
                 let pos = app
                     .adapters
                     .iter()
@@ -2197,7 +2418,7 @@ pub fn adapters(app: &App) -> Element<'_> {
                 let can_down = pos.is_some_and(|p| p < selected_total);
                 let move_id = v.id.clone();
                 line = line.push(
-                    button(text("↑").size(ts.body_m.size))
+                    button(text("Up").size(ts.body_m.size))
                         .padding(Padding::new(2.0).left(6.0).right(6.0))
                         .style(t3::text_button(s))
                         .on_press_maybe(
@@ -2205,7 +2426,7 @@ pub fn adapters(app: &App) -> Element<'_> {
                         ),
                 );
                 line = line.push(
-                    button(text("↓").size(ts.body_m.size))
+                    button(text("Down").size(ts.body_m.size))
                         .padding(Padding::new(2.0).left(6.0).right(6.0))
                         .style(t3::text_button(s))
                         .on_press_maybe(can_down.then_some(Message::AdapterMoved(move_id, 1))),
@@ -2249,10 +2470,10 @@ pub fn adapters(app: &App) -> Element<'_> {
                     let mini = RateGraph {
                         samples,
                         style: RateGraphStyle {
-                            down_stroke: t3::col(s.primary),
-                            down_fill: translucent(t3::col(s.primary), 0.25),
-                            up_stroke: t3::col(s.tertiary),
-                            up_fill: translucent(t3::col(s.tertiary), 0.25),
+                            down_stroke: t3::col(traffic(s).down),
+                            down_fill: translucent(t3::col(traffic(s).down), 0.25),
+                            up_stroke: t3::col(traffic(s).up),
+                            up_fill: translucent(t3::col(traffic(s).up), 0.25),
                             grid: translucent(t3::col(s.on_surface_variant), 0.30),
                             label: t3::col(s.on_surface_variant),
                         },
@@ -2509,6 +2730,52 @@ pub fn settings(app: &App) -> Element<'_> {
         metadata_text(app, mode_caption),
     ]
     .spacing(10);
+
+    let recovery = &app.settings.auto_reconnect;
+    let repair_limits = recovery.validate().is_err();
+    let attempts_value = app
+        .recovery_attempts_draft
+        .clone()
+        .unwrap_or_else(|| recovery.max_attempts.to_string());
+    let interval_value = app
+        .recovery_interval_draft
+        .clone()
+        .unwrap_or_else(|| recovery.interval_seconds.to_string());
+    let mut unlimited = toggler(recovery.unlimited)
+        .label("Unlimited retries")
+        .style(t3::switch(s));
+    let mut attempts = text_input("1–999", &attempts_value).width(100);
+    let mut interval = text_input("1–3600", &interval_value).width(100);
+    if recovery.enabled {
+        unlimited = unlimited.on_toggle(Message::AutoReconnectUnlimited);
+    }
+    if recovery.enabled || repair_limits {
+        interval = interval.on_input(Message::AutoReconnectIntervalEdited);
+    }
+    if (recovery.enabled && !recovery.unlimited) || repair_limits {
+        attempts = attempts.on_input(Message::AutoReconnectAttemptsEdited);
+    }
+    let automatic_reconnection = column![
+        section_heading(app, "Connection · Automatic Reconnection"),
+        toggler(recovery.enabled)
+            .label("Reconnect after an unexpected loss")
+            .on_toggle(Message::AutoReconnectToggled)
+            .style(t3::switch(s)),
+        unlimited,
+        row![text("Maximum attempts"), attempts].spacing(8),
+        row![text("Retry interval (seconds)"), interval].spacing(8),
+        row![
+            m3_button(
+                "Save retry limits",
+                (recovery.enabled || repair_limits)
+                    && (app.recovery_attempts_draft.is_some() || app.recovery_interval_draft.is_some()),
+                ButtonKind::Tonal,
+                Message::AutoReconnectSaveLimits,
+                app
+            ),
+            help_icon("An attempt counts when it starts. The interval runs after a failure ends. Link and carrier repairs do not use attempts. Unlimited retries can still be cancelled.", app),
+        ].spacing(8),
+    ].spacing(10);
 
     // Network card ---------------------------------------------------------
     let network = column![
@@ -3334,7 +3601,7 @@ pub fn settings(app: &App) -> Element<'_> {
             text_input("host:port", &app.settings.probe_target)
                 .on_input(Message::ProbeTargetChanged)
                 .padding(6)
-                .width(Length::Fixed(240.0))
+                .width(Length::Fill)
                 .style(t3::text_field(s)),
         ]
         .spacing(10)
@@ -3352,7 +3619,7 @@ pub fn settings(app: &App) -> Element<'_> {
             text_input("http://host/path", &app.settings.exit_probe_url)
                 .on_input(Message::ExitUrlChanged)
                 .padding(6)
-                .width(Length::Fixed(240.0))
+                .width(Length::Fill)
                 .style(t3::text_field(s)),
         ]
         .spacing(10)
@@ -3370,7 +3637,7 @@ pub fn settings(app: &App) -> Element<'_> {
             text_input("http://host/path", &app.settings.speed_test_url)
                 .on_input(Message::SpeedUrlChanged)
                 .padding(6)
-                .width(Length::Fixed(240.0))
+                .width(Length::Fill)
                 .style(t3::text_field(s)),
         ]
         .spacing(10)
@@ -3388,7 +3655,7 @@ pub fn settings(app: &App) -> Element<'_> {
             text_input("http://host/path", &app.settings.speed_test_upload_url)
                 .on_input(Message::SpeedUploadUrlChanged)
                 .padding(6)
-                .width(Length::Fixed(240.0))
+                .width(Length::Fill)
                 .style(t3::text_field(s)),
         ]
         .spacing(10)
@@ -3662,6 +3929,10 @@ pub fn settings(app: &App) -> Element<'_> {
             .padding(16)
             .style(t3::card(s, s.surface_container_low))
             .width(Length::Fill),
+        container(automatic_reconnection)
+            .padding(16)
+            .style(t3::card(s, s.surface_container_low))
+            .width(Length::Fill),
         container(network)
             .padding(16)
             .style(t3::card(s, s.surface_container_low))
@@ -3716,6 +3987,10 @@ pub fn logs_scroll_id() -> scrollable::Id {
 }
 
 pub fn logs(app: &App) -> Element<'_> {
+    use crate::explorer::Control;
+    if app.explorer.visible {
+        return activity_view(app);
+    }
     let s = app.theme.scheme;
     let ts = app.theme.ts;
 
@@ -3864,7 +4139,157 @@ pub fn logs(app: &App) -> Element<'_> {
     .width(Length::Fill)
     .height(Length::Fill);
 
-    scaffold_fixed(app, "Logs", card.into())
+    scaffold_fixed(
+        app,
+        "Logs",
+        column![
+            m3_button(
+                "View activity",
+                true,
+                ButtonKind::Tonal,
+                Message::Activity(Control::Show(true)),
+                app
+            ),
+            card
+        ]
+        .spacing(6)
+        .into(),
+    )
+}
+
+fn activity_view(app: &App) -> Element<'_> {
+    use crate::explorer::{self, Control::*, FILTERS, GROUPS, SORTS, TIMES};
+    let e = &app.explorer;
+    let colors = traffic(app.theme.scheme);
+    let btn = |label: &str, c| m3_button(label, true, ButtonKind::Tonal, Message::Activity(c), app);
+    let mut body=column![
+        row![btn("Diagnostics",Show(false)),btn(if e.paused{"Resume"}else{"Pause"},Pause),btn("Clear activity",Clear),btn("Copy filtered",Export)].spacing(6),
+        secondary_text(app,format!("{} retained · {} dropped · Memory only. Clear removes retained activity. Counts are relay payload at close.",e.snapshot.rows.len(),e.snapshot.dropped)),
+        row![text_input("App, host, route, status or port:443",&e.query).on_input(|s|Message::Activity(Search(s))).padding(7).width(Length::Fill),pick_list(TIMES,Some(TIMES[e.time]),|v|Message::Activity(Time(v))),btn("Reset",Reset)].spacing(6),
+        row![text("Group"),pick_list(GROUPS,Some(GROUPS[e.group]),|v|Message::Activity(Group(v))),text("then"),pick_list(GROUPS,Some(GROUPS[e.then]),|v|Message::Activity(Then(v))),btn(if e.all{"Collapse all"}else{"Expand all"},All(!e.all))].spacing(6),
+        row![text("Sort"),pick_list(SORTS,Some(SORTS[e.sort]),|v|Message::Activity(Sort(v))),text("Status"),pick_list(FILTERS,Some(FILTERS[e.filter]),|v|Message::Activity(Filter(v))),btn(if e.ascending{"Ascending"}else{"Descending"},Reverse)].spacing(6)
+    ].spacing(8);
+    let groups = e.groups();
+    let mut lines = Vec::new();
+    for g in &groups {
+        lines.push((g, None));
+        if e.all ^ e.expanded.contains(&g.name) {
+            for r in &g.rows {
+                lines.push((g, Some(r)));
+            }
+        }
+    }
+    if lines.is_empty() {
+        body = body.push(text("No matching connections."))
+    }
+    let page = e.page.min(lines.len().saturating_sub(1) / 32);
+    let pages = lines.len().div_ceil(32).max(1);
+    body = body.push(
+        row![
+            btn("Previous", Page(page.saturating_sub(1))),
+            text(format!("{} / {}", page + 1, pages)),
+            btn("Next", Page((page + 1).min(pages - 1)))
+        ]
+        .spacing(8),
+    );
+    for (g, detail) in lines.into_iter().skip(page * 32).take(32) {
+        if let Some(r) = detail {
+            body = body.push(
+                column![
+                    primary_text(
+                        app,
+                        format!(
+                            "{} · {} · port {} · {}",
+                            if r.attribution == mt_service::activity::Attribution::Observed {
+                                format!("{} (observed)", explorer::app(r))
+                            } else {
+                                explorer::app(r).to_string()
+                            },
+                            r.host,
+                            r.port,
+                            r.protocol
+                        )
+                    ),
+                    secondary_text(
+                        app,
+                        format!(
+                            "{} · {} · {} ms · {} · session {} / #{} · ↓ {} B ↑ {} B",
+                            r.route,
+                            r.status.label(),
+                            r.elapsed_ms,
+                            crate::settings_io::format_timestamp_ms(r.started.saturating_mul(1000)),
+                            r.session,
+                            r.id,
+                            r.down,
+                            r.up
+                        )
+                    ),
+                    secondary_text(
+                        app,
+                        format!(
+                            "{} · {} · {}",
+                            r.adapter.as_deref().unwrap_or("Adapter unavailable"),
+                            r.profile.as_deref().unwrap_or("No profile"),
+                            if r.host.parse::<std::net::IpAddr>().is_ok() {
+                                "IP target"
+                            } else {
+                                "Destination IP unavailable"
+                            }
+                        )
+                    ),
+                    btn("Copy safe summary", Copy(r.id))
+                ]
+                .spacing(5),
+            );
+        } else {
+            let r = &g.rows[0];
+            let name = if e.group == 0 {
+                format!(
+                    "{} · {} · {} · {}",
+                    explorer::app(r),
+                    r.host,
+                    r.port,
+                    r.status.label()
+                )
+            } else {
+                g.name.clone()
+            };
+            body = body.push(
+                container(
+                    column![
+                        button(text(name))
+                            .on_press(Message::Activity(Expand(g.name.clone())))
+                            .style(t3::tonal_button(app.theme.scheme)),
+                        secondary_text(
+                            app,
+                            format!(
+                                "{} connections · {} active · {} completed · {} failed · {} to {}",
+                                g.rows.len(),
+                                g.active,
+                                g.rows.len() - g.active - g.failed,
+                                g.failed,
+                                crate::settings_io::format_timestamp_ms(g.first * 1000),
+                                crate::settings_io::format_timestamp_ms(g.last * 1000)
+                            )
+                        ),
+                        row![
+                            text(format!("↓ {} B", g.down)).color(colors.down),
+                            text(format!("↑ {} B", g.up)).color(colors.up)
+                        ]
+                        .spacing(14)
+                    ]
+                    .spacing(4),
+                )
+                .padding(10)
+                .width(Length::Fill)
+                .style(t3::card(
+                    app.theme.scheme,
+                    app.theme.scheme.surface_container_low,
+                )),
+            );
+        }
+    }
+    scaffold(app, "Network activity", body.into())
 }
 
 #[cfg(all(test, feature = "mock"))]

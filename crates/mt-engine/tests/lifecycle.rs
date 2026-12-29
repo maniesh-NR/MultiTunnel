@@ -1,13 +1,11 @@
-//! Lifecycle tests for `ManagedEngine` (unix-gated; spawn `python3` with
+//! Lifecycle tests for `ManagedEngine` (spawn Python 3 with
 //! the shipped fake engine — NO real xray in tests, per contract).
 //!
 //! Contract list covered here: spawn → port up → connect succeeds →
 //! kill child → auto-respawn → budget exhaustion errors; kill-on-drop;
 //! 0600 perms on the written config (unix); config file never appears in
-//! logs. Tests skip (pass) when python3 is unavailable so windows CI
-//! legs never fail on a missing interpreter.
-
-#![cfg(unix)]
+//! logs. Windows requires an explicit absolute `MT_TEST_PYTHON` to
+//! avoid invoking a Store alias. Tests report a skip without Python.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -36,6 +34,7 @@ fn tiny_policy() -> EnginePolicy {
         port_wait: Duration::from_secs(5),
         log_max_bytes: 0,
         log_retained: 3,
+        allow_loopback_bind: false,
     }
 }
 
@@ -72,7 +71,7 @@ impl EngineLocator for EmptyLocator {
 
 fn fake_command() -> EngineCommand {
     EngineCommand {
-        program: "python3".into(),
+        program: python(),
         args: vec![SCRIPT.to_string()],
     }
 }
@@ -133,13 +132,25 @@ impl Drop for Sandbox {
     }
 }
 
+fn python() -> PathBuf {
+    if cfg!(windows) {
+        std::env::var_os("MT_TEST_PYTHON")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_file())
+            .unwrap_or_default()
+    } else {
+        "python3".into()
+    }
+}
+
 fn have_python3() -> bool {
-    Command::new("python3")
-        .arg("-c")
-        .arg("import sys")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    !python().as_os_str().is_empty()
+        && Command::new(python())
+            .arg("-c")
+            .arg("import sys")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
 }
 
 /// Loopback echo server standing in for "the internet".
@@ -254,7 +265,7 @@ async fn lifecycle_spawn_connect_kill_respawn_budget() {
         sandbox.logs(),
     )
     .with_command(EngineCommand {
-        program: "python3".into(),
+        program: python(),
         args: vec!["-c".into(), "import sys; sys.exit(3)".into()],
     })
     .with_policy(EnginePolicy {
@@ -264,6 +275,7 @@ async fn lifecycle_spawn_connect_kill_respawn_budget() {
         port_wait: Duration::from_secs(3),
         log_max_bytes: 0,
         log_retained: 3,
+        allow_loopback_bind: false,
     });
     let err = broken
         .connect(&target)
@@ -325,9 +337,9 @@ async fn config_is_0600_and_never_appears_in_logs() {
 
     // 0600 on the config that embeds the UUID (unix contract gate).
     let cfg_path = sandbox.config_path("perm");
-    let meta = std::fs::metadata(&cfg_path).expect("config written");
     #[cfg(unix)]
     {
+        let meta = std::fs::metadata(&cfg_path).expect("config written");
         use std::os::unix::fs::PermissionsExt as _;
         assert_eq!(
             meta.permissions().mode() & 0o777,
@@ -338,7 +350,7 @@ async fn config_is_0600_and_never_appears_in_logs() {
 
     // The config file (path or contents) never appears in the log.
     let log = std::fs::read_to_string(sandbox.log_path("perm")).expect("log written");
-    assert!(log.contains("spawn engine tag=perm"), "header present");
+    assert!(log.contains("spawn engine instance="), "header present");
     assert!(
         !log.contains(&*cfg_path.file_name().unwrap().to_string_lossy()),
         "config file name leaked into the log"
@@ -404,28 +416,22 @@ async fn s24_bind_signature_trips_forced_respawn() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     // The flag forces the respawn EVEN THOUGH the child is alive: the old
-    // port must be freed (kill_and_clear reaps synchronously inside the
+    // port must be freed (retire reaps synchronously inside the
     // episode) and a fresh child takes over.
+    let _ = std::fs::remove_file(format!(
+        "{}.badsig",
+        sandbox.config_path("s24sig").display()
+    ));
     let addr2 = engine.ensure_alive().await.expect("forced respawn");
     assert!(
         wait_port_free(addr1, Duration::from_secs(5)).await,
         "stale child was not killed by the bind-broken respawn"
     );
 
-    // Remove the badsig marker so the respawned generation is clean, then
-    // the healed engine carries payload again.
-    let _ = std::fs::remove_file(format!(
-        "{}.badsig",
-        sandbox.config_path("s24sig").display()
-    ));
     let addr3 = engine.ensure_alive().await.expect("healed respawn");
-    let _ = std::fs::remove_file(format!(
-        "{}.badsig",
-        sandbox.config_path("s24sig").display()
-    ));
+    assert_eq!(addr2, addr3);
     roundtrip(&engine, &target).await;
     drop(engine);
-    let _ = (addr2, addr3);
 }
 
 #[tokio::test]
@@ -474,9 +480,10 @@ async fn s24_bind_source_refresh_rewrites_config_at_respawn() {
         return;
     }
     let sandbox = Sandbox::new("s24refresh");
-    let source = Arc::new(FixedBindSource(std::sync::Mutex::new(None)));
+    let initial = "203.0.113.100";
+    let source = Arc::new(FixedBindSource(std::sync::Mutex::new(Some(initial.into()))));
     let engine = ManagedEngine::new(
-        spec("s24r"),
+        spec_with_bind("s24r", Some(initial)),
         Arc::new(EmptyLocator),
         sandbox.state(),
         sandbox.logs(),
@@ -490,21 +497,20 @@ async fn s24_bind_source_refresh_rewrites_config_at_respawn() {
         port: echo.port(),
     };
 
-    // Spawn 1: no bind source value yet → the spec's (absent) pin is
-    // authoritative; config A carries no sendThrough.
     let addr1 = engine.ensure_alive().await.expect("spawn 1");
-    let cfg_a = sandbox.config_path("s24r");
+    let cfg_a = sandbox.state().join(format!(
+        "{}.json",
+        mt_engine::engine_file_stem(&spec_with_bind("s24r", Some(initial)))
+    ));
     let body_a = std::fs::read_to_string(&cfg_a).expect("config A written");
-    assert!(
-        !body_a.contains("sendThrough"),
-        "unpinned spawn must not pin"
-    );
+    assert!(body_a.contains(initial), "initial adapter must be pinned");
 
     // The adapter re-addresses (tether restart): the source now reports a
     // NEW unicast IPv4. Kill the child → the respawn must regenerate the
     // config from the CURRENT effective bind (new stem, sendThrough set).
     *source.0.lock().unwrap() = Some("203.0.113.200".to_string());
-    kill_via_exit_file(&sandbox, "s24r", addr1).await;
+    std::fs::write(format!("{}.exit", cfg_a.display()), b"exit").unwrap();
+    assert!(wait_port_free(addr1, Duration::from_secs(5)).await);
     let addr2 = engine
         .ensure_alive()
         .await
@@ -522,8 +528,7 @@ async fn s24_bind_source_refresh_rewrites_config_at_respawn() {
         "respawn config must pin the NEW adapter address"
     );
 
-    // Adapter disappears (None): the next respawn dials UNPINNED again —
-    // strictly better than dialing from an address nobody owns.
+    // Adapter disappears: no unpinned engine is allowed.
     *source.0.lock().unwrap() = None;
     // The child now runs from config B — the exit file must sit next to
     // ITS config path, not config A's.
@@ -533,15 +538,12 @@ async fn s24_bind_source_refresh_rewrites_config_at_respawn() {
         "engine did not die after exit file (config B)"
     );
     std::fs::remove_file(format!("{}.exit", cfg_b.display())).unwrap();
-    let _addr3 = engine
-        .ensure_alive()
-        .await
-        .expect("respawn after adapter loss");
-    let cfg_c = sandbox.config_path("s24r");
-    let body_c = std::fs::read_to_string(&cfg_c).expect("config C written");
-    assert!(
-        !body_c.contains("sendThrough"),
-        "adapter gone → unpinned dial, no stale pin"
-    );
+    for _ in 0..=tiny_policy().max_respawns {
+        let failure = engine.ensure_alive().await.expect_err("adapter is absent");
+        assert!(failure.to_string().contains("waiting for a usable IPv4"));
+    }
+    assert!(!sandbox.config_path("s24r").exists(), "no unpinned config");
+    *source.0.lock().unwrap() = Some("203.0.113.200".to_string());
+    roundtrip(&engine, &target).await;
     drop(engine);
 }

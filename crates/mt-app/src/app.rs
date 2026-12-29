@@ -189,6 +189,10 @@ pub struct Flags {
     pub smoke: bool,
     /// `--fixture`: select a mock fixture for deterministic testing.
     pub fixture: Fixture,
+    /// `--screen <name>`: open the GUI on a specific screen for capture rigs.
+    pub initial_screen: Option<Screen>,
+    /// `--activity-open`: open Logs with the Activity explorer visible.
+    pub activity_open: bool,
     /// Emit capture diagnostics; enabled only by the stand-alone mock binary.
     #[cfg(feature = "mock")]
     pub mock_diagnostics: bool,
@@ -233,6 +237,28 @@ impl Flags {
                         Fixture::Default
                     }
                 };
+            } else if s == "--screen" {
+                flags.initial_screen = match args_iter.next_if(|arg| !arg.as_ref().starts_with('-'))
+                {
+                    Some(val) => match val.as_ref().to_ascii_lowercase().as_str() {
+                        "status" => Some(Screen::Status),
+                        "servers" => Some(Screen::Servers),
+                        "adapters" => Some(Screen::Adapters),
+                        "routing" => Some(Screen::Routing),
+                        "settings" => Some(Screen::Settings),
+                        "logs" => Some(Screen::Logs),
+                        other => {
+                            eprintln!("Unknown screen '{}', using status", other);
+                            None
+                        }
+                    },
+                    None => {
+                        eprintln!("Missing screen value, using status");
+                        None
+                    }
+                };
+            } else if s == "--activity-open" {
+                flags.activity_open = true;
             }
         }
         flags
@@ -253,6 +279,7 @@ pub struct SmokeReport {
 /// Every mutation the GUI can perform.
 #[derive(Debug, Clone)]
 pub enum Message {
+    Activity(crate::explorer::Control),
     /// Periodic refresh tick (1 s subscription).
     Tick,
     /// Settings viewport movement observed by the mock capture rig.
@@ -333,6 +360,13 @@ pub enum Message {
     WheelReleased,
     /// System proxy toggled.
     SystemProxyToggled(bool),
+    AutoReconnectToggled(bool),
+    AutoReconnectUnlimited(bool),
+    AutoReconnectAttemptsEdited(String),
+    AutoReconnectIntervalEdited(String),
+    AutoReconnectSaveLimits,
+    RetryNow(u64),
+    CancelRecovery(u64),
     /// Merge policy picked.
     MergePolicyPicked(String),
     /// Autostart toggled.
@@ -388,6 +422,9 @@ pub enum Message {
     AdaptersReverted,
     /// Re-enumerate adapters from the OS.
     AdaptersRefresh,
+    AdaptersRefreshed(Vec<mt_service::AdapterView>),
+    AdapterHelp,
+    CompressionDetails,
     // --- S9: Status screen (server picker, exit probe) ---
     /// Server picked in the Status dropdown (set active + reconnect).
     StatusServerPicked(String),
@@ -522,6 +559,7 @@ pub enum Message {
     /// The adapter search text changed.
     AdapterSearchChanged(String),
     /// The adapter sort axis changed.
+    SelectedFirst(bool),
     AdapterSortChanged(mt_service::AdapterSortCriteria),
     /// The adapter sort direction changed.
     AdapterSortDirectionChanged(mt_service::SortDirection),
@@ -789,6 +827,9 @@ async fn persist_replacement_port(
 
 /// The GUI view model.
 pub struct App {
+    pub adapter_help: bool,
+    pub compression_details: bool,
+    pub(crate) explorer: crate::explorer::Explorer,
     /// The service backend (mock in standalone builds; real in wave 3).
     pub service: Arc<dyn MtService>,
     /// Broadcast receiver bridged into the events subscription (guarded so
@@ -802,6 +843,8 @@ pub struct App {
     pub theme: MtTheme,
     /// Latest status snapshot.
     pub status: Option<StatusSnapshot>,
+    pub recovery_attempts_draft: Option<String>,
+    pub recovery_interval_draft: Option<String>,
     /// Latest throughput sample (up_bps, down_bps).
     pub throughput: Option<(u64, u64)>,
     /// Profiles for the Servers screen.
@@ -1029,8 +1072,10 @@ impl App {
             service,
             events_rx,
             flags,
-            screen: Screen::Status,
+            screen: flags.initial_screen.unwrap_or(Screen::Status),
             status: None,
+            recovery_attempts_draft: None,
+            recovery_interval_draft: None,
             throughput: None,
             profiles: Vec::new(),
             paste: String::new(),
@@ -1084,6 +1129,9 @@ impl App {
             tray_icon: crate::tray::TrayIcon::Mono,
             // S17
             logs_autoscroll: true,
+            adapter_help: false,
+            compression_details: false,
+            explorer: Default::default(),
             // S18
             sys_dark,
             sys_poll: 0,
@@ -1121,6 +1169,11 @@ impl App {
     /// notification icons).
     pub fn init(service: Arc<dyn MtService>, flags: Flags) -> (Self, iced::Task<Message>) {
         let mut app = Self::new(service, flags);
+        if app.flags.activity_open {
+            app.screen = Screen::Logs;
+            app.explorer.visible = true;
+            app.explorer.refresh(app.service.as_ref());
+        }
         // S16: the app boots not-connected → the monochrome tray icon.
         let initial_icon = crate::tray::TrayIcon::Mono;
         if let Some((handle, rx)) = crate::tray::spawn(
@@ -1186,6 +1239,11 @@ impl App {
             })
             .collect();
         app.seed_initial_logs();
+        if app.flags.activity_open {
+            app.screen = Screen::Logs;
+            app.explorer.visible = true;
+            app.explorer.refresh(app.service.as_ref());
+        }
         app
     }
 
@@ -1257,13 +1315,17 @@ impl App {
     /// canonical order with empty groups omitted, and switching the group
     /// mode never touches the search/sort fields.
     pub fn adapter_groups(&self) -> Vec<(String, Vec<AdapterRow>)> {
-        let mut filtered: Vec<AdapterRow> = self
+        let filtered: Vec<AdapterRow> = self
             .adapters
             .iter()
             .filter(|r| mt_service::adapter_matches_search(&r.view, &self.adapter_search))
             .cloned()
             .collect();
 
+        // Extract before sorting: draft order is the user's bonding priority.
+        let (selected, mut filtered): (Vec<_>, Vec<_>) = filtered
+            .into_iter()
+            .partition(|row| self.settings.selected_first && row.selected);
         filtered.sort_by(|a, b| {
             mt_service::compare_adapters(
                 &a.view,
@@ -1279,12 +1341,19 @@ impl App {
             .iter()
             .map(|label| ((*label).to_string(), Vec::new()))
             .collect();
+        let mut offline = Vec::new();
         for row in filtered {
+            if self.settings.selected_first && !row.view.up {
+                offline.push(row);
+                continue;
+            }
             let label = mt_service::adapter_group_label(&row.view, self.adapter_group_mode);
             if let Some((_, rows)) = groups.iter_mut().find(|(l, _)| l == label) {
                 rows.push(row);
             }
         }
+        groups.insert(0, ("Selected · bonding priority".into(), selected));
+        groups.push(("Disconnected".into(), offline));
         groups.retain(|(_, rows)| !rows.is_empty());
         groups
     }
@@ -1477,7 +1546,11 @@ impl App {
     /// The MVU update function (wired into `iced::application`).
     pub fn update(&mut self, message: Message) -> iced::Task<Message> {
         match message {
+            Message::Activity(c) => return self.explorer.update(c, self.service.as_ref()),
             Message::Tick => {
+                if self.screen == Screen::Logs && self.explorer.visible {
+                    self.explorer.refresh(self.service.as_ref());
+                }
                 self.pump_events();
                 // S18: System mode follows the OS — re-check the preference
                 // every few ticks (cheap on Windows: one registry read; the
@@ -1525,6 +1598,7 @@ impl App {
                     ) {
                         // New session (or none): fresh graph, stale probe gone.
                         self.rate_history.clear();
+                        self.throughput = None;
                         self.adapter_rates.clear();
                         self.link_last_bytes.clear();
                         self.session_bytes = (0, 0);
@@ -1566,6 +1640,9 @@ impl App {
                 }
             },
             Message::Screen(s) => {
+                if s != Screen::Logs {
+                    self.explorer.hide();
+                }
                 self.screen = s;
                 return match s {
                     Screen::Servers => self.load_profiles(),
@@ -1614,6 +1691,13 @@ impl App {
                 }
             }
             Message::StatusLoaded(s) => {
+                if self
+                    .status
+                    .as_ref()
+                    .is_some_and(|current| current.sequence > s.sequence)
+                {
+                    return iced::Task::none();
+                }
                 self.sample_adapter_rates(&s);
                 #[cfg(feature = "mock")]
                 if self.flags.mock_diagnostics {
@@ -1631,6 +1715,20 @@ impl App {
                     );
                 }
                 self.status = Some(s);
+            }
+            Message::RetryNow(generation) | Message::CancelRecovery(generation) => {
+                let retry = matches!(message, Message::RetryNow(_));
+                let svc = Arc::clone(&self.service);
+                return iced::Task::perform(
+                    async move {
+                        if retry {
+                            svc.retry_now(generation).await;
+                        } else {
+                            svc.cancel_recovery(generation).await;
+                        }
+                    },
+                    |_| Message::Tick,
+                );
             }
             Message::ProfilesLoaded(p) => self.profiles = p,
             Message::PasteChanged(t) => {
@@ -1827,6 +1925,8 @@ impl App {
                 }
             },
             Message::SettingsLoaded(s) => {
+                self.recovery_attempts_draft = None;
+                self.recovery_interval_draft = None;
                 // S23: the shared "a fresh canonical settings view just
                 // arrived" path (also used by the reset button): apply
                 // theme/seed/adapters/window state from it.
@@ -1912,6 +2012,40 @@ impl App {
                 self.settings.system_proxy = v;
                 return self.save_settings(self.settings.clone());
             }
+            Message::AutoReconnectToggled(enabled) => {
+                self.settings.auto_reconnect.enabled = enabled;
+                return self.save_settings(self.settings.clone());
+            }
+            Message::AutoReconnectUnlimited(unlimited) => {
+                self.settings.auto_reconnect.unlimited = unlimited;
+                return self.save_settings(self.settings.clone());
+            }
+            Message::AutoReconnectAttemptsEdited(value) => {
+                self.recovery_attempts_draft = Some(value);
+            }
+            Message::AutoReconnectIntervalEdited(value) => {
+                self.recovery_interval_draft = Some(value);
+            }
+            Message::AutoReconnectSaveLimits => {
+                let mut settings = self.settings.clone();
+                let recovery = &mut settings.auto_reconnect;
+                if !recovery.unlimited {
+                    if let Some(value) = &self.recovery_attempts_draft {
+                        recovery.max_attempts = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                if let Some(value) = &self.recovery_interval_draft {
+                    recovery.interval_seconds = value.trim().parse().unwrap_or(0);
+                }
+                if let Err(error) = recovery.validate() {
+                    self.settings_status = Some(error.into());
+                    return iced::Task::none();
+                }
+                self.recovery_attempts_draft = None;
+                self.recovery_interval_draft = None;
+                self.settings = settings;
+                return self.save_settings(self.settings.clone());
+            }
             Message::MergePolicyPicked(p) => {
                 if MERGE_POLICIES.contains(&p.as_str()) {
                     self.settings.merge_policy = p;
@@ -1948,6 +2082,8 @@ impl App {
                 }
                 self.reset_armed = false;
                 self.settings_reset_pending = true;
+                self.recovery_attempts_draft = None;
+                self.recovery_interval_draft = None;
                 let stock = SettingsView::default();
                 let apply = self.apply_settings_view(stock.clone());
                 // Reset restores the stock window size too (a live
@@ -2271,31 +2407,47 @@ impl App {
                 sort_adapter_rows(&mut self.adapters, &self.settings.bonded_adapters);
                 self.adapters_status = None;
             }
+            Message::AdapterHelp => self.adapter_help = !self.adapter_help,
+            Message::CompressionDetails => self.compression_details = !self.compression_details,
+            Message::AdaptersRefreshed(views) => {
+                let order: Vec<_> = self
+                    .adapters
+                    .iter()
+                    .filter(|r| r.selected)
+                    .map(|r| r.view.id.clone())
+                    .collect();
+                let mut rows: Vec<_> = views
+                    .into_iter()
+                    .map(|view| {
+                        let old = self.adapters.iter().find(|r| r.view.id == view.id);
+                        AdapterRow {
+                            selected: old.map_or(view.selected, |r| r.selected),
+                            expanded: old.is_some_and(|r| r.expanded),
+                            view,
+                        }
+                    })
+                    .collect();
+                sort_adapter_rows(&mut rows, &order);
+                self.adapters = rows;
+                self.adapters_status = None;
+            }
             Message::AdaptersRefresh => {
                 self.adapters_status = Some("refreshing…".to_string());
-                return self.load_adapters();
+                let svc = self.service.clone();
+                return iced::Task::perform(
+                    async move { svc.adapters().await },
+                    Message::AdaptersRefreshed,
+                );
             }
             Message::StatusServerPicked(tag) => {
                 let Some(profile) = self.profiles.iter().find(|p| p.tag == tag).cloned() else {
                     return iced::Task::none();
                 };
-                let was_connected = matches!(
-                    self.status.as_ref().map(|s| s.state),
-                    Some(ServiceState::Connected)
-                );
                 let id = profile.id.clone();
                 let svc = Arc::clone(&self.service);
-                return iced::Task::perform(
-                    async move {
-                        svc.set_active_profile(&id).await?;
-                        if was_connected {
-                            svc.disconnect().await;
-                            svc.connect().await;
-                        }
-                        Ok::<(), String>(())
-                    },
-                    |_| Message::Tick,
-                );
+                return iced::Task::perform(async move { svc.switch_profile(&id).await }, |_| {
+                    Message::Tick
+                });
             }
             Message::ExitProbe => {
                 if self.exit_probing {
@@ -2659,6 +2811,10 @@ impl App {
                 self.adapter_search = text;
             }
             // --- UI-B: adapter sort axis ---
+            Message::SelectedFirst(value) => {
+                self.settings.selected_first = value;
+                return self.save_settings(self.settings.clone());
+            }
             Message::AdapterSortChanged(criteria) => {
                 self.adapter_sort_criteria = criteria;
             }
@@ -3248,6 +3404,8 @@ impl App {
         let base = iced::widget::container(iced::widget::column![
             titlebar,
             iced::widget::row![rail, content]
+                .width(iced::Length::Fill)
+                .height(iced::Length::Fill)
         ])
         .style(crate::theme::page(s))
         .width(iced::Length::Fill)
@@ -4168,6 +4326,8 @@ mod tests {
                 mk_link("gcp-vm [Wi-Fi]", wifi),
             ],
             compression: Default::default(),
+            sequence: 0,
+            recovery: Default::default(),
         };
         fn mk_link(name: &str, bytes: (u64, u64)) -> mt_service::LinkStatus {
             mt_service::LinkStatus {
@@ -4179,6 +4339,7 @@ mod tests {
                 quarantined: false,
                 bytes_up: bytes.0,
                 bytes_down: bytes.1,
+                hint: None,
             }
         }
 
@@ -4206,6 +4367,8 @@ mod tests {
             restarts: 0,
             links: vec![mk_link("gcp-vm [Ethernet]", eth)],
             compression: Default::default(),
+            sequence: 0,
+            recovery: Default::default(),
         };
         app.sample_adapter_rates(&snap_eth_only((5000, 12000)));
         assert_eq!(
@@ -4343,6 +4506,54 @@ mod tests {
         assert_eq!(report.ticks, Screen::ALL.len());
         assert_eq!(report.views_built, Screen::ALL.len());
         assert!(app.status.is_some());
+    }
+
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn refresh_keeps_draft_identity_and_priority() {
+        let mut app =
+            App::init_async(Arc::new(crate::mock::MockService::new()), Flags::default()).await;
+        let saved = app.settings.bonded_adapters.clone();
+        drop(app.update(Message::AdapterMoved("mock-wifi".into(), 1)));
+        drop(app.update(Message::AdapterExpanded("mock-ethernet".into())));
+        let mut rows = app.service.adapters().await;
+        rows.reverse();
+        for v in &mut rows {
+            v.name = "Duplicate".into();
+            if v.id == "mock-ethernet" {
+                v.up = false;
+                v.ipv4.clear();
+            }
+        }
+        drop(app.update(Message::AdaptersRefreshed(rows)));
+        let grouped = app.adapter_groups();
+        assert_eq!(grouped[0].1[0].view.id, "mock-ethernet");
+        assert!(grouped[0].1[0].expanded);
+        assert_eq!(app.settings.bonded_adapters, saved);
+        assert_eq!(grouped.iter().map(|g| g.1.len()).sum::<usize>(), 8);
+    }
+
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn strip_and_graph_share_samples_and_reset() {
+        let mut app =
+            App::init_async(Arc::new(crate::mock::MockService::new()), Flags::default()).await;
+        for (up_bps, down_bps) in [(0, 0), (0, 100), (100, 0), (123456789, 987654321)] {
+            drop(app.update(Message::Event(ServiceEvent::Throughput {
+                up_bps,
+                down_bps,
+            })));
+            assert_eq!(app.throughput, Some((up_bps, down_bps)));
+            assert_eq!(app.rate_history.back().copied(), app.throughput);
+        }
+        for state in [
+            ServiceState::Disconnected,
+            ServiceState::Connecting,
+            ServiceState::Failed,
+        ] {
+            drop(app.update(Message::Event(ServiceEvent::StateChanged(state))));
+            assert!(app.throughput.is_none() && app.rate_history.is_empty());
+        }
     }
 
     /// Adapters screen flow (S7 + S11): toggle → priority REORDER → apply
@@ -4749,8 +4960,11 @@ mod tests {
                 quarantined: false,
                 bytes_up: eth.0,
                 bytes_down: eth.1,
+                hint: None,
             }],
             compression: Default::default(),
+            sequence: 0,
+            recovery: Default::default(),
         };
         // first sight: zero.
         app.sample_adapter_rates(&snap((1000, 5000)));
@@ -5255,7 +5469,19 @@ mod tests {
             },
         ];
 
-        // No search: all adapters, all in one group.
+        let groups = app.adapter_groups();
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].1[0].view.id, "eth0");
+        assert_eq!(groups[2].1[0].view.id, "bt0");
+        drop(app.update(Message::AdapterToggled("bt0".into())));
+        app.adapter_sort_direction = mt_service::SortDirection::Descending;
+        assert_eq!(app.adapter_groups()[0].1[1].view.id, "bt0");
+        app.adapter_search = "bluetooth".into();
+        assert_eq!(app.adapter_groups()[0].1.len(), 1);
+        app.adapter_search.clear();
+        drop(app.update(Message::AdapterToggled("bt0".into())));
+        app.settings.selected_first = false;
+        // Legacy display mode.
         let groups = app.adapter_groups();
         let total: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
         assert_eq!(total, 3);
@@ -5357,6 +5583,7 @@ mod tests {
         // Global order: Wi-Fi(0), Ethernet(1). Name-sorted type groups show
         // Ethernet first, so the visible row index is NOT the global index.
         app.adapters = vec![row("wifi", "Wi-Fi", true), row("eth", "Ethernet", false)];
+        app.settings.selected_first = false;
         app.adapter_group_mode = mt_service::AdapterGroupMode::AdapterType;
         app.adapter_sort_criteria = mt_service::AdapterSortCriteria::Name;
         let groups = app.adapter_groups();
@@ -5553,6 +5780,7 @@ mod tests {
             },
         ];
 
+        app.settings.selected_first = false;
         // Sort by name ascending.
         app.adapter_sort_criteria = mt_service::AdapterSortCriteria::Name;
         app.adapter_sort_direction = mt_service::SortDirection::Ascending;
@@ -5630,6 +5858,7 @@ mod tests {
         ];
 
         // Group by adapter type.
+        app.settings.selected_first = false;
         app.adapter_group_mode = mt_service::AdapterGroupMode::AdapterType;
         let groups = app.adapter_groups();
         let labels: Vec<&str> = groups.iter().map(|(l, _)| l.as_str()).collect();

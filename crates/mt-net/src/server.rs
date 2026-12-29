@@ -152,7 +152,7 @@ struct Shared {
     /// second profile landed `Failed` and the tunnel was dead until the
     /// whole app restarted. Tracked handles let the shutdown path FORCE-
     /// close whatever the grace period could not drain.
-    conns: std::sync::Mutex<Vec<tokio::task::AbortHandle>>,
+    conns: std::sync::Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Default for Shared {
@@ -181,6 +181,7 @@ enum InboundKind {
 /// `health_snapshot()`, run with [`ProxyServer::run`] on the caller's
 /// runtime (this library never creates a runtime).
 pub struct ProxyServer {
+    activity: Option<crate::activity::Sink>,
     socks_addr: SocketAddr,
     http_addr: SocketAddr,
     aggregator: Arc<Aggregator>,
@@ -338,6 +339,7 @@ impl ProxyServer {
     ) -> Self {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         Self {
+            activity: None,
             socks_addr,
             http_addr,
             aggregator: Arc::new(Aggregator::new(links)),
@@ -351,6 +353,11 @@ impl ProxyServer {
             qos: None,
             max_conns: 0,
         }
+    }
+
+    pub fn with_activity(mut self, sink: crate::activity::Sink) -> Self {
+        self.activity = Some(sink);
+        self
     }
 
     /// S21 (feature o): attach the fair-share scheduler (per-target group
@@ -410,9 +417,24 @@ impl ProxyServer {
         self.shared.http_local.get().copied()
     }
 
+    /// E96 (Phase B): the raw outbound links behind this server, for
+    /// protected recovery to re-verify the EXISTING engines.
+    pub fn links(&self) -> Vec<Arc<dyn crate::Outbound>> {
+        (0..self.aggregator.len())
+            .filter_map(|i| self.aggregator.link(i))
+            .collect()
+    }
+
     /// `(name, health)` snapshot of every link (for status surfaces).
     pub async fn health_snapshot(&self) -> Vec<(String, crate::LinkHealth)> {
         self.aggregator.snapshot().await
+    }
+
+    /// E103 (L3): authoritative per-link recovery hints keyed by link name,
+    /// delegated to the aggregator's outbounds' `recovery_hint()`. Fixes
+    /// `LinkStatus.hint` being permanently `None` (E102 L3).
+    pub fn recovery_hints(&self) -> Vec<(String, Option<String>)> {
+        self.aggregator.recovery_hints()
     }
 
     fn emit(&self, ev: ProxyEvent) {
@@ -483,55 +505,46 @@ impl ProxyServer {
         for t in &background {
             t.abort();
         }
+        let _ = socks_task.await;
+        let _ = http_task.await;
+        for task in background {
+            let _ = task.await;
+        }
         tracing::debug!(
             active = self.shared.active.load(Ordering::SeqCst),
             "shutdown: listeners closed; draining connections"
         );
         let drained = timeout(DRAIN_GRACE, self.wait_idle()).await.is_ok();
+        let connections =
+            std::mem::take(&mut *self.shared.conns.lock().unwrap_or_else(|p| p.into_inner()));
         if !drained {
-            // S21 P0 fix: force-close whatever the grace period could not
-            // drain. Every lingering task pins its accepted socket — whose
-            // LOCAL endpoint sits on a listener port — and would keep the
-            // next `run` from re-binding ("tunnel dies until restart").
-            // Aborting drops the sockets (RST/FIN at the kernel); the bind
-            // retry below covers the microscopic teardown race.
-            let forced = self.abort_lingering_conns();
+            let mut forced = 0;
+            for task in &connections {
+                if !task.is_finished() {
+                    task.abort();
+                    forced += 1;
+                }
+            }
             tracing::info!(
                 forced,
                 "shutdown: drain grace expired — force-closed lingering connections"
             );
+        }
+        for task in connections {
+            let _ = task.await;
         }
         tracing::info!("mt-net proxy server stopped");
         self.emit(ProxyEvent::Stopped);
         Ok(())
     }
 
-    /// Abort every tracked in-flight connection task; returns how many
-    /// were still running (aborting a finished task is a documented
-    /// no-op). Completed connections leave dead handles behind; the
-    /// push-side pruning keeps the list bounded.
-    fn abort_lingering_conns(&self) -> usize {
-        let mut conns = self.shared.conns.lock().unwrap_or_else(|p| p.into_inner());
-        let mut forced = 0;
-        conns.retain(|h| {
-            if h.is_finished() {
-                false
-            } else {
-                h.abort();
-                forced += 1;
-                false
-            }
-        });
-        forced
-    }
-
     /// Register a freshly spawned connection task for shutdown tracking.
-    fn track_conn(&self, handle: &tokio::task::JoinHandle<()>) {
+    fn track_conn(&self, handle: JoinHandle<()>) {
         let mut conns = self.shared.conns.lock().unwrap_or_else(|p| p.into_inner());
         if conns.len() >= CONN_TRACK_PRUNE {
             conns.retain(|h| !h.is_finished());
         }
-        conns.push(handle.abort_handle());
+        conns.push(handle);
     }
 
     /// Bind a listener, retrying briefly on failure (S21 P0 fix — see
@@ -611,15 +624,14 @@ impl ProxyServer {
             Action::Direct => match self.direct.connect(target).await {
                 Ok(s) => Ok((s, self.direct.name().to_string(), None)),
                 Err(e) => {
-                    tracing::warn!(target = %target, "direct connect failed: {e:#}");
+                    tracing::warn!("direct connect failed");
                     Err(socks5::rep_for_error(&e))
                 }
             },
             Action::Proxy => {
                 let Some((idx, link)) = self.aggregator.pick_link(self.policy, None).await else {
                     tracing::warn!(
-                        target = %target,
-                        "no candidate link available — failing this connection (listeners keep serving)"
+                        "no candidate link available - failing this connection (listeners keep serving)"
                     );
                     return Err(rep::GENERAL_FAILURE);
                 };
@@ -629,35 +641,25 @@ impl ProxyServer {
                         self.aggregator.record_conn_open(idx).await;
                         Ok((s, link.name().to_string(), Some(idx)))
                     }
-                    Err(first) => {
+                    Err(_) => {
                         // ONE transparent retry on a DIFFERENT link (see
                         // module docs for the "before any byte flows"
                         // reasoning).
                         tracing::warn!(
-                            link = link.name(),
-                            target = %target,
-                            "connect failed ({first:#}) — one transparent retry on a different link"
+                            "connect failed - one transparent retry on a different link"
                         );
                         self.aggregator.record_result(idx, false, None).await;
                         match self.aggregator.pick_link(self.policy, Some(idx)).await {
                             Some((idx2, link2)) => match link2.connect(target).await {
                                 Ok(s) => {
-                                    tracing::info!(
-                                        link = link2.name(),
-                                        target = %target,
-                                        "retry after first-link failure succeeded"
-                                    );
+                                    tracing::info!("retry after first-link failure succeeded");
                                     self.aggregator.record_result(idx2, true, None).await;
                                     self.aggregator.record_conn_open(idx2).await;
                                     Ok((s, link2.name().to_string(), Some(idx2)))
                                 }
                                 Err(second) => {
                                     self.aggregator.record_result(idx2, false, None).await;
-                                    tracing::warn!(
-                                        link = link2.name(),
-                                        target = %target,
-                                        "retry also failed: {second:#}"
-                                    );
+                                    tracing::warn!("retry also failed");
                                     Err(socks5::rep_for_error(&second))
                                 }
                             },
@@ -682,8 +684,16 @@ impl ProxyServer {
                 }
             };
         let action = self.router.route(&target);
+        let attempt = crate::activity::Attempt::begin(
+            self.activity.as_ref(),
+            "SOCKS5",
+            &target,
+            action,
+            peer,
+            stream.local_addr().ok(),
+        );
         if action == Action::Reject {
-            tracing::debug!(%peer, target = %target, "reject rule hit (socks5)");
+            tracing::debug!("reject rule hit (socks5)");
             let _ = socks5::send_error_reply(&mut stream, rep::NOT_ALLOWED).await;
             graceful_close(&mut stream).await;
             return;
@@ -700,8 +710,16 @@ impl ProxyServer {
                     target: target.to_string(),
                     link: link.clone(),
                 });
-                self.tunnel(stream, upstream, &target, &link, link_idx, Vec::new())
-                    .await;
+                self.tunnel(
+                    stream,
+                    upstream,
+                    &target,
+                    &link,
+                    link_idx,
+                    Vec::new(),
+                    attempt,
+                )
+                .await;
             }
             Err(rep_code) => {
                 let _ = socks5::send_error_reply(&mut stream, rep_code).await;
@@ -722,8 +740,16 @@ impl ProxyServer {
             }
         };
         let action = self.router.route(&parsed.target);
+        let attempt = crate::activity::Attempt::begin(
+            self.activity.as_ref(),
+            if parsed.is_connect { "CONNECT" } else { "HTTP" },
+            &parsed.target,
+            action,
+            peer,
+            stream.local_addr().ok(),
+        );
         if action == Action::Reject {
-            tracing::debug!(%peer, target = %parsed.target, "reject rule hit (http)");
+            tracing::debug!("reject rule hit (http)");
             let _ = http::write_simple(&mut stream, http::RESP_403).await;
             graceful_close(&mut stream).await;
             return;
@@ -766,6 +792,7 @@ impl ProxyServer {
                     &link,
                     link_idx,
                     parsed.tunnel_prefix,
+                    attempt,
                 )
                 .await;
             }
@@ -780,6 +807,7 @@ impl ProxyServer {
     /// module docs for the pump semantics). `link_idx` (Proxy path only)
     /// routes every pumped byte into that link's aggregator counter and
     /// closes the link's connection slot when the tunnel ends (S11).
+    #[allow(clippy::too_many_arguments)]
     async fn tunnel(
         &self,
         client: TcpStream,
@@ -788,10 +816,12 @@ impl ProxyServer {
         link: &str,
         link_idx: Option<usize>,
         prefix_up: Vec<u8>,
+        mut attempt: crate::activity::Attempt<'_>,
     ) {
         let started = Instant::now();
         let up_count = Arc::new(AtomicU64::new(0));
         let down_count = Arc::new(AtomicU64::new(0));
+        attempt.opened(up_count.clone(), down_count.clone(), link_idx);
         // S11: the per-link counter (up+down combined) the pumps bump.
         let link_counter = link_idx.and_then(|i| self.aggregator.link_bytes(i));
         // S21 (feature o): flows group by TARGET for fair sharing — one
@@ -805,7 +835,7 @@ impl ProxyServer {
         });
         let (client_rd, client_wr) = tokio::io::split(client);
         let (up_rd, up_wr) = tokio::io::split(upstream);
-        let pump_up = tokio::spawn(pump(
+        let pump_up = pump(
             client_rd,
             up_wr,
             prefix_up,
@@ -813,8 +843,8 @@ impl ProxyServer {
             Arc::clone(&self.shared.up_total),
             link_counter.clone(),
             qos.clone(),
-        ));
-        let pump_down = tokio::spawn(pump(
+        );
+        let pump_down = pump(
             up_rd,
             client_wr,
             Vec::new(),
@@ -822,28 +852,21 @@ impl ProxyServer {
             Arc::clone(&self.shared.down_total),
             link_counter,
             qos,
-        ));
-        // S21 P0 fix: the pumps are DETACHED children of this task — if a
-        // shutdown force-close aborts THIS task, dropping their JoinHandles
-        // would leave them running and keep the socket halves (and the
-        // listener-port local endpoint) open forever. Abort them when this
-        // future dies, whichever way it dies (drop of the guard runs on the
-        // normal path too — aborting a finished task is a no-op).
-        let pumps_guard = AbortPumpsOnDrop(vec![pump_up.abort_handle(), pump_down.abort_handle()]);
-        let (ra, rb) = join_pumps(pump_up, pump_down).await;
-        drop(pumps_guard);
-        for r in [&ra, &rb] {
-            if let Err(e) = r {
-                tracing::trace!(target = %target, link, "tunnel half ended: {e}");
-            }
+        );
+        // The connection task directly owns both halves. Joining that
+        // task on shutdown also guarantees the sockets have been dropped.
+        let outcome = join_pumps(pump_up, pump_down).await;
+        if outcome.is_err() {
+            tracing::trace!("tunnel half ended with an error");
         }
         let up = up_count.load(Ordering::Relaxed);
         let down = down_count.load(Ordering::Relaxed);
+        attempt.end(up, down, outcome.is_ok());
         if let Some(q) = &self.qos {
             q.unregister(&group);
         }
         let dur_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        tracing::debug!(target = %target, link, up, down, dur_ms, "connection closed");
+        tracing::debug!(up, down, dur_ms, "connection closed");
         if let Some(idx) = link_idx {
             self.aggregator.record_conn_close(idx).await;
         }
@@ -903,40 +926,24 @@ fn bump(conn: &AtomicU64, global: &AtomicU64, per_link: Option<&AtomicU64>, n: u
     }
 }
 
-/// S21 P0 fix: abort the tunnel's pump tasks when the owning connection
-/// task dies (see the `pumps_guard` in [`ProxyServer::tunnel`]).
-struct AbortPumpsOnDrop(Vec<tokio::task::AbortHandle>);
-
-impl Drop for AbortPumpsOnDrop {
-    fn drop(&mut self) {
-        for h in &self.0 {
-            h.abort();
-        }
-    }
-}
-
 /// Await both pumps: when the first one finishes with an ERROR, abort the
 /// other; a clean first finish keeps the other relaying until its own EOF.
 async fn join_pumps(
-    a: JoinHandle<std::io::Result<()>>,
-    b: JoinHandle<std::io::Result<()>>,
-) -> (std::io::Result<()>, std::io::Result<()>) {
+    a: impl std::future::Future<Output = std::io::Result<()>>,
+    b: impl std::future::Future<Output = std::io::Result<()>>,
+) -> std::io::Result<()> {
     use futures::future::Either;
-    let (first, other) = match futures::future::select(a, b).await {
-        Either::Left((ra, rest)) => (ra, rest),
-        Either::Right((rb, rest)) => (rb, rest),
-    };
-    let first_failed = matches!(first, Err(_) | Ok(Err(_)));
-    if first_failed {
-        other.abort();
+    futures::pin_mut!(a, b);
+    match futures::future::select(a, b).await {
+        Either::Left((result, rest)) => {
+            result?;
+            rest.await
+        }
+        Either::Right((result, rest)) => {
+            result?;
+            rest.await
+        }
     }
-    let first =
-        first.unwrap_or_else(|e| Err(std::io::Error::other(format!("pump task panicked: {e}"))));
-    let second = match other.await {
-        Ok(r) => r,
-        Err(e) => Err(std::io::Error::other(format!("pump task aborted: {e}"))),
-    };
-    (first, second)
 }
 
 async fn accept_loop(server: Arc<ProxyServer>, listener: TcpListener, kind: InboundKind) {
@@ -983,7 +990,7 @@ async fn accept_loop(server: Arc<ProxyServer>, listener: TcpListener, kind: Inbo
                 });
                 // S21 P0 fix: track the task so a later shutdown can force-
                 // close it (its socket holds a listener-port local endpoint).
-                server.track_conn(&handle);
+                server.track_conn(handle);
             }
             Err(e) => {
                 // Never unwrap-panic a listener (fail-open): log, breathe,

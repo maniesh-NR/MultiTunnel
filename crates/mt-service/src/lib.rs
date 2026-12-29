@@ -29,6 +29,8 @@ pub enum ServiceState {
 /// Point-in-time status for the Status screen.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatusSnapshot {
+    #[serde(default)]
+    pub sequence: u64,
     pub state: ServiceState,
     pub active_profile: Option<String>,
     pub up_since: Option<String>,
@@ -39,6 +41,105 @@ pub struct StatusSnapshot {
     /// stream-bonding-layer feature, default OFF everywhere).
     #[serde(default)]
     pub compression: CompressionStatus,
+    #[serde(default)]
+    pub recovery: RecoveryStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryPhase {
+    #[default]
+    Idle,
+    Waiting,
+    Retrying,
+    Exhausted,
+    InvalidConfiguration,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecoveryStatus {
+    pub generation: u64,
+    pub phase: RecoveryPhase,
+    pub attempts: u64,
+    /// None means unlimited.
+    pub limit: Option<u16>,
+    pub retry_in_seconds: Option<u64>,
+    pub last_failure: Option<String>,
+    pub system_proxy_blocked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoReconnectSettings {
+    pub enabled: bool,
+    pub max_attempts: u16,
+    pub unlimited: bool,
+    pub interval_seconds: u16,
+}
+
+impl Default for AutoReconnectSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_attempts: 10,
+            unlimited: false,
+            interval_seconds: 15,
+        }
+    }
+}
+
+impl AutoReconnectSettings {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !(1..=999).contains(&self.max_attempts) {
+            return Err("Automatic reconnection attempts must be between 1 and 999");
+        }
+        if !(1..=3600).contains(&self.interval_seconds) {
+            return Err("Automatic reconnection interval must be between 1 and 3600 seconds");
+        }
+        Ok(())
+    }
+}
+
+fn deserialize_auto_reconnect<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<AutoReconnectSettings, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    // Keep unrelated settings (especially proxy policy) if this section
+    // was explicitly malformed. A zero attempt limit fails validation.
+    Ok(
+        serde_json::from_value(value).unwrap_or_else(|_| AutoReconnectSettings {
+            enabled: false,
+            max_attempts: 0,
+            ..AutoReconnectSettings::default()
+        }),
+    )
+}
+
+#[cfg(test)]
+mod auto_reconnect_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_and_invalid_values_are_distinct() {
+        let mut value = serde_json::to_value(SettingsView::default()).unwrap();
+        value["system_proxy"] = true.into();
+        value.as_object_mut().unwrap().remove("auto_reconnect");
+        let legacy: SettingsView = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(legacy.auto_reconnect, AutoReconnectSettings::default());
+        for invalid in [
+            serde_json::json!({"max_attempts": 0}),
+            serde_json::json!(null),
+        ] {
+            value["auto_reconnect"] = invalid;
+            let settings: SettingsView = serde_json::from_value(value.clone()).unwrap();
+            assert!(settings.auto_reconnect.validate().is_err());
+            assert!(
+                settings.system_proxy,
+                "invalid retry settings must not reset proxy policy"
+            );
+        }
+    }
 }
 
 /// E72: bond-level compression negotiation state as the GUI reports it.
@@ -198,6 +299,11 @@ pub struct LinkStatus {
     pub quarantined: bool,
     pub bytes_up: u64,
     pub bytes_down: u64,
+    /// E91 Phase H: concise recovery explanation for a down link
+    /// (adapter unavailable / address changed / engine failed …),
+    /// from the engine's typed hint. `None` when healthy or unknown.
+    #[serde(default)]
+    pub hint: Option<String>,
 }
 
 /// S22: the adapter a link rides, from the `"<tag> [<adapter>]"` link
@@ -910,6 +1016,8 @@ pub struct SettingsView {
     #[serde(default)]
     pub theme_mode: String,
     pub system_proxy: bool,
+    #[serde(default, deserialize_with = "deserialize_auto_reconnect")]
+    pub auto_reconnect: AutoReconnectSettings,
     pub merge_policy: String,
     pub autostart: bool,
     /// Adapter ids to bond the tunnel across (S7). `#[serde(default)]` so
@@ -992,6 +1100,9 @@ pub struct SettingsView {
     /// older files → false (D8 version-free migration by serde default).
     #[serde(default)]
     pub qos_fair: bool,
+    /// Presentation only. Bonding order lives in bonded_adapters.
+    #[serde(default = "selected_first_default")]
+    pub selected_first: bool,
     /// S23: the remembered main-window WIDTH (restored at startup; saved
     /// debounced after a resize — see the app's Resized handler). Absent
     /// in older files → the stock 1080 (D8 version-free migration by
@@ -1243,6 +1354,10 @@ fn default_speed_test_url() -> String {
 fn default_speed_test_upload_url() -> String {
     "http://speed.cloudflare.com/__up".to_string()
 }
+fn selected_first_default() -> bool {
+    true
+}
+
 fn default_window_w() -> u32 {
     1080
 }
@@ -1281,6 +1396,7 @@ impl Default for SettingsView {
             // S18: fresh installs follow the OS appearance.
             theme_mode: "system".to_string(),
             system_proxy: false,
+            auto_reconnect: AutoReconnectSettings::default(),
             // D23: "balanced" is the v0.7.0+ stock policy.
             merge_policy: "balanced".to_string(),
             autostart: false,
@@ -1300,6 +1416,7 @@ impl Default for SettingsView {
             speed_test_url: default_speed_test_url(),
             speed_test_upload_url: default_speed_test_upload_url(),
             qos_fair: false,
+            selected_first: true,
             window_w: default_window_w(),
             window_h: default_window_h(),
             engine_log_max_bytes: default_engine_log_max_bytes(),
@@ -1314,6 +1431,7 @@ impl Default for SettingsView {
     }
 }
 
+pub mod activity;
 /// Live events pushed to the GUI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ServiceEvent {
@@ -1328,15 +1446,19 @@ pub enum ServiceEvent {
 /// `RealService`, mt-app's `MockService`.
 #[async_trait::async_trait]
 pub trait MtService: Send + Sync {
+    fn activity(&self, _version: u64) -> Option<activity::Snapshot> {
+        None
+    }
+    fn clear_activity(&self) {}
     async fn status(&self) -> StatusSnapshot;
     async fn connect(&self);
     async fn disconnect(&self);
     /// E72: restart the live session so persisted settings that do NOT
     /// auto-reconnect take effect (compression request changes, Q2 =
-    /// defer). A no-op when nothing is connected — the next connect
-    /// picks the settings up anyway. Never errors visibly: the GUI
-    /// reports via the status poll + log lines.
+    /// defer), or rebuild a failed session in place.
     async fn reconnect(&self) -> Result<(), String>;
+    async fn retry_now(&self, _generation: u64) {}
+    async fn cancel_recovery(&self, _generation: u64) {}
 
     async fn profiles(&self) -> Vec<ProfileView>;
     /// Parse + store a share link; errors are user-facing Strings that
@@ -1344,6 +1466,14 @@ pub trait MtService: Send + Sync {
     async fn import_link(&self, link: &str) -> Result<ProfileView, String>;
     async fn remove_profile(&self, id: &str) -> Result<(), String>;
     async fn set_active_profile(&self, id: &str) -> Result<(), String>;
+    /// Select the profile and rebuild a live tunnel (Status picker).
+    async fn switch_profile(&self, id: &str) -> Result<(), String> {
+        self.set_active_profile(id).await?;
+        if self.status().await.state == ServiceState::Connected {
+            self.reconnect().await?;
+        }
+        Ok(())
+    }
     async fn test_latency(&self, id: &str) -> Result<u32, String>;
 
     /// S19: the full editable material of one stored profile (the Edit
@@ -2150,13 +2280,16 @@ mod s19_migration_tests {
             "log_level": "info"
         }"#;
         let v: SettingsView = serde_json::from_str(json).expect("old settings load");
+        assert!(v.selected_first);
         assert!(!v.qos_fair, "absent key → scheduler off");
         let mut v = SettingsView::default_settings_for_tests();
         v.qos_fair = true;
+        v.selected_first = false;
         let json = serde_json::to_string(&v).expect("serialize");
         assert!(json.contains("\"qos_fair\":true"));
         let back: SettingsView = serde_json::from_str(&json).expect("reload");
         assert!(back.qos_fair);
+        assert!(!back.selected_first);
     }
 
     /// E69: settings.json written before E69 (no rotation/cap keys)

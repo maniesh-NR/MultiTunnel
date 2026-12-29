@@ -17,7 +17,50 @@ jobs:
       # S3-REV-C P2-7: cache cargo artifacts (the action's default keying,
       # no custom paths).
       - uses: Swatinem/rust-cache@v2
+      # E108: pinned Python for the supervised-admission fake-engine fixture.
+      # On Windows, MT_TEST_PYTHON must be an absolute path to an existing
+      # executable (crates/mt-engine/tests/supervised_admission.rs python()).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Resolve and verify MT_TEST_PYTHON (absolute executable path)
+        shell: bash
+        run: |
+          set -euo pipefail
+          py="$(python -c 'import sys; print(sys.executable)')"
+          "$py" -c 'import sys; print("MT_TEST_PYTHON:", sys.executable, sys.version)'
+          echo "MT_TEST_PYTHON=$py" >> "$GITHUB_ENV"
+      # E108: pinned real-Xray acceptance fixture (official Xray 26.11.9,
+      # verified SHA-256, generated TLS dest cert/key). Loopback-only.
+      - name: Provision pinned Xray 26.11.9 acceptance fixture
+        shell: bash
+        run: python scripts/provision_xray_fixture.py --out-dir "$RUNNER_TEMP/xray-fixture" --github-env "$GITHUB_ENV"
+      - name: Build mt-merge-server for stream acceptance
+        run: cargo build --locked -p mt-bond --bin mt-merge-server
+      - name: Resolve E101_MERGE_SERVER_EXE
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe="mt-merge-server"
+          if [ "$RUNNER_OS" = "Windows" ]; then exe="mt-merge-server.exe"; fi
+          p="$GITHUB_WORKSPACE/target/debug/$exe"
+          test -f "$p"
+          echo "E101_MERGE_SERVER_EXE=$p" >> "$GITHUB_ENV"
       - run: cargo test --workspace
+      # E109: explicit real-Xray acceptance matrix X01-X14 plus 10x X13 on
+      # both platforms, using the portable pinned fixture provisioned above.
+      - name: Real-Xray acceptance matrix X01-X14 (portable fixture)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for sc in X01 X02 X03 X04 X05 X06 X07 X08 X09 X10 X11 X12 X13 X14; do
+            echo "=== E101_XRAY_SCENARIO=$sc ==="
+            E101_XRAY_SCENARIO="$sc" cargo test --locked -p multitunnel --lib -- --exact real_service::tests::acceptance::e101_xray_recovery_scenario --nocapture
+          done
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            echo "=== X13 repeat $i/10 ==="
+            E101_XRAY_SCENARIO=X13 cargo test --locked -p multitunnel --lib -- --exact real_service::tests::acceptance::e101_xray_recovery_scenario --nocapture
+          done
       # S10: regression tests living inside the vendored iced patches.
       - run: cargo test -p iced_graphics -p iced_tiny_skia --lib
       # S6-REV-B P2-5: the GUI headless smoke run (view construction, theme

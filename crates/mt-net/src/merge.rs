@@ -226,6 +226,16 @@ pub(crate) fn pick_excluding(
     now: Instant,
     excluded: Option<usize>,
 ) -> Option<usize> {
+    pick_eligible(healths, policy, counter, now, |i| excluded != Some(i))
+}
+
+fn pick_eligible(
+    healths: &mut [LinkHealth],
+    policy: MergePolicy,
+    counter: &mut u64,
+    now: Instant,
+    eligible: impl Fn(usize) -> bool,
+) -> Option<usize> {
     // Lazily expire quarantines in place (why pick takes &mut healths).
     // Expiry is a full recovery: the failure streak is closed and the link
     // is re-admitted optimistically (see module docs).
@@ -240,8 +250,13 @@ pub(crate) fn pick_excluding(
     }
     let mut tier1 = Vec::new();
     let mut tier2 = Vec::new();
+    let mut last_resort = Vec::new();
     for (i, h) in healths.iter().enumerate() {
-        if excluded == Some(i) || h.quarantined_until.is_some() {
+        if !eligible(i) {
+            continue;
+        }
+        last_resort.push(i);
+        if h.quarantined_until.is_some() {
             continue;
         }
         if h.ok {
@@ -261,12 +276,6 @@ pub(crate) fn pick_excluding(
     // link still fails the dial with the usual error (fail-open at the
     // data plane, per the module contract). The `excluded` guarantee
     // (retry lands on a DIFFERENT link) is preserved.
-    let last_resort: Vec<usize> = healths
-        .iter()
-        .enumerate()
-        .filter(|&(i, _)| excluded != Some(i))
-        .map(|(i, _)| i)
-        .collect();
     let candidates = if !tier1.is_empty() {
         &tier1
     } else if !tier2.is_empty() {
@@ -422,6 +431,17 @@ impl Aggregator {
         self.links.get(idx).cloned()
     }
 
+    /// E103 (L3): authoritative per-link recovery hints keyed by link name,
+    /// derived from each outbound's own `recovery_hint()` (managed engine
+    /// `state.hint`). Previously `LinkStatus.hint` was hardcoded `None` and
+    /// `recovery_hint` was never called; this exposes the authoritative text.
+    pub fn recovery_hints(&self) -> Vec<(String, Option<String>)> {
+        self.links
+            .iter()
+            .map(|l| (l.name().to_string(), l.recovery_hint().map(str::to_string)))
+            .collect()
+    }
+
     /// S11: the cumulative byte counter of link `idx` (up+down). The
     /// tunnel pumps `fetch_add` on it as bytes flow; [`Self::tick_loads`]
     /// derives the deltas. `None` when `idx` is out of range.
@@ -478,7 +498,11 @@ impl Aggregator {
         self.links
             .iter()
             .zip(hs.iter())
-            .map(|(l, h)| (l.name().to_string(), h.clone()))
+            .map(|(l, h)| {
+                let mut health = h.clone();
+                health.ok &= l.ready_for_traffic();
+                (l.name().to_string(), health)
+            })
             .collect()
     }
 
@@ -530,7 +554,9 @@ impl Aggregator {
         let now = Instant::now();
         let mut hs = self.healths.lock().await;
         let mut counter = lock_counter(&self.counter);
-        let idx = pick_excluding(&mut hs, policy, &mut counter, now, excluded)?;
+        let idx = pick_eligible(&mut hs, policy, &mut counter, now, |idx| {
+            excluded != Some(idx) && self.links[idx].ready_for_traffic()
+        })?;
         let link = self.links.get(idx)?.clone();
         Some((idx, link))
     }
@@ -560,14 +586,16 @@ pub(crate) async fn prober_loop(
 ) {
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let Some(link) = aggregator.link(idx) else {
+        return;
+    };
     loop {
         tokio::select! {
-            _ = ticker.tick() => {}
+            biased;
             _ = wait_for_shutdown(&mut shutdown) => break,
+            _ = ticker.tick() => {}
+            _ = link.wait_for_reprobe() => {}
         }
-        let Some(link) = aggregator.link(idx) else {
-            break;
-        };
         let (ok, latency) = probe_once(link.as_ref(), &target, PROBE_TIMEOUT).await;
         if let Some(h) = aggregator.record_result(idx, ok, latency).await {
             tracing::debug!(link = link.name(), ok, "probe result");

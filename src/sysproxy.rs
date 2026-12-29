@@ -69,13 +69,24 @@ enum SnapValue<T> {
 /// the JSON round-trip. Missing JSON fields deserialize to `Absent` so a
 /// hand-edited snapshot still restores.
 ///
-/// Mid-set half-applied window: `set` writes `ProxyEnable=1` BEFORE
-/// `ProxyServer`/`ProxyOverride`, and registry writes are not
-/// transactional — a crash between them leaves the proxy "enabled" with the
-/// previous server value. The snapshot saved just before the first write
-/// makes the next `restore()` (a manual disconnect, or the stale-snapshot
-/// self-heal at the start of the next `connect()`) roll that half-applied
-/// state back to the true pre-change values.
+/// The registry writes are not transactional across a process crash.
+/// The keep-first snapshot allows a later explicit `restore()` to
+/// recover the original values.
+/// E96 (Phase E): versioned ownership metadata written with the keep-first
+/// snapshot. Backward-compatible: legacy snapshots deserialize with `None`.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SnapshotOwner {
+    #[serde(default)]
+    pub schema: u32,
+    #[serde(default)]
+    pub install_id: String,
+    #[serde(default)]
+    pub pid: u32,
+    #[serde(default)]
+    pub instance: String,
+}
+
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Snapshot {
@@ -87,6 +98,8 @@ pub(crate) struct Snapshot {
     proxy_override: SnapValue<String>,
     #[serde(default, rename = "autoConfigURL")]
     autoconfig_url: SnapValue<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "mtOwner")]
+    mt_owner: Option<SnapshotOwner>,
 }
 
 /// Build a snapshot from (tri-state) registry reads. Pure mapping:
@@ -103,6 +116,7 @@ fn snapshot_from(
         proxy_server,
         proxy_override,
         autoconfig_url,
+        mt_owner: None,
     }
 }
 
@@ -206,6 +220,96 @@ fn snapshot_path(state_dir: &Path) -> std::path::PathBuf {
     state_dir.join(SNAPSHOT_FILE)
 }
 
+/// E96 (Phase E): stable per-installation id (state_dir/install-id).
+#[cfg(any(windows, test))]
+pub(crate) fn install_id(state_dir: &Path) -> String {
+    let path = state_dir.join("install-id");
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        let t = s.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    let id = format!(
+        "mt-{:x}-{:x}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let _ = std::fs::create_dir_all(state_dir);
+    if let Err(e) = crate::fsutil::write_private_atomic(&path, &id) {
+        // I1 (E103): surface the previously-ignored write error. The in-memory
+        // id is still returned, but if it is not persisted the next process
+        // regenerates it and ownership checks fail closed (conservative).
+        tracing::error!(
+            "install-id write failed for {:?}: {e}; ownership will fail closed until re-persisted",
+            path
+        );
+    }
+    id
+}
+
+#[cfg(any(windows, test))]
+fn process_instance() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        format!(
+            "{:x}-{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        )
+    })
+    .as_str()
+}
+
+#[cfg(any(windows, test))]
+fn current_owner(state_dir: &Path) -> SnapshotOwner {
+    SnapshotOwner {
+        schema: 1,
+        install_id: install_id(state_dir),
+        pid: std::process::id(),
+        instance: process_instance().to_string(),
+    }
+}
+
+/// E96 (Phase E): adopt a verified prior MultiTunnel-owned snapshot.
+/// Ownership requires schema 1 and a matching installation id; legacy /
+/// indeterminate snapshots are left untouched (false). On adoption the
+/// original configuration is restored and the snapshot is consumed.
+#[cfg(all(windows, not(test)))]
+pub(crate) fn adopt_owned_snapshot(state_dir: &Path) -> bool {
+    let Ok(Some(snap)) = load_snapshot(state_dir) else {
+        return false;
+    };
+    let owned = snap.mt_owner.as_ref().is_some_and(|o| {
+        o.schema == 1 && !o.install_id.is_empty() && o.install_id == install_id(state_dir)
+    });
+    if !owned {
+        return false;
+    }
+    restore(state_dir).is_ok()
+}
+
+#[cfg(all(windows, not(test)))]
+pub(crate) fn has_verified_owned_snapshot(state_dir: &Path) -> bool {
+    let Ok(Some(snap)) = load_snapshot(state_dir) else {
+        return false;
+    };
+    snap.mt_owner.as_ref().is_some_and(|o| {
+        o.schema == 1 && !o.install_id.is_empty() && o.install_id == install_id(state_dir)
+    })
+}
+
+#[cfg(all(windows, not(test)))]
+pub(crate) fn has_snapshot(state_dir: &Path) -> bool {
+    snapshot_path(state_dir).is_file()
+}
+
 /// Serialize + write the snapshot to `state_dir/sysproxy.json` with
 /// keep-first semantics: an existing snapshot is NEVER overwritten (the
 /// first saved state is the one `restore` must return to, e.g. after a
@@ -222,7 +326,12 @@ fn save_snapshot(state_dir: &Path, snap: &Snapshot) -> crate::error::Result<()> 
         return Ok(());
     }
     std::fs::create_dir_all(state_dir)?;
-    let body = serde_json::to_string_pretty(snap)?;
+    // E96 (Phase E): stamp versioned MultiTunnel ownership metadata.
+    let mut owned = snap.clone();
+    if owned.mt_owner.is_none() {
+        owned.mt_owner = Some(current_owner(state_dir));
+    }
+    let body = serde_json::to_string_pretty(&owned)?;
     crate::fsutil::write_private_atomic(&path, &body)
         .map_err(|e| crate::err!("failed to write proxy snapshot {}: {}", path.display(), e))
 }
@@ -435,6 +544,49 @@ fn refresh_internet_settings() -> crate::error::Result<()> {
     Ok(())
 }
 
+/// Finish a snapshot restore: the snapshot file is removed ONLY after the
+/// registry writes AND the WinINET notification succeed (in that order,
+/// inside `write_and_refresh`). If notification fails the snapshot stays on
+/// disk, so a retry re-applies the saved values instead of falling into the
+/// no-snapshot "disable" branch and silently turning off a proxy the user
+/// had enabled before MultiTunnel touched it (E91 I02).
+#[cfg(any(windows, test))]
+fn finish_restore(
+    write_and_refresh: impl FnOnce() -> crate::error::Result<()>,
+    remove_snapshot: impl FnOnce() -> crate::error::Result<()>,
+) -> crate::error::Result<()> {
+    write_and_refresh()?;
+    remove_snapshot()
+}
+
+#[cfg(any(windows, test))]
+fn apply_with_rollback(
+    apply: impl FnOnce() -> crate::error::Result<()>,
+    rollback: impl FnOnce() -> crate::error::Result<()>,
+) -> crate::error::Result<()> {
+    match apply() {
+        Ok(()) => Ok(()),
+        Err(error) => match rollback() {
+            Ok(()) => Err(error),
+            Err(rollback_error) => Err(crate::err!(
+                "{error}; restoring prior proxy failed: {rollback_error}"
+            )),
+        },
+    }
+}
+
+#[cfg(windows)]
+fn apply_strings(key: &winreg::RegKey, snapshot: &Snapshot) -> crate::error::Result<()> {
+    for (name, action) in string_write_plan(snapshot) {
+        match action {
+            StrAction::Write(v) => reg_set_string(key, name, &v)?,
+            StrAction::Delete => reg_delete_string(key, name)?,
+            StrAction::Leave => {}
+        }
+    }
+    Ok(())
+}
+
 /// Enable the system proxy pointing at `proxy_addr` (see module contract).
 /// `proxy_override` is written VERBATIM — including when empty, which
 /// means "no local exceptions" in WinINET semantics (S2-REV-C P2-8/10);
@@ -451,7 +603,10 @@ pub fn set(proxy_addr: &str, proxy_override: &str, state_dir: &Path) -> crate::e
         );
         // S5-REV-C P1b: refuse rather than destroy exotic-typed user data
         // (nothing has been written yet — no snapshot is saved either).
-        let opaque = opaque_overwritten_string_names(&current);
+        let mut opaque = opaque_overwritten_string_names(&current);
+        if matches!(current.proxy_enable, SnapValue::Opaque { .. }) {
+            opaque.push("ProxyEnable");
+        }
         if !opaque.is_empty() {
             return Err(crate::err!(
                 "registry value(s) {} present with an unexpected type — refusing \
@@ -463,17 +618,28 @@ pub fn set(proxy_addr: &str, proxy_override: &str, state_dir: &Path) -> crate::e
         // Save the pre-change state once; never clobber an existing snapshot.
         save_snapshot(state_dir, &current)?;
 
-        // Mid-set half-applied window (see the Snapshot docs):
-        // ProxyEnable=1 is written BEFORE ProxyServer/ProxyOverride and the
-        // writes are not transactional — a crash in between leaves the proxy
-        // "enabled" with the previous server value. The snapshot saved just
-        // above lets the next restore() (disconnect, or the next connect()'s
-        // stale-snapshot self-heal) roll that state back.
-        reg_set_dword(&key, "ProxyEnable", 1)?;
-        for (name, value) in set_string_plan(proxy_addr, proxy_override) {
-            reg_set_string(&key, name, &value)?;
-        }
-        refresh_internet_settings()?;
+        // Restore the immediate prior endpoint on a failed handoff.
+        // The disk snapshot predates the tunnel and may describe an
+        // unprotected route; it is for explicit relinquishment.
+        apply_with_rollback(
+            || {
+                for (name, value) in set_string_plan(proxy_addr, proxy_override) {
+                    reg_set_string(&key, name, &value)?;
+                }
+                reg_set_dword(&key, "ProxyEnable", 1)?;
+                refresh_internet_settings()
+            },
+            || {
+                let strings = apply_strings(&key, &current);
+                let enable = match current.proxy_enable {
+                    SnapValue::Value(value) => reg_set_dword(&key, "ProxyEnable", value),
+                    SnapValue::Absent => reg_delete_string(&key, "ProxyEnable"),
+                    SnapValue::Opaque { .. } => Ok(()),
+                };
+                let refresh = refresh_internet_settings();
+                strings.and(enable).and(refresh)
+            },
+        )?;
     }
     #[cfg(not(windows))]
     {
@@ -495,18 +661,16 @@ pub fn restore(state_dir: &Path) -> crate::error::Result<()> {
                 // (S5-REV-C P1a): the pre-S5 fail-safe "disabled" unless a
                 // real value was captured.
                 let EnableAction::Write(enable) = enable_action(&saved.proxy_enable);
-                reg_set_dword(&key, "ProxyEnable", enable)?;
-                for (name, action) in string_write_plan(&saved) {
-                    match action {
-                        StrAction::Write(v) => reg_set_string(&key, name, &v)?,
-                        StrAction::Delete => reg_delete_string(&key, name)?,
-                        // Opaque (present, unexpected type pre-change):
-                        // NEVER delete or overwrite (S2-REV-C P2-5).
-                        StrAction::Leave => {}
-                    }
-                }
-                remove_snapshot(state_dir)?;
-                refresh_internet_settings()?;
+                // Snapshot removal is LAST (E91 I02): a failed notification
+                // leaves the snapshot in place for a faithful retry.
+                finish_restore(
+                    || {
+                        reg_set_dword(&key, "ProxyEnable", enable)?;
+                        apply_strings(&key, &saved)?;
+                        refresh_internet_settings()
+                    },
+                    || remove_snapshot(state_dir),
+                )?;
             }
             RestorePlan::Disable => {
                 let key = open_inet_settings(KEY_SET_VALUE)?;
@@ -543,13 +707,75 @@ pub fn restore(state_dir: &Path) -> crate::error::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        enable_action, load_snapshot, opaque_overwritten_string_names, remove_snapshot,
-        restore_plan, save_snapshot, set_string_plan, snapshot_from, snapshot_path, str_action,
-        string_write_plan, EnableAction, RestorePlan, SnapValue, Snapshot, StrAction,
+        current_owner, enable_action, finish_restore, load_snapshot,
+        opaque_overwritten_string_names, remove_snapshot, restore_plan, save_snapshot,
+        set_string_plan, snapshot_from, snapshot_path, str_action, string_write_plan, EnableAction,
+        RestorePlan, SnapValue, Snapshot, StrAction,
     };
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// E91 I02: when the WinINET notification fails after the registry
+    /// writes, the snapshot must survive so the retry restores the saved
+    /// values instead of disabling a previously-enabled proxy.
+    #[test]
+    fn failed_restore_notification_keeps_the_snapshot_for_retry() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let order = Rc::new(std::cell::RefCell::new(Vec::<&str>::new()));
+        let removed = Rc::new(Cell::new(false));
+        let result = finish_restore(
+            || {
+                order.borrow_mut().push("write+refresh");
+                Err(crate::err!("injected notification failure"))
+            },
+            || {
+                removed.set(true);
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert!(!removed.get(), "snapshot must not be removed on failure");
+        let result = finish_restore(
+            || {
+                order.borrow_mut().push("write+refresh");
+                Ok(())
+            },
+            || {
+                order.borrow_mut().push("remove");
+                removed.set(true);
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert!(removed.get());
+        assert_eq!(
+            order.borrow().as_slice(),
+            ["write+refresh", "write+refresh", "remove"],
+            "removal runs strictly after a successful write+refresh"
+        );
+    }
+
+    #[test]
+    fn failed_notification_rolls_back_the_immediate_endpoint() {
+        let proxy = std::cell::Cell::new("owned blocking listener");
+        let old = proxy.get();
+        let result = super::apply_with_rollback(
+            || {
+                proxy.set("new listener");
+                Err(crate::err!(
+                    "injected notification failure after registry write"
+                ))
+            },
+            || {
+                proxy.set(old);
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(proxy.get(), "owned blocking listener");
+    }
 
     /// Unique throwaway state_dir per test. Tests are registry-free: they
     /// only exercise the pure serde/file helpers, never HKCU.
@@ -574,6 +800,7 @@ mod tests {
             proxy_server: SnapValue::Value("127.0.0.1:10808".to_string()),
             proxy_override: SnapValue::Value("localhost;*.local;192.168.*".to_string()),
             autoconfig_url: SnapValue::Value("http://127.0.0.1:8081/proxy.pac".to_string()),
+            mt_owner: None,
         }
     }
 
@@ -621,7 +848,8 @@ mod tests {
     #[test]
     fn snapshot_file_save_load_remove_roundtrip() {
         let dir = temp_state_dir("save-load-remove");
-        let s = sample();
+        let mut s = sample();
+        s.mt_owner = Some(current_owner(&dir));
 
         assert!(load_snapshot(&dir).unwrap().is_none(), "no snapshot yet");
 
@@ -650,7 +878,8 @@ mod tests {
     #[test]
     fn snapshot_file_save_never_overwrites() {
         let dir = temp_state_dir("never-overwrite");
-        let first = sample();
+        let mut first = sample();
+        first.mt_owner = Some(current_owner(&dir));
         save_snapshot(&dir, &first).unwrap();
 
         let second = Snapshot {
@@ -658,6 +887,7 @@ mod tests {
             proxy_server: SnapValue::Value("9.9.9.9:1".to_string()),
             proxy_override: SnapValue::Absent,
             autoconfig_url: SnapValue::Absent,
+            mt_owner: None,
         };
         save_snapshot(&dir, &second).unwrap(); // Ok, but must keep `first`
 
@@ -698,9 +928,11 @@ mod tests {
 
         // Healthy snapshot → apply it (payload verified too).
         let healthy = temp_state_dir("plan-apply");
-        save_snapshot(&healthy, &sample()).unwrap();
+        let mut expected = sample();
+        expected.mt_owner = Some(current_owner(&healthy));
+        save_snapshot(&healthy, &expected).unwrap();
         match restore_plan(load_snapshot(&healthy)) {
-            RestorePlan::Apply(s) => assert_eq!(s, sample()),
+            RestorePlan::Apply(s) => assert_eq!(s, expected),
             other => panic!("expected Apply, got {other:?}"),
         }
         let _ = fs::remove_dir_all(&healthy);
@@ -861,7 +1093,11 @@ mod tests {
         let dir = temp_state_dir("opaque-roundtrip");
         save_snapshot(&dir, &s).unwrap();
         let back = load_snapshot(&dir).unwrap().expect("snapshot saved");
-        assert_eq!(back, s);
+        // E96 (Phase E): saving stamps versioned MultiTunnel ownership
+        // metadata; everything else (Opaque markers included) survives.
+        let mut expected = s;
+        expected.mt_owner = Some(current_owner(&dir));
+        assert_eq!(back, expected);
         assert_eq!(
             back.proxy_server,
             SnapValue::Opaque {
@@ -925,12 +1161,20 @@ mod tests {
             SnapValue::Absent,
         );
         save_snapshot(&dir, &s).unwrap();
-        let names: Vec<String> = fs::read_dir(&dir)
+        let mut names: Vec<String> = fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, vec!["sysproxy.json".to_string()], "no temp residue");
+        names.sort();
+        // E96 (Phase E): `install-id` is the persisted per-installation
+        // ownership identity (written atomically with the snapshot), not
+        // temp residue; the only snapshot artifact must be sysproxy.json.
+        assert_eq!(
+            names,
+            vec!["install-id".to_string(), "sysproxy.json".to_string()],
+            "no temp residue"
+        );
         assert!(load_snapshot(&dir).unwrap().is_some());
         let _ = fs::remove_dir_all(&dir);
     }

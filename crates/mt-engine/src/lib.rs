@@ -47,7 +47,10 @@ use serde_json::json;
 
 pub mod engine;
 
-pub use engine::{engine_file_stem, EngineCommand, EngineError, EnginePolicy, ManagedEngine};
+pub use engine::{
+    engine_file_stem, EngineCommand, EngineError, EngineEvent, EngineObservation, EnginePolicy,
+    ManagedEngine, StartFailReason,
+};
 
 /// A VLESS+REALITY server endpoint (mirror of the root `config::Server`
 /// semantics; field names are the engine's own).
@@ -106,9 +109,8 @@ pub trait EngineLocator: Send + Sync {
 /// source at EVERY spawn/respawn and rewrites the config when the
 /// address moved.
 ///
-/// `None` = the adapter is gone or has no IPv4: the engine dials unpinned
-/// (the OS routing table decides) with a warning — strictly better than
-/// dialing from an address that is no longer assigned.
+/// `None` means no usable source is available. The pinned engine cannot
+/// respawn until its source address is available again.
 pub trait SendThroughSource: Send + Sync {
     /// Current local IPv4 to bind this engine's outgoing socket to.
     fn current_bind(&self) -> Option<String>;

@@ -25,6 +25,8 @@ import json
 import os
 import socket
 import sys
+import threading
+import time
 
 
 def recvn(conn, n):
@@ -79,6 +81,17 @@ def serve(conn, cfg_path):
             return
         if recvn(conn, 2) is None:
             return
+        slow_path = cfg_path + ".slow"
+        if os.path.exists(slow_path):
+            # S29 test-only mode: delay the CONNECT reply so the engine's
+            # verification probe is slow (M03 completes) or cancellable
+            # (M06) through the ENGINE, not a special target.
+            try:
+                with open(slow_path) as _f:
+                    _d = float(_f.read().strip() or "3")
+            except Exception:
+                _d = 3.0
+            time.sleep(_d)
         conn.sendall(b"\x05\x00\x00\x01" + b"\x00" * 6)
         if os.path.exists(cfg_path + ".mute"):
             # S24 issue #5 regression mode: inbound answered success but the
@@ -128,9 +141,9 @@ def main():
         # S24 issue #4 regression mode: pretend the pinned sendThrough is
         # stale (Xray's exact WSAEADDRNOTAVAIL wording) — 5 consecutive
         # lines, well past the engine's trip threshold.
-        for _ in range(5):
+        for ident in range(5):
             sys.stderr.write(
-                "2026/11/29 00:00:00 [Warning] failed to dial outbound: "
+                f"2026/11/29 00:00:00 [Warning] [{ident}] failed to dial outbound: "
                 "socks > tcp/xray: bind: The requested address is not valid "
                 "in its context.\n"
             )
@@ -156,7 +169,9 @@ def main():
             return 1
         # Exit file is only checked between connections; tests close
         # their connections before killing via the exit file.
-        serve(conn, cfg_path)
+        # Serve each connection in its own thread so concurrent dials
+        # (M15) are not serialized behind an open connection.
+        threading.Thread(target=serve, args=(conn, cfg_path), daemon=True).start()
 
 
 if __name__ == "__main__":
