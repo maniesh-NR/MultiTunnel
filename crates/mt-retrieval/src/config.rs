@@ -66,6 +66,15 @@ pub struct FallbackConfig {
     pub global_deadline_s: u64,
     #[serde(default = "default_concurrency")]
     pub concurrency: usize,
+    /// Bounded cache capacity (entries).
+    #[serde(default = "default_cache_entries")]
+    pub cache_max_entries: usize,
+    /// Cache TTL in seconds.
+    #[serde(default = "default_cache_ttl_s")]
+    pub cache_ttl_s: u64,
+    /// Maximum cached response bytes (larger responses are not cached).
+    #[serde(default = "default_cache_max_bytes")]
+    pub cache_max_bytes: usize,
 }
 
 fn default_true() -> bool {
@@ -84,6 +93,18 @@ fn default_concurrency() -> usize {
     8
 }
 
+fn default_cache_entries() -> usize {
+    256
+}
+
+fn default_cache_ttl_s() -> u64 {
+    300
+}
+
+fn default_cache_max_bytes() -> usize {
+    1 << 20
+}
+
 impl Default for FallbackConfig {
     fn default() -> Self {
         FallbackConfig {
@@ -92,6 +113,9 @@ impl Default for FallbackConfig {
             per_backend_timeout_s: default_backend_timeout_s(),
             global_deadline_s: default_global_deadline_s(),
             concurrency: default_concurrency(),
+            cache_max_entries: default_cache_entries(),
+            cache_ttl_s: default_cache_ttl_s(),
+            cache_max_bytes: default_cache_max_bytes(),
         }
     }
 }
@@ -206,6 +230,28 @@ impl GatewayConfig {
             let env_name = format!("MT_BACKEND_SECRET_{}", b.id.to_ascii_uppercase());
             if let Ok(v) = std::env::var(&env_name) {
                 b.secret = Some(v);
+            }
+            // backend endpoints must be loopback (SSRF hardening): a gateway
+            // must never be configured to fetch through a non-loopback backend
+            // origin.
+            if !b.endpoint.is_empty() {
+                let parsed = url::Url::parse(&b.endpoint).map_err(|_| {
+                    GatewayError::BadRequest(format!("invalid backend endpoint {}", b.endpoint))
+                })?;
+                let host = parsed.host().ok_or_else(|| {
+                    GatewayError::BadRequest(format!("backend endpoint missing host {}", b.endpoint))
+                })?;
+                let loopback = match host {
+                    url::Host::Ipv4(ip) => ip.is_loopback(),
+                    url::Host::Ipv6(ip) => ip.is_loopback(),
+                    url::Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
+                };
+                if !loopback {
+                    return Err(GatewayError::BadRequest(format!(
+                        "backend endpoint must be loopback: {}",
+                        b.endpoint
+                    )));
+                }
             }
         }
         Ok(cfg)

@@ -15,7 +15,7 @@
 use crate::config::{token_matches, token_sha256, GatewayConfig};
 use crate::error::GatewayError;
 use crate::fallback::Gateway;
-use crate::types::{BackendId, RetrievalRequest};
+use crate::types::{BackendId, ErrorClass, RetrievalRequest};
 use http::{Method, StatusCode};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
@@ -23,11 +23,16 @@ use hyper_util::rt::TokioIo;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
+
+const MAX_REQUEST_BYTES: usize = 1024 * 1024; // 1 MiB request body cap
+const MAX_CONCURRENCY: usize = 64;
 
 pub struct ServerState {
     pub gateway: Arc<Gateway>,
     pub token_hash: [u8; 32],
     pub cfg: GatewayConfig,
+    pub permits: Arc<Semaphore>,
 }
 
 fn json_response(
@@ -52,6 +57,21 @@ fn err_json(
         status,
         serde_json::json!({"error": {"class": class, "message": msg}}),
     )
+}
+
+fn safe_message(class: ErrorClass) -> &'static str {
+    match class {
+        ErrorClass::PolicyDenied => "request denied by policy",
+        ErrorClass::Unauthorized => "unauthorized",
+        ErrorClass::DestinationDenied => "destination denied access",
+        ErrorClass::DestinationRateLimited => "destination rate limited",
+        ErrorClass::Timeout => "backend timed out",
+        ErrorClass::DeadlineExceeded => "deadline exceeded",
+        ErrorClass::Overloaded => "gateway overloaded",
+        ErrorClass::Infrastructure => "backend unavailable",
+        ErrorClass::Unsupported => "operation not supported",
+        ErrorClass::InvalidResponse => "invalid backend response",
+    }
 }
 
 fn authorized(req: &hyper::Request<Incoming>, token_hash: &[u8; 32]) -> bool {
@@ -122,10 +142,10 @@ async fn handle_mcp(
                             Ok(resp) => Ok(serde_json::json!({
                                 "content": [{"type": "text", "text": serde_json::to_string_pretty(&resp).unwrap_or_default()}]
                             })),
-                            Err(e) => Err((
+                            Err(_e) => Err((
                                 StatusCode::BAD_GATEWAY,
                                 "retrieval_failed",
-                                format!("{:?}", e),
+                                "retrieval failed".to_string(),
                             )),
                         },
                         Err(e) => Err((StatusCode::BAD_REQUEST, "bad_arguments", e.to_string())),
@@ -186,10 +206,36 @@ async fn handle(
             "bearer token required",
         ));
     }
-    let body_bytes = http_body_util::BodyExt::collect(req.into_body())
-        .await
-        .map(|b| b.to_bytes())
-        .unwrap_or_default();
+    let _permit = match state.permits.clone().try_acquire_owned() {
+        Ok(p) => p,
+        Err(_) => {
+            return Ok(err_json(
+                StatusCode::TOO_MANY_REQUESTS,
+                "concurrency_limit",
+                "gateway concurrency limit reached",
+            ));
+        }
+    };
+    let body_bytes = match http_body_util::BodyExt::collect(req.into_body()).await {
+        Ok(collected) => {
+            let bytes = collected.to_bytes();
+            if bytes.len() > MAX_REQUEST_BYTES {
+                return Ok(err_json(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload_too_large",
+                    "request body exceeded gateway limit",
+                ));
+            }
+            bytes
+        }
+        Err(_) => {
+            return Ok(err_json(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "could not read request body",
+            ));
+        }
+    };
     let body: serde_json::Value =
         serde_json::from_slice(&body_bytes).unwrap_or(serde_json::Value::Null);
 
@@ -216,14 +262,14 @@ async fn handle(
                         Ok(err_json(
                             status,
                             &format!("{:?}", e.class()),
-                            &format!("{e}"),
+                            safe_message(e.class()),
                         ))
                     }
                 },
-                Err(e) => Ok(err_json(
+                Err(_) => Ok(err_json(
                     StatusCode::BAD_REQUEST,
                     "bad_request",
-                    &e.to_string(),
+                    "invalid request body",
                 )),
             }
         }
@@ -293,6 +339,7 @@ pub async fn run_server(
         gateway,
         token_hash: token_sha256(&token),
         cfg,
+        permits: Arc::new(Semaphore::new(MAX_CONCURRENCY)),
     });
     let listener = TcpListener::bind(addr).await?;
     tracing::info!(%addr, "mt-retrieval-gateway listening (loopback, bearer auth)");

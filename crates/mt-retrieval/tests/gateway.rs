@@ -94,6 +94,7 @@ fn test_config(backends: Vec<BackendConfig>) -> GatewayConfig {
             per_backend_timeout_s: 5,
             global_deadline_s: 20,
             concurrency: 4,
+            ..FallbackConfig::default()
         },
         ..Default::default()
     }
@@ -300,6 +301,7 @@ async fn mcp_endpoint_requires_bearer_and_serves_tools_list() {
         gateway: gw,
         token_hash: token_sha256(token),
         cfg: test_config(vec![]),
+        permits: Arc::new(tokio::sync::Semaphore::new(64)),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
