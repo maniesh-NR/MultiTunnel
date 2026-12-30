@@ -54,8 +54,10 @@ async fn spawn_mock_backend() -> SocketAddr {
 
 fn make_config(backend_addr: SocketAddr) -> GatewayConfig {
     use mt_retrieval::config::BackendConfig;
-    let mut cfg = GatewayConfig::default();
-    cfg.bind = "127.0.0.1".to_string();
+    let mut cfg = GatewayConfig {
+        bind: "127.0.0.1".to_string(),
+        ..GatewayConfig::default()
+    };
     cfg.port = 0; // unused; we bind manually below via run_server? run_server binds cfg.port
     cfg.backends = vec![BackendConfig {
         id: "trawl".to_string(),
@@ -236,7 +238,7 @@ fn print_stats(
     requests: usize,
     errors: usize,
     elapsed: Duration,
-    samples: &mut Vec<u64>,
+    samples: &mut [u64],
 ) {
     samples.sort_unstable();
     let pct = |p: f64| -> u64 {
