@@ -239,7 +239,10 @@ impl GatewayConfig {
                     GatewayError::BadRequest(format!("invalid backend endpoint {}", b.endpoint))
                 })?;
                 let host = parsed.host().ok_or_else(|| {
-                    GatewayError::BadRequest(format!("backend endpoint missing host {}", b.endpoint))
+                    GatewayError::BadRequest(format!(
+                        "backend endpoint missing host {}",
+                        b.endpoint
+                    ))
                 })?;
                 let loopback = match host {
                     url::Host::Ipv4(ip) => ip.is_loopback(),

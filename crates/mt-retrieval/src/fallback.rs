@@ -197,7 +197,11 @@ impl Gateway {
     pub fn cache_key(req: &RetrievalRequest) -> String {
         format!(
             "{}|{}|{}|{}|{}",
-            req.url, req.operation.as_str(), req.max_bytes, req.backend, req.allow_fallback
+            req.url,
+            req.operation.as_str(),
+            req.max_bytes,
+            req.backend,
+            req.allow_fallback
         )
     }
 

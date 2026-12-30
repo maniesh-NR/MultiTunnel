@@ -8,10 +8,10 @@ use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use mt_retrieval::build_gateway;
 use mt_retrieval::config::GatewayConfig;
 use mt_retrieval::server::run_server;
 use mt_retrieval::types::{Operation, RetrievalRequest};
-use mt_retrieval::build_gateway;
 use serde_json::json;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -21,11 +21,15 @@ const TOKEN: &str = "e117-bench-gateway-token";
 const RESPONSE_HTML: &str = "<html><body>benchmark payload</body></html>";
 
 async fn spawn_mock_backend() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock backend");
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock backend");
     let addr = listener.local_addr().expect("mock addr");
     tokio::spawn(async move {
         loop {
-            let Ok((stream, _)) = listener.accept().await else { break; };
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
             tokio::spawn(async move {
                 let svc = service_fn(move |_req: Request<Incoming>| async move {
                     let solution = json!({"solution": {"status": 200, "url": "http://127.0.0.1:18500/", "response": RESPONSE_HTML}});
@@ -33,7 +37,9 @@ async fn spawn_mock_backend() -> SocketAddr {
                         hyper::Response::builder()
                             .status(StatusCode::OK)
                             .header(header::CONTENT_TYPE, "application/json")
-                            .body(Full::new(Bytes::from(serde_json::to_vec(&solution).unwrap())))
+                            .body(Full::new(Bytes::from(
+                                serde_json::to_vec(&solution).unwrap(),
+                            )))
                             .expect("mock response"),
                     )
                 });
@@ -100,11 +106,22 @@ async fn main() {
         for _ in 0..2000 {
             let t = Instant::now();
             match client.get(format!("{base}/healthz")).send().await {
-                Ok(r) if r.status().is_success() => { let _ = r.bytes().await; samples.push(t.elapsed().as_micros() as u64); }
+                Ok(r) if r.status().is_success() => {
+                    let _ = r.bytes().await;
+                    samples.push(t.elapsed().as_micros() as u64);
+                }
                 _ => errors += 1,
             }
         }
-        print_stats("healthz_sequential", 0, 1, 2000, errors, started.elapsed(), &mut samples);
+        print_stats(
+            "healthz_sequential",
+            0,
+            1,
+            2000,
+            errors,
+            started.elapsed(),
+            &mut samples,
+        );
     }
     // admin/backends
     {
@@ -113,12 +130,28 @@ async fn main() {
         let started = Instant::now();
         for _ in 0..2000 {
             let t = Instant::now();
-            match client.get(format!("{base}/admin/backends")).bearer_auth(TOKEN).send().await {
-                Ok(r) if r.status().is_success() => { let _ = r.bytes().await; samples.push(t.elapsed().as_micros() as u64); }
+            match client
+                .get(format!("{base}/admin/backends"))
+                .bearer_auth(TOKEN)
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => {
+                    let _ = r.bytes().await;
+                    samples.push(t.elapsed().as_micros() as u64);
+                }
                 _ => errors += 1,
             }
         }
-        print_stats("admin_backends_sequential", 0, 1, 2000, errors, started.elapsed(), &mut samples);
+        print_stats(
+            "admin_backends_sequential",
+            0,
+            1,
+            2000,
+            errors,
+            started.elapsed(),
+            &mut samples,
+        );
     }
     // fetch sequential
     {
@@ -127,13 +160,36 @@ async fn main() {
         let started = Instant::now();
         for _ in 0..500 {
             let t = Instant::now();
-            let req = RetrievalRequest { url: "http://127.0.0.1:18500/page".into(), operation: Operation::Markdown, max_bytes: 2097152, backend: "auto".into(), allow_fallback: true };
-            match client.post(format!("{base}/fetch")).bearer_auth(TOKEN).json(&req).send().await {
-                Ok(r) if r.status().is_success() => { let _ = r.bytes().await; samples.push(t.elapsed().as_micros() as u64); }
+            let req = RetrievalRequest {
+                url: "http://127.0.0.1:18500/page".into(),
+                operation: Operation::Markdown,
+                max_bytes: 2097152,
+                backend: "auto".into(),
+                allow_fallback: true,
+            };
+            match client
+                .post(format!("{base}/fetch"))
+                .bearer_auth(TOKEN)
+                .json(&req)
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => {
+                    let _ = r.bytes().await;
+                    samples.push(t.elapsed().as_micros() as u64);
+                }
                 _ => errors += 1,
             }
         }
-        print_stats("fetch_sequential", 60, 1, 500, errors, started.elapsed(), &mut samples);
+        print_stats(
+            "fetch_sequential",
+            60,
+            1,
+            500,
+            errors,
+            started.elapsed(),
+            &mut samples,
+        );
     }
     // oversized request rejection
     {
@@ -143,12 +199,29 @@ async fn main() {
         let big = vec![b'x'; 2 * 1024 * 1024];
         for _ in 0..50 {
             let t = Instant::now();
-            match client.post(format!("{base}/fetch")).bearer_auth(TOKEN).body(big.clone()).send().await {
-                Ok(r) if r.status() == StatusCode::PAYLOAD_TOO_LARGE => { let _ = r.bytes().await; samples.push(t.elapsed().as_micros() as u64); }
+            match client
+                .post(format!("{base}/fetch"))
+                .bearer_auth(TOKEN)
+                .body(big.clone())
+                .send()
+                .await
+            {
+                Ok(r) if r.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                    let _ = r.bytes().await;
+                    samples.push(t.elapsed().as_micros() as u64);
+                }
                 _ => errors += 1,
             }
         }
-        print_stats("over_limit_413", 2097152, 1, 50, errors, started.elapsed(), &mut samples);
+        print_stats(
+            "over_limit_413",
+            2097152,
+            1,
+            50,
+            errors,
+            started.elapsed(),
+            &mut samples,
+        );
     }
 
     server_handle.abort();
@@ -156,14 +229,46 @@ async fn main() {
     eprintln!("gateway benchmark complete");
 }
 
-fn print_stats(scenario: &str, payload: usize, conc: usize, requests: usize, errors: usize, elapsed: Duration, samples: &mut Vec<u64>) {
+fn print_stats(
+    scenario: &str,
+    payload: usize,
+    conc: usize,
+    requests: usize,
+    errors: usize,
+    elapsed: Duration,
+    samples: &mut Vec<u64>,
+) {
     samples.sort_unstable();
     let pct = |p: f64| -> u64 {
-        if samples.is_empty() { return 0; }
+        if samples.is_empty() {
+            return 0;
+        }
         let idx = ((samples.len() as f64 - 1.0) * p).round() as usize;
         samples[idx]
     };
-    let mean = if samples.is_empty() { 0.0 } else { samples.iter().map(|v| *v as f64).sum::<f64>() / samples.len() as f64 };
-    let rps = if elapsed.as_secs_f64() > 0.0 { requests as f64 / elapsed.as_secs_f64() } else { 0.0 };
-    println!("{},{},{},{},{},{:.3},{:.1},{:.1},{},{},{},{}", scenario, payload, conc, requests, errors, elapsed.as_millis(), rps, mean, pct(0.5), pct(0.95), pct(0.99), samples.last().copied().unwrap_or(0));
+    let mean = if samples.is_empty() {
+        0.0
+    } else {
+        samples.iter().map(|v| *v as f64).sum::<f64>() / samples.len() as f64
+    };
+    let rps = if elapsed.as_secs_f64() > 0.0 {
+        requests as f64 / elapsed.as_secs_f64()
+    } else {
+        0.0
+    };
+    println!(
+        "{},{},{},{},{},{:.3},{:.1},{:.1},{},{},{},{}",
+        scenario,
+        payload,
+        conc,
+        requests,
+        errors,
+        elapsed.as_millis(),
+        rps,
+        mean,
+        pct(0.5),
+        pct(0.95),
+        pct(0.99),
+        samples.last().copied().unwrap_or(0)
+    );
 }

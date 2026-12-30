@@ -92,9 +92,12 @@ pub async fn read_limited_bytes(
             });
         }
     }
-    let raw = resp.bytes().await.map_err(|_| GatewayError::InvalidResponse {
-        backend: backend.to_string(),
-    })?;
+    let raw = resp
+        .bytes()
+        .await
+        .map_err(|_| GatewayError::InvalidResponse {
+            backend: backend.to_string(),
+        })?;
     if raw.len() > max {
         return Err(GatewayError::InvalidResponse {
             backend: backend.to_string(),
