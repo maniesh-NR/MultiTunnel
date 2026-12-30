@@ -18,6 +18,7 @@
 
 pub mod adapters;
 pub mod catalog;
+pub mod companion;
 pub mod config;
 pub mod error;
 pub mod fallback;

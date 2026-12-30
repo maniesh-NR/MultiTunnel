@@ -1220,6 +1220,22 @@ pub const WEB_COMPANION_BACKENDS: [&str; 10] = [
     "fastcrw",
 ];
 
+impl WebCompanionSettings {
+    /// E116: validate the persisted Web Access Companion block before the
+    /// local companion endpoint trusts it. Unknown modes/backends fail
+    /// closed at the companion boundary (the settings file itself stays
+    /// loadable so a corrupt block cannot reset unrelated proxy policy).
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !WEB_COMPANION_MODES.contains(&self.mode.as_str()) {
+            return Err("web_companion.mode must be 'auto' or 'manual'");
+        }
+        if !WEB_COMPANION_BACKENDS.contains(&self.backend.as_str()) {
+            return Err("web_companion.backend is not a known companion backend");
+        }
+        Ok(())
+    }
+}
+
 /// E75: runtime status of the web companion as shown in Settings →
 /// Advanced → Web Access Companion. Written by the companion endpoint
 /// process; the GUI reads it read-only.
@@ -2942,5 +2958,80 @@ mod log_redaction_tests {
             redact_log_text("WARN  carrier down: Ethernet"),
             "WARN  carrier down: Ethernet"
         );
+    }
+}
+
+#[cfg(test)]
+mod web_companion_settings_tests {
+    use super::*;
+
+    #[test]
+    fn e116_web_companion_defaults_are_off_and_valid() {
+        let wc = WebCompanionSettings::default();
+        assert!(!wc.enabled, "companion master toggle must default OFF");
+        assert_eq!(wc.mode, "auto");
+        assert_eq!(wc.backend, "auto");
+        assert!(wc.allow_fallback);
+        assert_eq!(wc.validate(), Ok(()));
+    }
+
+    #[test]
+    fn e116_legacy_settings_without_companion_block_load_defaults() {
+        let json = r#"{
+            "theme_seed": 42,
+            "dark_mode": false,
+            "system_proxy": true,
+            "merge_policy": "balanced",
+            "autostart": false,
+            "log_level": "info"
+        }"#;
+        let v: SettingsView = serde_json::from_str(json).expect("old settings load");
+        assert_eq!(v.web_companion, WebCompanionSettings::default());
+        assert!(!v.qos_fair, "qos_fair must default OFF");
+        assert!(!v.compression_enabled, "compression must default OFF");
+    }
+
+    #[test]
+    fn e116_web_companion_unknown_values_fail_validation() {
+        let wc = WebCompanionSettings {
+            mode: "made-up".to_string(),
+            ..WebCompanionSettings::default()
+        };
+        assert!(wc.validate().is_err());
+        let wc = WebCompanionSettings {
+            backend: "not-a-backend".to_string(),
+            ..WebCompanionSettings::default()
+        };
+        assert!(wc.validate().is_err());
+        for mode in WEB_COMPANION_MODES {
+            for backend in WEB_COMPANION_BACKENDS {
+                let wc = WebCompanionSettings {
+                    enabled: true,
+                    mode: mode.to_string(),
+                    backend: backend.to_string(),
+                    allow_fallback: false,
+                };
+                assert_eq!(wc.validate(), Ok(()));
+            }
+        }
+    }
+
+    #[test]
+    fn e116_web_companion_settings_roundtrip() {
+        let v = SettingsView {
+            web_companion: WebCompanionSettings {
+                enabled: true,
+                mode: "manual".to_string(),
+                backend: "trawl".to_string(),
+                allow_fallback: false,
+            },
+            ..SettingsView::default()
+        };
+        let json = serde_json::to_string(&v).expect("serialize");
+        let back: SettingsView = serde_json::from_str(&json).expect("reload");
+        assert_eq!(back.web_companion, v.web_companion);
+        assert_eq!(back.web_companion.validate(), Ok(()));
+        assert!(!back.qos_fair);
+        assert!(!back.compression_enabled, "compression must default OFF");
     }
 }
