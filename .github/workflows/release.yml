@@ -199,12 +199,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          # Move Windows supervisor archive into dist/ (it's at dist/... from the zip upload)
-          mv dist/multitunnel-*-windows-x64.zip dist/ 2>/dev/null || true
-          # Move Linux daemon binaries into dist/ (they're at workspace root)
+          # Move Windows supervisor archive into dist/
+          mv multitunnel-*-windows-x64.zip dist/ 2>/dev/null || true
+          # Move Linux daemon binaries into dist/
           mv mt-merge-server-* dist/ 2>/dev/null || true
-          # Move checksums into dist/ (it's at dist/SHA256SUMS from the upload path)
-          mv dist/SHA256SUMS dist/SHA256SUMS 2>/dev/null || true
+          # Move companion archive into dist/
+          mv multitunnel-companion-*-windows-x64.zip dist/ 2>/dev/null || true
+          # Move checksums into dist/
+          mv SHA256SUMS dist/SHA256SUMS 2>/dev/null || true
       - name: List downloaded artifacts
         run: |
           find dist -type f -exec ls -la {} \;
@@ -238,9 +240,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          mv dist/multitunnel-*-windows-x64.zip dist/ 2>/dev/null || true
+          mv multitunnel-*-windows-x64.zip dist/ 2>/dev/null || true
           mv mt-merge-server-* dist/ 2>/dev/null || true
-          mv dist/SHA256SUMS dist/SHA256SUMS 2>/dev/null || true
+          mv multitunnel-companion-*-windows-x64.zip dist/ 2>/dev/null || true
+          mv SHA256SUMS dist/SHA256SUMS 2>/dev/null || true
       - name: Verify all expected assets present
         shell: bash
         run: |
