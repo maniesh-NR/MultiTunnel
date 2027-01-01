@@ -199,14 +199,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          # Move Windows supervisor archive into dist/ (from windows-x64/ subdir)
-          find . -name "multitunnel-*-windows-x64.zip" -exec mv {} dist/ \;
-          # Move Linux daemon binaries into dist/ (from linux-daemon/ subdir)
-          find . -name "mt-merge-server-*" -exec mv {} dist/ \;
-          # Move companion archive into dist/ (from windows-companion/ subdir)
-          find . -name "multitunnel-companion-*-windows-x64.zip" -exec mv {} dist/ \;
-          # Move checksums into dist/ (from checksums/ subdir)
-          find . -name "SHA256SUMS" -exec mv {} dist/ \;
+          # move artifacts into dist/ if not already there (merge-multiple: true downloads to working dir)
+          for f in multitunnel-*-windows-x64.zip mt-merge-server-* multitunnel-companion-*-windows-x64.zip SHA256SUMS; do
+            [ -e "$f" ] && mv "$f" dist/ 2>/dev/null || true
+          done
       - name: List downloaded artifacts
         run: |
           find dist -type f -exec ls -la {} \;
@@ -240,14 +236,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          # Move Windows supervisor archive into dist/ (from windows-x64/ subdir)
-          find . -name "multitunnel-*-windows-x64.zip" -exec mv {} dist/ \;
-          # Move Linux daemon binaries into dist/ (from linux-daemon/ subdir)
-          find . -name "mt-merge-server-*" -exec mv {} dist/ \;
-          # Move companion archive into dist/ (from windows-companion/ subdir)
-          find . -name "multitunnel-companion-*-windows-x64.zip" -exec mv {} dist/ \;
-          # Move checksums into dist/ (from checksums/ subdir)
-          find . -name "SHA256SUMS" -exec mv {} dist/ \;
+          # move artifacts into dist/ if not already there (merge-multiple: true downloads to working dir)
+          for f in multitunnel-*-windows-x64.zip mt-merge-server-* multitunnel-companion-*-windows-x64.zip SHA256SUMS; do
+            [ -e "$f" ] && mv "$f" dist/ 2>/dev/null || true
+          done
       - name: Verify all expected assets present
         shell: bash
         run: |
