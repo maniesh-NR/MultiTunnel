@@ -18,10 +18,12 @@
 
 pub mod adapters;
 pub mod catalog;
+pub mod companion;
 pub mod config;
 pub mod error;
 pub mod fallback;
 pub mod health;
+pub mod mcp;
 pub mod policy;
 pub mod ranking;
 pub mod server;

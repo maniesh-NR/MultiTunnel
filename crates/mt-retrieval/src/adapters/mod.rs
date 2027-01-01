@@ -72,6 +72,40 @@ pub async fn check_final_url(
     Ok(())
 }
 
+/// Read a backend response body with a hard size cap to prevent unbounded
+/// memory use (decompression/oversized payloads). Returns InvalidResponse
+/// when the declared or actual size exceeds `max`.
+pub async fn read_limited_bytes(
+    resp: reqwest::Response,
+    max: usize,
+    backend: &str,
+) -> Result<bytes::Bytes, GatewayError> {
+    if let Some(cl) = resp
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        if cl > max {
+            return Err(GatewayError::InvalidResponse {
+                backend: backend.to_string(),
+            });
+        }
+    }
+    let raw = resp
+        .bytes()
+        .await
+        .map_err(|_| GatewayError::InvalidResponse {
+            backend: backend.to_string(),
+        })?;
+    if raw.len() > max {
+        return Err(GatewayError::InvalidResponse {
+            backend: backend.to_string(),
+        });
+    }
+    Ok(raw)
+}
+
 pub fn make_adapter(cfg: &BackendConfig) -> Result<Box<dyn BackendAdapter>, GatewayError> {
     let id = BackendId::parse(&cfg.id)
         .ok_or_else(|| GatewayError::BadRequest(format!("unknown backend id {}", cfg.id)))?;

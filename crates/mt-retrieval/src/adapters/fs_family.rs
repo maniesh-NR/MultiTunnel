@@ -98,12 +98,7 @@ impl BackendAdapter for FsFamilyAdapter {
                 }
             })?;
         let status = resp.status();
-        let raw = resp
-            .bytes()
-            .await
-            .map_err(|_| GatewayError::InvalidResponse {
-                backend: backend.clone(),
-            })?;
+        let raw = super::read_limited_bytes(resp, 8 * 1024 * 1024, &backend).await?;
         if status.is_server_error() {
             return Err(GatewayError::Infrastructure {
                 backend: backend.clone(),

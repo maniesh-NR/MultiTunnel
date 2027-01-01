@@ -7,7 +7,7 @@ publish = false
 description = "E75 web-retrieval backend gateway: candidate adapters, SSRF destination policy, benchmark-derived fallback ladder, health, supervisor and authenticated MCP endpoint"
 
 [dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "net", "io-util", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "net", "io-util", "io-std", "fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

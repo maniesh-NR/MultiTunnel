@@ -102,12 +102,7 @@ impl BackendAdapter for WrapperAdapter {
                 backend: backend.clone(),
             });
         }
-        let raw = resp
-            .bytes()
-            .await
-            .map_err(|_| GatewayError::InvalidResponse {
-                backend: backend.clone(),
-            })?;
+        let raw = super::read_limited_bytes(resp, 8 * 1024 * 1024, &backend).await?;
         let j: serde_json::Value =
             serde_json::from_slice(&raw).map_err(|_| GatewayError::InvalidResponse {
                 backend: backend.clone(),

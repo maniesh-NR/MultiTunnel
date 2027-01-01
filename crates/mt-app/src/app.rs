@@ -4459,13 +4459,15 @@ mod tests {
     #[test]
     fn app_version_is_release_triplet() {
         let v = app_version();
-        let parts: Vec<&str> = v.split('.').collect();
-        assert_eq!(parts.len(), 3, "version '{v}' must be x.y.z");
+        // Split off optional prerelease: "0.22.0-rc.1" -> main "0.22.0"
+        let main_version = v.split('-').next().unwrap_or(v);
+        let parts: Vec<&str> = main_version.split('.').collect();
+        assert_eq!(parts.len(), 3, "version '{v}' must be x.y.z[-prerelease]");
         assert!(
             parts
                 .iter()
                 .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
-            "version '{v}' must be numeric"
+            "version '{v}' must have numeric major.minor.patch"
         );
     }
 

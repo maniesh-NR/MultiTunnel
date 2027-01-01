@@ -14,7 +14,8 @@ use crate::types::{
     AttemptRecord, BackendHealth, BackendId, Deadline, Operation, RetrievalRequest,
     RetrievalResponse,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{watch, Mutex, RwLock, Semaphore};
@@ -22,6 +23,12 @@ use tokio::sync::{watch, Mutex, RwLock, Semaphore};
 /// Singleflight map: canonical request key -> shared result channel.
 type InflightMap =
     Mutex<HashMap<String, Arc<watch::Sender<Option<Result<RetrievalResponse, String>>>>>>;
+
+#[derive(Clone)]
+struct CacheEntry {
+    response: RetrievalResponse,
+    expires: Instant,
+}
 
 pub struct Gateway {
     pub adapters: HashMap<BackendId, Box<dyn BackendAdapter>>,
@@ -33,6 +40,14 @@ pub struct Gateway {
     admin_override: RwLock<Option<Vec<BackendId>>>,
     semaphore: Arc<Semaphore>,
     inflight: InflightMap,
+    // Bounded TTL cache for successful retrieval responses.
+    cache: Arc<tokio::sync::RwLock<HashMap<String, CacheEntry>>>,
+    cache_order: Arc<tokio::sync::Mutex<VecDeque<String>>>,
+    cache_max_entries: usize,
+    cache_ttl: Duration,
+    cache_max_bytes: usize,
+    cache_hits: AtomicU64,
+    cache_misses: AtomicU64,
 }
 
 impl Gateway {
@@ -62,6 +77,13 @@ impl Gateway {
             admin_override: RwLock::new(None),
             semaphore: Arc::new(Semaphore::new(cfg.fallback.concurrency)),
             inflight: Mutex::new(HashMap::new()),
+            cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            cache_order: Arc::new(tokio::sync::Mutex::new(VecDeque::new())),
+            cache_max_entries: cfg.fallback.cache_max_entries,
+            cache_ttl: Duration::from_secs(cfg.fallback.cache_ttl_s),
+            cache_max_bytes: cfg.fallback.cache_max_bytes,
+            cache_hits: AtomicU64::new(0),
+            cache_misses: AtomicU64::new(0),
         }
     }
 
@@ -170,6 +192,67 @@ impl Gateway {
         }
     }
 
+    /// Cache key for a retrieval request (canonical target identity +
+    /// operation + limits + backend selection).
+    pub fn cache_key(req: &RetrievalRequest) -> String {
+        format!(
+            "{}|{}|{}|{}|{}",
+            req.url,
+            req.operation.as_str(),
+            req.max_bytes,
+            req.backend,
+            req.allow_fallback
+        )
+    }
+
+    pub fn cache_stats(&self) -> (u64, u64) {
+        (
+            self.cache_hits.load(Ordering::Relaxed),
+            self.cache_misses.load(Ordering::Relaxed),
+        )
+    }
+
+    async fn cache_get(&self, key: &str) -> Option<RetrievalResponse> {
+        let mut cache = self.cache.write().await;
+        if let Some(entry) = cache.get(key) {
+            if Instant::now() < entry.expires {
+                return Some(entry.response.clone());
+            }
+            cache.remove(key);
+            let mut order = self.cache_order.lock().await;
+            order.retain(|k| k != key);
+        }
+        None
+    }
+
+    async fn cache_put(&self, key: &str, resp: &RetrievalResponse) {
+        if resp.bytes > self.cache_max_bytes {
+            return;
+        }
+        let mut cache = self.cache.write().await;
+        // evict if at capacity
+        if !cache.contains_key(key) && cache.len() >= self.cache_max_entries {
+            let mut order = self.cache_order.lock().await;
+            while cache.len() >= self.cache_max_entries {
+                if let Some(old) = order.pop_front() {
+                    cache.remove(&old);
+                } else {
+                    break;
+                }
+            }
+        }
+        cache.insert(
+            key.to_string(),
+            CacheEntry {
+                response: resp.clone(),
+                expires: Instant::now() + self.cache_ttl,
+            },
+        );
+        let mut order = self.cache_order.lock().await;
+        order.retain(|k| k != key);
+        order.push_back(key.to_string());
+    }
+
     /// Execute one retrieval through the ladder. Singleflight dedupes
     /// identical concurrent requests (§10 duplicate-request protection).
     pub async fn fetch(
@@ -234,6 +317,7 @@ impl Gateway {
     async fn fetch_inner(&self, req: RetrievalRequest) -> Result<RetrievalResponse, GatewayError> {
         // 1. destination policy at the network boundary (terminal on deny)
         let dest = self.policy.validate(&req.url).await?;
+        let cache_key = Gateway::cache_key(&req);
         // 2. concurrency limit + global deadline (§10)
         let deadline = Deadline::new(Duration::from_secs(self.fallback.global_deadline_s));
         let _permit =
@@ -241,6 +325,12 @@ impl Gateway {
                 .await
                 .map_err(|_| GatewayError::Overloaded)?
                 .map_err(|_| GatewayError::Overloaded)?;
+        // Cache check (bounded TTL) — only after destination policy validation.
+        if let Some(cached) = self.cache_get(&cache_key).await {
+            self.cache_hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(cached);
+        }
+        self.cache_misses.fetch_add(1, Ordering::Relaxed);
         // 3. candidate ladder
         let order = self.candidate_order(&req).await;
         if order.is_empty() {
@@ -323,6 +413,7 @@ impl Gateway {
                         error_class: None,
                         elapsed_ms: t0.elapsed().as_millis(),
                     });
+                    self.cache_put(&cache_key, &resp).await;
                     return Ok(resp);
                 }
                 Ok(Err(e)) => {
