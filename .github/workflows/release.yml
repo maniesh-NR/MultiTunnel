@@ -199,12 +199,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          # Artifacts are downloaded into subdirectories (artifact-name/). Use find to locate them,
-          # excluding dist/ to avoid re-finding already-moved files.
-          find . -path ./dist -prune -o -name "multitunnel-*-windows-x64.zip" -exec mv {} dist/ \;
-          find . -path ./dist -prune -o -name "mt-merge-server-*" -exec mv {} dist/ \;
-          find . -path ./dist -prune -o -name "multitunnel-companion-*-windows-x64.zip" -exec mv {} dist/ \;
-          find . -path ./dist -prune -o -name "SHA256SUMS" -exec mv {} dist/ \;
+          # Artifacts are downloaded into subdirectories named after the artifact.
+          # Move them directly from known subdirectories.
+          [ -d windows-x64 ] && mv windows-x64/*.zip dist/ 2>/dev/null || true
+          [ -d linux-daemon ] && mv linux-daemon/mt-merge-server-* dist/ 2>/dev/null || true
+          [ -d windows-companion ] && mv windows-companion/*.zip dist/ 2>/dev/null || true
+          [ -d checksums ] && mv checksums/SHA256SUMS dist/ 2>/dev/null || true
       - name: List downloaded artifacts
         run: |
           find dist -type f -exec ls -la {} \;
@@ -238,12 +238,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          # Artifacts are downloaded into subdirectories (artifact-name/). Use find to locate them,
-          # excluding dist/ to avoid re-finding already-moved files.
-          find . -path ./dist -prune -o -name "multitunnel-*-windows-x64.zip" -exec mv {} dist/ \;
-          find . -path ./dist -prune -o -name "mt-merge-server-*" -exec mv {} dist/ \;
-          find . -path ./dist -prune -o -name "multitunnel-companion-*-windows-x64.zip" -exec mv {} dist/ \;
-          find . -path ./dist -prune -o -name "SHA256SUMS" -exec mv {} dist/ \;
+          # Artifacts are downloaded into subdirectories named after the artifact.
+          # Move them directly from known subdirectories.
+          [ -d windows-x64 ] && mv windows-x64/*.zip dist/ 2>/dev/null || true
+          [ -d linux-daemon ] && mv linux-daemon/mt-merge-server-* dist/ 2>/dev/null || true
+          [ -d windows-companion ] && mv windows-companion/*.zip dist/ 2>/dev/null || true
+          [ -d checksums ] && mv checksums/SHA256SUMS dist/ 2>/dev/null || true
       - name: Verify all expected assets present
         shell: bash
         run: |
