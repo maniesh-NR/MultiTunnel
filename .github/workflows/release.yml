@@ -199,10 +199,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          # move artifacts into dist/ if not already there (merge-multiple: true downloads to working dir)
-          for f in multitunnel-*-windows-x64.zip mt-merge-server-* multitunnel-companion-*-windows-x64.zip SHA256SUMS; do
-            [ -e "$f" ] && mv "$f" dist/ 2>/dev/null || true
-          done
+          # Artifacts are downloaded into subdirectories (artifact-name/). Use find to locate them.
+          find . -name "multitunnel-*-windows-x64.zip" -exec mv {} dist/ \;
+          find . -name "mt-merge-server-*" -exec mv {} dist/ \;
+          find . -name "multitunnel-companion-*-windows-x64.zip" -exec mv {} dist/ \;
+          find . -name "SHA256SUMS" -exec mv {} dist/ \;
       - name: List downloaded artifacts
         run: |
           find dist -type f -exec ls -la {} \;
@@ -236,10 +237,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          # move artifacts into dist/ if not already there (merge-multiple: true downloads to working dir)
-          for f in multitunnel-*-windows-x64.zip mt-merge-server-* multitunnel-companion-*-windows-x64.zip SHA256SUMS; do
-            [ -e "$f" ] && mv "$f" dist/ 2>/dev/null || true
-          done
+          # Artifacts are downloaded into subdirectories (artifact-name/). Use find to locate them.
+          find . -name "multitunnel-*-windows-x64.zip" -exec mv {} dist/ \;
+          find . -name "mt-merge-server-*" -exec mv {} dist/ \;
+          find . -name "multitunnel-companion-*-windows-x64.zip" -exec mv {} dist/ \;
+          find . -name "SHA256SUMS" -exec mv {} dist/ \;
       - name: Verify all expected assets present
         shell: bash
         run: |
