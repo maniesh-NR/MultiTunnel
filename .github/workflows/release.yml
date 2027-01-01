@@ -3,11 +3,14 @@ on:
   push:
     tags: ["v*"]
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.get-version.outputs.version }}
+      is_prerelease: ${{ steps.get-version.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -20,19 +23,58 @@ jobs:
       # S6-REV-B P1-1: gates cover the WHOLE workspace (all 8 crates, 321
       # tests) — the root-only scope shipped the 7 new crates untested.
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # E108: pinned Python for the supervised-admission fake-engine fixture.
+      # On Windows, MT_TEST_PYTHON must be an absolute path to an existing
+      # executable (crates/mt-engine/tests/supervised_admission.rs python()).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Resolve and verify MT_TEST_PYTHON (absolute executable path)
+        shell: bash
+        run: |
+          set -euo pipefail
+          py="$(python -c 'import sys; print(sys.executable)')"
+          # Convert Git Bash/Unix path to Windows absolute path if needed
+          # Rust's is_absolute() does not recognise Unix-style /c/... paths.
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            py="$(cygpath -w "$py")"
+          fi
+          "$py" -c 'import sys; print("MT_TEST_PYTHON:", sys.executable, sys.version)'
+          echo "MT_TEST_PYTHON=$py" >> "$GITHUB_ENV"
+      # E108: pinned real-Xray acceptance fixture (official Xray 26.11.9,
+      # verified SHA-256, generated TLS dest cert/key). Loopback-only.
+      - name: Provision pinned Xray 26.11.9 acceptance fixture
+        shell: bash
+        run: python scripts/provision_xray_fixture.py --out-dir "$RUNNER_TEMP/xray-fixture" --github-env "$GITHUB_ENV"
       # S2-REV-B P1-1: a v* tag must never ship an untested build — tag
       # pushes bypass ci.yml, so the suite runs here before the build.
       # S10: the vendored iced patches (vendor/) carry their own regression
       # tests — run them alongside the workspace suite.
-      - run: cargo test --workspace
-      - run: cargo test -p iced_graphics -p iced_tiny_skia --lib
-      - run: cargo build --release
-      - name: Package
+      - run: cargo test --workspace --locked
+      - run: cargo test -p iced_graphics -p iced_tiny_skia --lib --locked
+      # ci.yml builds mt-merge-server and exports E101_MERGE_SERVER_EXE for
+      # stream acceptance. Align release test prerequisites with CI.
+      - run: cargo build --locked -p mt-bond --bin mt-merge-server
+      # S2-REV-B P1-1: a v* tag must never ship an untested build.
+      - run: cargo build --release --locked
+      # Build companion gateway binary for optional companion archive.
+      - run: cargo build --release --locked -p mt-retrieval --bin mt-retrieval-gateway
+      - id: get-version
+        shell: bash
+        run: |
+          v="${{ github.ref_name }}"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [[ "$v" == *-rc* ]]; then
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Package Windows supervisor archive
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $v = "${{ github.ref_name }}"
+          $v = "${{ steps.get-version.outputs.version }}"
           $root = "dist/multitunnel-$v"
           New-Item -ItemType Directory -Force "$root/server" | Out-Null
           # Fail loudly on any missing input BEFORE copying anything.
@@ -52,34 +94,64 @@ jobs:
           }
           Copy-Item "target/release/multitunnel.exe","target/release/multitunnel-tray.exe","config.example.json","LICENSE","THIRD_PARTY_NOTICES.md" $root
           Copy-Item "server/setup-xray-reality.sh","server/setup-merge-daemon.sh" "$root/server/"
-          # Hard-required above; plain copy (still listed in the zip manifest).
           Copy-Item "README.md","QUICKSTART.md" $root
-          # Self-diagnosing listing: the run log shows exactly what is in
-          # the package if anything downstream complains.
+          # Self-diagnosing listing.
           Get-ChildItem -Recurse $root | Format-Table Name, Length
-          # bsdtar (ships with windows runners) instead of Compress-Archive:
-          # the latter intermittently fails on freshly built exes that
-          # Defender is still scanning ("file in use"). -a selects the zip
-          # format from the extension.
+          # bsdtar instead of Compress-Archive (Defender file-in-use flake).
           tar -a -cf "$root-windows-x64.zip" -C dist "multitunnel-$v"
           if (-not (Test-Path "$root-windows-x64.zip")) { throw "zip was not created" }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
           path: dist/*.zip
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/v')
+
+      # --- Optional companion archive (mt-retrieval-gateway) ---
+      # mt-mcp.exe is not present in the source tree and cannot be shipped.
+      # mt-retrieval-gateway.exe is built above and packaged separately.
+      - name: Package Windows companion archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $v = "${{ steps.get-version.outputs.version }}"
+          $root = "dist/multitunnel-companion-$v"
+          New-Item -ItemType Directory -Force "$root" | Out-Null
+          $gateway = "target/release/mt-retrieval-gateway.exe"
+          if (-not (Test-Path $gateway)) {
+            Write-Host "WARNING: mt-retrieval-gateway.exe not found; companion archive will be empty"
+            exit 0
+          }
+          Copy-Item $gateway $root
+          Copy-Item "LICENSE","THIRD_PARTY_NOTICES.md" $root
+          # Configuration examples without secrets.
+          if (Test-Path "config.example.json") { Copy-Item "config.example.json" $root }
+          # Installation and rollback documentation.
+          Copy-Item "README.md","QUICKSTART.md" $root
+          # Explicit local/private exposure warnings (written as plain text,
+          # no here-strings to avoid YAML parsing issues).
+          "MultiTunnel Companion Components — v$v" | Set-Content "$root/COMPANION-README.md"
+          "" | Add-Content "$root/COMPANION-README.md"
+          "mt-retrieval-gateway: E75 web-retrieval backend gateway with authenticated" | Add-Content "$root/COMPANION-README.md"
+          "MCP stdio endpoint. NOT activated by default. Do not expose to public" | Add-Content "$root/COMPANION-README.md"
+          "networks without additional authentication and transport hardening." | Add-Content "$root/COMPANION-README.md"
+          "" | Add-Content "$root/COMPANION-README.md"
+          "Historical E78/E79 credential exposure remains unresolved. Do not embed" | Add-Content "$root/COMPANION-README.md"
+          "real credentials in configuration examples." | Add-Content "$root/COMPANION-README.md"
+          Get-ChildItem -Recurse $root | Format-Table Name, Length
+          tar -a -cf "$root-windows-x64.zip" -C dist "multitunnel-companion-$v"
+          if (-not (Test-Path "$root-windows-x64.zip")) { throw "companion zip was not created" }
+      - uses: actions/upload-artifact@v4
         with:
-          files: dist/*.zip
-          # S2-REV-B P2-7: a path typo must fail loudly, not ship a
-          # release with zero assets.
-          fail_on_unmatched_files: true
+          name: windows-companion
+          path: dist/multitunnel-companion-*-windows-x64.zip
 
   build-linux-daemon:
-    # S9 (D17): stream bonding needs the merge daemon ON THE TUNNEL
-    # SERVER. Cross-compiling Linux binaries from windows-latest is not
-    # worth the pain — a native ubuntu leg builds it and the release
-    # attaches the raw binaries (the setup script downloads them by tag).
+    # S9 (D17): stream bonding needs the merge daemon ON THE TUNNEL SERVER.
+    # Cross-compiling Linux binaries from windows-latest is not worth the
+    # pain — a native ubuntu leg builds it and the release attaches the raw
+    # binaries (the setup script downloads them by tag).
+    # These are cross-compiled daemon binaries, NOT a complete Linux desktop
+    # application. Distinguish cross-compilation from native runtime
+    # verification.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -90,9 +162,9 @@ jobs:
       # Same rationale as the windows leg: a tag never ships unlinted or
       # untested artifacts.
       - run: cargo fmt --all --check
-      - run: cargo clippy -p mt-bond --all-targets -- -D warnings
-      - run: cargo test -p mt-bond
-      - run: cargo build --release -p mt-bond --bin mt-merge-server
+      - run: cargo clippy -p mt-bond --all-targets --locked -- -D warnings
+      - run: cargo test -p mt-bond --locked
+      - run: cargo build --release --locked -p mt-bond --bin mt-merge-server
       - name: Package (x86_64)
         run: |
           cp target/release/mt-merge-server mt-merge-server-x86_64-unknown-linux-gnu
@@ -106,14 +178,78 @@ jobs:
           export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
           export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
           export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
-          cargo build --release -p mt-bond --bin mt-merge-server --target aarch64-unknown-linux-gnu
+          cargo build --release --locked -p mt-bond --bin mt-merge-server --target aarch64-unknown-linux-gnu
           cp target/aarch64-unknown-linux-gnu/release/mt-merge-server mt-merge-server-aarch64-unknown-linux-gnu
       - uses: actions/upload-artifact@v4
         with:
           name: linux-daemon
           path: mt-merge-server-*-unknown-linux-gnu
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/v')
+
+  artifact-verification:
+    needs: [build-windows, build-linux-daemon]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          files: mt-merge-server-*-unknown-linux-gnu
+          path: dist/
+          merge-multiple: true
+      - name: List downloaded artifacts
+        run: |
+          find dist -type f -exec ls -la {} \;
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          # Exclude SHA256SUMS itself from its own hash inventory.
+          if [ -f SHA256SUMS ]; then rm SHA256SUMS; fi
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: checksums
+          path: dist/SHA256SUMS
+
+  publish-release:
+    needs: [build-windows, build-linux-daemon, artifact-verification]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist/
+          merge-multiple: true
+      - name: Verify all expected assets present
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          # Expected Windows supervisor archive
+          test -f "multitunnel-*-windows-x64.zip" || { echo "MISSING: Windows supervisor archive"; exit 1; }
+          # Expected Linux daemon binaries
+          test -f "mt-merge-server-x86_64-unknown-linux-gnu" || { echo "MISSING: Linux x86_64 daemon"; exit 1; }
+          test -f "mt-merge-server-aarch64-unknown-linux-gnu" || { echo "MISSING: Linux aarch64 daemon"; exit 1; }
+          # Expected checksums
+          test -f "SHA256SUMS" || { echo "MISSING: SHA256SUMS"; exit 1; }
+          # Companion archive is optional (only present if gateway binary built)
+          if [ -f "multitunnel-companion-*-windows-x64.zip" ]; then
+            echo "INFO: Companion archive present"
+          else
+            echo "INFO: Companion archive absent (mt-retrieval-gateway.exe not built)"
+          fi
+          ls -la
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          # v0.22.0-rc.1: prerelease = true, make_latest = false.
+          # Future stable releases (no -rc suffix): prerelease = false,
+          # make_latest = true.
+          prerelease: ${{ contains(github.ref_name, '-rc') }}
+          make_latest: ${{ !contains(github.ref_name, '-rc') }}
+          # S2-REV-B P2-7: a path typo must fail loudly, not ship a
+          # release with zero assets.
           fail_on_unmatched_files: true
