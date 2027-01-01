@@ -22,6 +22,20 @@ strip = "symbols"
 [workspace.package]
 version = "0.22.0-rc.1"
 
+[workspace]
+members = [
+    "crates/mt-app",
+    "crates/mt-bond",
+    "crates/mt-credential-scanner",
+    "crates/mt-engine",
+    "crates/mt-links",
+    "crates/mt-m3",
+    "crates/mt-net",
+    "crates/mt-platform",
+    "crates/mt-retrieval",
+    "crates/mt-service",
+]
+
 [lib]
 name = "multitunnel"
 path = "src/lib.rs"
