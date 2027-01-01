@@ -21,6 +21,28 @@ jobs:
       # tests) — the root-only scope shipped the 7 new crates untested.
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # E108: pinned Python for the supervised-admission fake-engine fixture.
+      # On Windows, MT_TEST_PYTHON must be an absolute path to an existing
+      # executable (crates/mt-engine/tests/supervised_admission.rs python()).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Resolve and verify MT_TEST_PYTHON (absolute executable path)
+        shell: bash
+        run: |
+          set -euo pipefail
+          py="$(python -c 'import sys; print(sys.executable)')"
+          # Convert Git Bash/Unix path to Windows absolute path if needed
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            py="$(cygpath -w "$py")"
+          fi
+          "$py" -c 'import sys; print("MT_TEST_PYTHON:", sys.executable, sys.version)'
+          echo "MT_TEST_PYTHON=$py" >> "$GITHUB_ENV"
+      # E108: pinned real-Xray acceptance fixture (official Xray 26.11.9,
+      # verified SHA-256, generated TLS dest cert/key). Loopback-only.
+      - name: Provision pinned Xray 26.11.9 acceptance fixture
+        shell: bash
+        run: python scripts/provision_xray_fixture.py --out-dir "$RUNNER_TEMP/xray-fixture" --github-env "$GITHUB_ENV"
       # S2-REV-B P1-1: a v* tag must never ship an untested build — tag
       # pushes bypass ci.yml, so the suite runs here before the build.
       # S10: the vendored iced patches (vendor/) carry their own regression
