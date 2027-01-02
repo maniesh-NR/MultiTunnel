@@ -204,9 +204,14 @@ jobs:
           ls -la
           # With merge-multiple: true, files are extracted directly into the working directory.
           # Move them to dist/ if they exist.
-          mv multitunnel-*-windows-x64.zip dist/ 2>/dev/null || true
-          mv mt-merge-server-* dist/ 2>/dev/null || true
-          mv multitunnel-companion-*-windows-x64.zip dist/ 2>/dev/null || true
+          echo "Moving Windows supervisor archive..."
+          mv multitunnel-*-windows-x64.zip dist/
+          echo "Moving Linux daemon binaries..."
+          mv mt-merge-server-* dist/
+          echo "Moving companion archive..."
+          mv multitunnel-companion-*-windows-x64.zip dist/
+          echo "=== Files in dist/ ==="
+          ls -la dist/
       - name: List downloaded artifacts
         run: |
           find dist -type f -exec ls -la {} \;
@@ -245,10 +250,16 @@ jobs:
           ls -la
           # With merge-multiple: true, files are extracted directly into the working directory.
           # Move them to dist/ if they exist.
-          mv multitunnel-*-windows-x64.zip dist/ 2>/dev/null || true
-          mv mt-merge-server-* dist/ 2>/dev/null || true
-          mv multitunnel-companion-*-windows-x64.zip dist/ 2>/dev/null || true
-          mv SHA256SUMS dist/ 2>/dev/null || true
+          echo "Moving Windows supervisor archive..."
+          mv multitunnel-*-windows-x64.zip dist/
+          echo "Moving Linux daemon binaries..."
+          mv mt-merge-server-* dist/
+          echo "Moving companion archive..."
+          mv multitunnel-companion-*-windows-x64.zip dist/
+          echo "Moving SHA256SUMS..."
+          mv SHA256SUMS dist/
+          echo "=== Files in dist/ ==="
+          ls -la dist/
       - name: Verify all expected assets present
         shell: bash
         run: |
