@@ -203,13 +203,16 @@ jobs:
           echo "=== Files after download ==="
           ls -la
           # With merge-multiple: true, files are extracted directly into the working directory.
-          # Move them to dist/ if they exist.
+          # Move them to dist/ using specific patterns to avoid conflicts.
+          # Supervisor archive: multitunnel-v{version}-windows-x64.zip (no "companion" in name)
           echo "Moving Windows supervisor archive..."
-          mv multitunnel-*-windows-x64.zip dist/
+          mv multitunnel-v*-windows-x64.zip dist/
+          # Linux daemon binaries
           echo "Moving Linux daemon binaries..."
           mv mt-merge-server-* dist/
+          # Companion archive: multitunnel-companion-v{version}-windows-x64.zip
           echo "Moving companion archive..."
-          mv multitunnel-companion-*-windows-x64.zip dist/
+          mv multitunnel-companion-v*-windows-x64.zip dist/
           echo "=== Files in dist/ ==="
           ls -la dist/
       - name: List downloaded artifacts
@@ -249,13 +252,17 @@ jobs:
           echo "=== Files after download ==="
           ls -la
           # With merge-multiple: true, files are extracted directly into the working directory.
-          # Move them to dist/ if they exist.
+          # Move them to dist/ using specific patterns to avoid conflicts.
+          # Supervisor archive: multitunnel-v{version}-windows-x64.zip (no "companion" in name)
           echo "Moving Windows supervisor archive..."
-          mv multitunnel-*-windows-x64.zip dist/
+          mv multitunnel-v*-windows-x64.zip dist/
+          # Linux daemon binaries
           echo "Moving Linux daemon binaries..."
           mv mt-merge-server-* dist/
+          # Companion archive: multitunnel-companion-v{version}-windows-x64.zip
           echo "Moving companion archive..."
-          mv multitunnel-companion-*-windows-x64.zip dist/
+          mv multitunnel-companion-v*-windows-x64.zip dist/
+          # SHA256SUMS from checksums artifact
           echo "Moving SHA256SUMS..."
           mv SHA256SUMS dist/
           echo "=== Files in dist/ ==="
